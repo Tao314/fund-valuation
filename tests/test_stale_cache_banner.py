@@ -53,7 +53,7 @@ class TestStaleCacheBanner(unittest.TestCase):
         # (notice-time / market-status warn dot) — not the red error
         # banner used for data-flow failures.
         self.assertIn(".stale-cache-banner", html)
-        self.assertIn("#B45309", html)
+        self.assertIn("var(--warning)", html)  # amber via token, not a literal
 
     def test_post_0930_gate_removed(self):
         html = _served_html()

@@ -138,7 +138,7 @@ class TestWatchlistRemove(unittest.TestCase):
             self.assertIn(marker, html, marker)
         # Remove button is a small gray tertiary text button, not a red
         # danger button.
-        self.assertIn("fc-remove { font-size: 11px; color: #6B7280;", html)
+        self.assertIn("fc-remove { font-size: 13px; font-weight: 500; color: var(--text-secondary);", html)
         # Success path never triggers a full valuation refresh: no
         # loadEstimates() anywhere inside removeFund.
         start = html.index("async function removeFund")

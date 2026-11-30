@@ -1,17 +1,22 @@
-"""Full-site button system (ChatGPT scheme, 2026-11-28).
+"""Design System v1.0 button + token contract (2026-11-30, supersedes the
+2026-11-28 ChatGPT button scheme).
 
 Static contract of the served page, no backend change:
-- tiers: primary solid blue #2563EB/600/44px; secondary gray #F3F4F6;
-  tertiary transparent gray (link-type blue); danger solid red #DC2626;
-- selectors (nav tabs / ranking chips / category pills / sort toggle):
-  8px rounded-square (Tristan 2026-11-28: no full-round), unselected gray,
-  selected light-blue #DBEAFE + blue #1D4ED8;
-- icon buttons 8px square, gray; :hover + :focus-visible present;
-- no green left in button/input chrome (semantic greens — up/down,
-  status dots, badges — are out of scope and stay);
-- no `mini danger` class conflict; the settings page itself has no
-  primary button (v2.1.0 redesign) — each account edit sub-page has
-  exactly one primary submit (username / password / bind).
+- :root tokens (spec section 15); bare button is structural only
+  (secondary look), never primary blue; explicit tiers .btn-primary
+  (solid blue #2563EB/600/44px), .btn-secondary (gray #F3F4F6),
+  .btn-tertiary (transparent gray, link-type blue), .btn-danger
+  (solid red #DC2626, irreversible deletes only);
+- selectors (.selector canonical; .tab-btn/.chip/.cat-pill/.sort-toggle
+  share it): 8px rounded-square, unselected gray, selected light-blue
+  var(--primary-bg) + blue var(--primary-text);
+- icon buttons 40x40, 8px; pwd-toggle 40x40;
+- .rk-add is secondary small (no per-row primary); .fc-remove is
+  tertiary 13px/32px; inputs 44px; .badge light 12px/6px;
+- no native confirm()/alert()/prompt() anywhere in the served page
+  (custom Modal/Toast instead); no 999px radius in <style>;
+- admin page has exactly one primary button (立即备份); settings page
+  itself has no primary (each account edit sub-page has one).
 
 The served page is fetched with TestClient (temp DB, as in the other
 frontend-marker tests); the real fund.db is never touched.
@@ -50,28 +55,50 @@ def _served_html():
     return r.text
 
 
+def _style(html):
+    return html[html.index("<style>"):html.index("</style>")]
+
+
 class TestButtonSystem(unittest.TestCase):
     def setUp(self):
         self.html = _served_html()
 
+    def test_root_tokens(self):
+        st = _style(self.html)
+        for token in ("--primary: #2563EB;", "--primary-bg: #DBEAFE;",
+                      "--text-primary: #344054;", "--text-secondary: #667085;",
+                      "--text-muted: #98A2B3;", "--bg-page: #F5F6F8;",
+                      "--border: #EAECF0;", "--danger: #DC2626;",
+                      "--success: #07845B;", "--warning: #B45309;",
+                      "--fs-xs: 11px;", "--fs-xl: 20px;",
+                      "--radius-sm: 6px;", "--radius-md: 8px;",
+                      "--radius-card: 12px;"):
+            self.assertIn(token, st, token)
+
     def test_tiers(self):
         h = self.html
+        # bare button is structural only: secondary look, never primary blue
         self.assertIn("button { padding: 9px 16px; border: 0; border-radius: 8px; "
-                      "background: #2563EB; color: #fff; font-size: 14px; "
-                      "font-weight: 600;", h)
-        self.assertIn("button.secondary { background: #F3F4F6; color: #374151;", h)
-        self.assertIn("button.tertiary { background: transparent; color: #6B7280;", h)
-        self.assertIn("button.tertiary.link { color: #2563EB; }", h)
-        self.assertIn("button.danger { background: #DC2626; color: #fff;", h)
-        self.assertIn("button:hover { background: #1D4ED8; }", h)
-        self.assertIn("button:focus-visible { outline: 2px solid #2563EB;", h)
+                      "background: var(--bg-secondary); color: #374151; font-size: 14px; "
+                      "font-weight: 500;", h)
+        self.assertIn(".btn-primary { background: var(--primary); color: #fff; font-weight: 600; }", h)
+        self.assertIn(".btn-secondary { background: var(--bg-secondary); color: #374151; font-weight: 500; }", h)
+        self.assertIn(".btn-tertiary { background: transparent; color: var(--text-secondary); font-size: 13px;", h)
+        self.assertIn(".btn-danger { background: var(--danger); color: #fff; font-size: 14px; font-weight: 600;", h)
+        self.assertIn("button.secondary { background: var(--bg-secondary); color: #374151;", h)
+        self.assertIn("button.tertiary { background: transparent; color: var(--text-secondary);", h)
+        self.assertIn("button.tertiary.link { color: var(--primary-text); }", h)
+        self.assertIn("button.danger { background: var(--danger); color: #fff;", h)
+        self.assertIn("button:focus-visible { outline: 2px solid var(--primary);", h)
 
     def test_selectors_light_blue_8px(self):
         h = self.html
-        for rule in (".tab-btn.active { background: #DBEAFE; color: #1D4ED8;",
-                     ".chip.active { background: #DBEAFE; color: #1D4ED8;",
-                     ".cat-pill.active { background: #DBEAFE; color: #1D4ED8;",
-                     ".sort-toggle button.active { background: #DBEAFE; color: #1D4ED8;"):
+        self.assertIn(".selector { height: 32px; min-height: 32px;", h)
+        self.assertIn(".selector.active { background: var(--primary-bg); color: var(--primary-text); }", h)
+        for rule in (".tab-btn.active { background: var(--primary-bg); color: var(--primary-text);",
+                     ".chip.active { background: var(--primary-bg); color: var(--primary-text);",
+                     ".cat-pill.active { background: var(--primary-bg); color: var(--primary-text);",
+                     ".sort-toggle button.active { background: var(--primary-bg); color: var(--primary-text);"):
             self.assertIn(rule, h, rule)
         for rule in (".tab-btn {", ".chip {", ".cat-pill {", ".sort-toggle button {"):
             start = h.index(rule)
@@ -79,7 +106,7 @@ class TestButtonSystem(unittest.TestCase):
 
     def test_no_mini_danger_conflict(self):
         self.assertNotIn("mini danger", self.html)
-        self.assertIn("button.mini.danger { background: #DC2626;", self.html)
+        self.assertIn("button.mini.danger { background: var(--danger);", self.html)
 
     def test_no_green_in_button_chrome(self):
         h = self.html
@@ -87,14 +114,14 @@ class TestButtonSystem(unittest.TestCase):
         self.assertNotIn("#D9E4DC", h)
         self.assertNotIn("background: #FBFDFC", h)
         # search-result disabled must read as disabled, not selected
-        self.assertIn(".search-results button:disabled { background: #F2F3F5; "
-                      "color: #98A2B3; }", h)
+        self.assertIn(".search-results button:disabled { background: var(--bg-hover); "
+                      "color: var(--text-muted); }", h)
 
     def test_tertiary_instances(self):
         h = self.html
         self.assertIn('<button class="tertiary link" id="auth-forgot">', h)
         self.assertIn('<button class="tertiary link" id="auth-switch">', h)
-        self.assertIn('<button class="tertiary" id="notice-clear-btn">', h)
+        self.assertIn('<button class="btn-tertiary" id="notice-clear-btn">', h)
         self.assertIn('<button class="tertiary" id="logout-btn"', h)
         self.assertIn('<button class="tertiary" id="cat-drawer-close"', h)
 
@@ -103,14 +130,14 @@ class TestButtonSystem(unittest.TestCase):
         # v2.1.0 settings redesign: no primary button on the settings
         # page itself — the three edits are list rows opening sub-pages,
         # each with one primary submit.
-        self.assertIn('<button id="change-username-btn">改用户名</button>', h)
-        self.assertIn('<button id="change-password-btn">修改密码</button>', h)
-        self.assertIn('<button id="set-bind-btn">绑定邮箱</button>', h)
+        self.assertIn('<button class="btn-primary" id="change-username-btn">改用户名</button>', h)
+        self.assertIn('<button class="btn-primary" id="change-password-btn">修改密码</button>', h)
+        self.assertIn('<button class="btn-primary" id="set-bind-btn">绑定邮箱</button>', h)
         self.assertNotIn('id="save-refresh-btn"', h)
 
     def test_sort_toggle_uses_selector_class(self):
         h = self.html
-        self.assertIn('$("sort-default").className = mode === "default" ? "active" : "";', h)
+        self.assertIn('$("sort-default").className = "selector" + (mode === "default" ? " active" : "");', h)
         self.assertNotIn('className = "secondary" + (mode', h)
 
     def test_icon_buttons_square_gray(self):
@@ -120,11 +147,50 @@ class TestButtonSystem(unittest.TestCase):
         # round icon button is gone (50% radius survives only on status dots)
         start = h.index(".cat-edit-btn {")
         self.assertIn("border-radius: 8px;", h[start:start + 300])
+        self.assertIn("width: 40px; height: 40px; min-height: 40px;", h[h.index(".pwd-toggle {"):h.index(".pwd-toggle {") + 300])
 
-    def test_rank_add_is_small_primary(self):
+    def test_rank_add_is_secondary_small(self):
         h = self.html
-        self.assertIn(".rk-add { flex: none; min-height: 28px; height: 28px;", h)
-        self.assertIn("background: #2563EB; color: #fff; font-weight: 600;", h)
+        self.assertIn(".rk-add { flex: none; min-height: 32px; height: 32px;", h)
+        self.assertIn("background: var(--bg-secondary); color: #374151; font-weight: 500;", h)
+        self.assertNotIn(".rk-add { flex: none; min-height: 28px;", h)
+
+    def test_no_native_dialogs(self):
+        h = self.html
+        self.assertNotIn("confirm(", h)
+        self.assertNotIn("alert(", h)
+        self.assertNotIn("prompt(", h)
+        self.assertIn("showConfirmModal(", h)
+        self.assertIn("showToast(", h)
+        self.assertIn('id="fv-modal-root"', h)
+
+    def test_no_999px_in_style(self):
+        self.assertNotIn("999px", _style(self.html))
+
+    def test_badge_input_drawer(self):
+        st = _style(self.html)
+        self.assertIn(".badge { display: inline-block; background: var(--info-bg); color: var(--primary-text); font-size: 12px;", st)
+        self.assertIn("min-height: 44px; }", st)  # inputs 44px
+        self.assertIn(".cat-drawer { background: var(--bg-card);", st)
+        self.assertIn("border-radius: 12px 12px 0 0;", st)
+        self.assertIn(".empty-state { font-size: 12px; color: var(--text-muted);", st)
+        self.assertIn(".banner.info { background: var(--info-bg);", st)
+
+    def test_admin_single_primary(self):
+        h = self.html
+        admin = h[h.index('id="view-admin"'):h.index('id="view-settings"')]
+        self.assertEqual(admin.count("btn-primary"), 2)  # 立即备份 + 通知编辑器内发布
+        self.assertIn('<button class="btn-primary" id="backup-now-btn">立即备份</button>', admin)
+        self.assertIn("每天 01:00 自动备份", admin)
+        self.assertNotIn("每天 0 点", admin)
+        self.assertNotIn("prewarm-progress", admin)
+        self.assertNotIn("admin-tab-", admin)
+        for marker in ('id="admin-user-search"', 'id="admin-user-list"',
+                       'id="backup-upload-btn"', 'id="opslog-type"',
+                       'id="notice-history-toggle"'):
+            self.assertIn(marker, admin, marker)
+        # RESTORE typed-confirm lives in the restore modal JS
+        self.assertIn('requireInput: "RESTORE"', h)
 
 
 if __name__ == "__main__":

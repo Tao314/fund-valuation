@@ -6,7 +6,7 @@
 <title>基金自算估值</title>
 <style>
   * { box-sizing: border-box; }
-  body { margin: 0; font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: #F5F6F8; color: #202939; font-variant-numeric: tabular-nums; }
+  body { margin: 0; font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: var(--bg-page); color: var(--text-primary); font-variant-numeric: tabular-nums; }
   /* safety guard against any stray horizontal overflow; clip (where supported)
      does not create a scroll container, so sticky header/toolbar keep working.
      overscroll-behavior-x + touch-action stop sideways drag panning on mobile
@@ -15,209 +15,267 @@
   html, body { overflow-x: hidden; overflow-x: clip; overscroll-behavior-x: none; }
   body { position: relative; width: 100%; touch-action: pan-y pinch-zoom; }
   .chip-row { touch-action: pan-x pan-y; }
-  :root { --header-h: 47px; }
-  header { background: #fff; color: #202939; padding: 12px 16px; display: flex; flex-direction: column; gap: 2px; border-bottom: 1px solid #EAECF0; position: sticky; top: 0; z-index: 30; }
+  :root {
+    --header-h: 47px;
+    --primary: #2563EB; --primary-text: #1D4ED8; --primary-bg: #DBEAFE;
+    --primary-hover-bg: #BFDBFE; --primary-border: #93C5FD;
+    --text-primary: #344054; --text-secondary: #667085;
+    --text-muted: #98A2B3; --text-disabled: #D0D5DD;
+    --bg-page: #F5F6F8; --bg-card: #FFFFFF;
+    --bg-secondary: #F3F4F6; --bg-hover: #EEF2F6;
+    --border: #EAECF0; --border-subtle: #EAECF0;
+    --success: #07845B; --success-bg: #ECFDF3;
+    --warning: #B45309; --warning-bg: #FFFBEB; --warning-border: #FDE68A;
+    --danger: #DC2626; --danger-bg: #FEF2F2; --danger-border: #FECACA;
+    --info: #2563EB; --info-bg: #DBEAFE;
+    --up: #C9362B; --down: #07845B; --flat: #667085;
+    --fs-xs: 11px; --fs-sm: 12px; --fs-base: 13px;
+    --fs-md: 14px; --fs-lg: 16px; --fs-xl: 20px;
+    --fw-normal: 400; --fw-medium: 500; --fw-semibold: 600;
+    --space-1: 4px; --space-2: 8px; --space-3: 12px;
+    --space-4: 16px; --space-5: 20px; --space-6: 24px;
+    --radius-sm: 6px; --radius-md: 8px; --radius-card: 12px; --radius-lg: 16px;
+    --btn-height: 44px; --btn-compact-height: 32px; --icon-btn-size: 40px;
+    --selector-height: 32px; --input-height: 44px;
+    --page-padding: 12px; --card-padding: 12px; --card-gap: 12px;
+    --row-padding-y: 8px; --row-padding-x: 12px;
+  }
+  header { background: #fff; color: var(--text-primary); padding: 12px 16px; display: flex; flex-direction: column; gap: 2px; border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 30; }
   .header-row1 { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-  .footer-note { display: block; font-size: 11px; color: #98A2B3; line-height: 16px; }
-  #userbox { flex: none; max-width: 35vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #2563EB; font-weight: 600; font-size: 13px; line-height: 1; }
+  .footer-note { display: block; font-size: 11px; color: var(--text-muted); line-height: 16px; }
+  #userbox { flex: none; max-width: 35vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--primary); font-weight: 600; font-size: 13px; line-height: 1; }
   .refresh-group { display: inline-flex; align-items: center; gap: 4px; flex: none; }
   header h1 { font-size: 16px; font-weight: 600; margin: 0; line-height: 22px; }
   /* admin notice bar: only rendered when a message exists;
      long messages auto-scroll (marquee) instead of wrapping;
      short messages stay still. */
-  #notice-bar { display: none; overflow: hidden; touch-action: pan-x pan-y; white-space: nowrap; scrollbar-width: none; font-size: 12px; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; color: #92400E; background: #FFFBEB; border: 1px solid #FDE68A; border-radius: 8px; padding: 5px 10px; margin-top: 6px; }
+  #notice-bar { display: none; overflow: hidden; touch-action: pan-x pan-y; white-space: nowrap; scrollbar-width: none; font-size: 12px; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; color: #92400E; background: var(--warning-bg); border: 1px solid var(--warning-border); border-radius: 8px; padding: 5px 10px; margin-top: 6px; }
   #notice-bar .nt-track { display: inline-block; white-space: nowrap; will-change: transform; font-size: 12px; }
   #notice-bar .nt-copy { font-size: 12px; }
   #notice-bar.scrolling .nt-track { animation: notice-marquee linear infinite; }
   @keyframes notice-marquee { from { transform: translateX(0); } to { transform: translateX(-50%); } }
-  #notice-bar .nt-time { color: #B45309; margin-left: 8px; margin-right: 4px; }
+  #notice-bar .nt-time { color: var(--warning); margin-left: 8px; margin-right: 4px; }
   .title-wrap { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
 
   .toolbar-card { position: sticky; top: var(--header-h); z-index: 20; max-width: 100%; }
   main { width: 100%; max-width: 1100px; margin: 0 auto; padding: 12px; }
-  .card { background: #FFFFFF; border-radius: 12px; padding: 12px; margin-bottom: 12px; border: 1px solid #EAECF0; box-shadow: 0 1px 2px rgba(16,24,40,.04); max-width: 100%; }
+  .card { background: var(--bg-card); border-radius: 12px; padding: 12px; margin-bottom: 12px; border: 1px solid var(--border); box-shadow: 0 1px 2px rgba(16,24,40,.04); max-width: 100%; }
   img, input, select, button { max-width: 100%; }
-  .card h3 { margin: 0 0 10px; font-size: 15px; font-weight: 600; color: #202939; }
-  .card h4 { margin: 14px 0 8px; font-size: 14px; font-weight: 600; color: #667085; }
+  .card h3 { margin: 0 0 8px; font-size: 14px; font-weight: 600; color: var(--text-primary); }
+  .card h4 { margin: 12px 0 8px; font-size: 14px; font-weight: 600; color: var(--text-secondary); }
   /* 16px input font: below 16px iOS Safari auto-zooms on focus and the
      zoomed page can then be panned sideways */
-  input { width: 100%; padding: 10px; margin: 6px 0; border: 1px solid #EAECF0; border-radius: 8px; font-size: 16px; min-height: 42px; }
+  input { width: 100%; padding: 12px; margin: 6px 0; border: 1px solid var(--border); border-radius: 8px; font-size: 16px; min-height: 44px; }
+  input:focus { border-color: var(--primary); outline: none; }
+  input.input-error { border-color: var(--danger); }
+  input:disabled { background: var(--bg-secondary); }
+  .select { width: 100%; height: 44px; min-height: 44px; font-size: 13px; border: 1px solid var(--border); border-radius: 8px; padding: 0 12px; background: var(--bg-card); color: var(--text-primary); }
+  .select:focus { border-color: var(--primary); outline: none; }
+  .banner { display: block; padding: 10px 12px; border-radius: 8px; font-size: 12px; line-height: 1.5; margin-bottom: 12px; }
+  .banner.info { background: var(--info-bg); color: var(--primary-text); }
+  .banner.success { background: var(--success-bg); color: var(--success); }
+  .banner.warning { background: var(--warning-bg); color: var(--warning); }
+  .banner.danger { background: var(--danger-bg); color: var(--danger); }
+  .banner.neutral { background: var(--bg-secondary); color: var(--text-secondary); }
+  .empty-state { font-size: 12px; color: var(--text-muted); padding: 24px 12px; text-align: center; }
   /* login password visibility toggle: eye button inside the password field */
   .pwd-wrap { position: relative; }
-  .pwd-wrap input { padding-right: 42px; }
-  .pwd-toggle { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: 30px; height: 30px; min-height: 30px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: #667085; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
-  .pwd-toggle:hover { background: #F2F3F5; }
-  .pwd-toggle:active { background: #F2F3F5; }
-  .pwd-toggle:focus-visible { outline: 2px solid #2563EB; outline-offset: 1px; }
-  button { padding: 9px 16px; border: 0; border-radius: 8px; background: #2563EB; color: #fff; font-size: 14px; font-weight: 600; cursor: pointer; min-height: 44px; }
-  button:hover { background: #1D4ED8; }
-  button:active { background: #1E40AF; }
-  button:focus-visible { outline: 2px solid #2563EB; outline-offset: 2px; }
-  button.secondary { background: #F3F4F6; color: #374151; font-weight: 500; }
-  button.secondary:hover { background: #E5E7EB; }
-  button.secondary:active { background: #D1D5DB; }
-  button.tertiary { background: transparent; color: #6B7280; font-size: 13px; font-weight: 500; min-height: 32px; padding: 4px 8px; }
-  button.tertiary:hover { background: #F2F3F5; color: #374151; }
-  button.tertiary:active { background: #E5E7EB; }
-  button.tertiary.link { color: #2563EB; }
-  button.tertiary.link:hover { color: #1D4ED8; }
+  .pwd-wrap input { padding-right: 52px; }
+  .pwd-toggle { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: 40px; height: 40px; min-height: 40px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--text-secondary); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+  .pwd-toggle:hover { background: var(--bg-hover); }
+  .pwd-toggle:active { background: var(--bg-hover); }
+  .pwd-toggle:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+  button { padding: 9px 16px; border: 0; border-radius: 8px; background: var(--bg-secondary); color: #374151; font-size: 14px; font-weight: 500; cursor: pointer; min-height: 44px; }
+  /* design system v1.0: explicit tiers; bare button is structural only (secondary look), never primary blue */
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 16px; border: 0; border-radius: 8px; font-size: 14px; cursor: pointer; min-height: 44px; height: 44px; white-space: nowrap; }
+  .btn-primary { background: var(--primary); color: #fff; font-weight: 600; }
+  .btn-primary:hover { background: var(--primary-text); }
+  .btn-secondary { background: var(--bg-secondary); color: #374151; font-weight: 500; }
+  .btn-secondary:hover { background: var(--bg-hover); }
+  .btn-tertiary { background: transparent; color: var(--text-secondary); font-size: 13px; font-weight: 500; min-height: 32px; height: 32px; padding: 0 12px; }
+  .btn-tertiary:hover { background: var(--bg-hover); color: #374151; }
+  .btn-tertiary.link { color: var(--primary-text); }
+  .btn-danger { background: var(--danger); color: #fff; font-size: 14px; font-weight: 600; min-height: 32px; height: 32px; padding: 0 12px; }
+  .btn-danger:hover { background: var(--danger); filter: brightness(.92); }
+  .btn-sm { min-height: 32px; height: 32px; font-size: 12px; padding: 0 10px; }
+  .icon-btn { width: 40px; height: 40px; min-height: 40px; padding: 0; border-radius: 8px; background: var(--bg-secondary); color: #374151; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+  .icon-btn:hover { background: var(--bg-hover); }
+  .selector { height: 32px; min-height: 32px; padding: 0 12px; font-size: 13px; font-weight: 500; border-radius: 8px; background: var(--bg-secondary); color: #4B5563; white-space: nowrap; flex: none; }
+  .selector.active { background: var(--primary-bg); color: var(--primary-text); }
+  .selector:hover { background: var(--bg-hover); }
+  .selector.active:hover { background: var(--primary-hover-bg); }
+  button:hover { background: var(--bg-hover); }
+  button:active { background: var(--bg-hover); }
+  button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+  button.secondary { background: var(--bg-secondary); color: #374151; font-weight: 500; }
+  button.secondary:hover { background: var(--bg-hover); }
+  button.secondary:active { background: var(--bg-hover); }
+  button.tertiary { background: transparent; color: var(--text-secondary); font-size: 13px; font-weight: 500; min-height: 32px; padding: 4px 12px; }
+  button.tertiary:hover { background: var(--bg-hover); color: #374151; }
+  button.tertiary:active { background: var(--bg-hover); }
+  button.tertiary.link { color: var(--primary-text); }
+  button.tertiary.link:hover { color: var(--primary-text); }
   button:disabled { opacity: .45; cursor: default; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
   .row input { flex: 1; min-width: 160px; }
   table { width: 100%; border-collapse: collapse; font-size: 14px; }
-  th, td { padding: 9px 6px; border-bottom: 1px solid #EAECF0; text-align: right; white-space: nowrap; }
+  th, td { padding: 9px 6px; border-bottom: 1px solid var(--border); text-align: right; white-space: nowrap; }
   th:first-child, td:first-child { text-align: left; }
-  .up { color: #C9362B; font-weight: 600; } .down { color: #07845B; font-weight: 600; } .flat { color: #667085; font-weight: 600; }
-  .muted { color: #98A2B3; font-size: 12px; }
-  .sub { color: #667085; font-size: 12px; }
-  .err { color: #C9362B; font-size: 13px; min-height: 18px; }
-  .search-results button { margin: 4px 4px 0 0; background: #F3F4F6; color: #374151; border: 0; max-width: 100%; }
-  .search-results button:hover { background: #E5E7EB; }
-  .search-results button:disabled { background: #F2F3F5; color: #98A2B3; }
-  .badge { display: inline-block; background: #FEF3C7; color: #B45309; font-size: 10px; border-radius: 6px; padding: 1px 6px; margin-right: 6px; vertical-align: middle; transition: opacity 1s; }
-  tr.group-row td { background: #F5F6F8; color: #202939; font-weight: 600; text-align: left; font-size: 14px; }
-  button.mini { padding: 0 8px; font-size: 12px; font-weight: 500; background: #F3F4F6; color: #374151; margin-right: 4px; min-height: 28px; height: 28px; }
-  button.mini:hover { background: #E5E7EB; }
+  .up { color: var(--up); font-weight: 600; } .down { color: var(--down); font-weight: 600; } .flat { color: var(--flat); font-weight: 600; }
+  .muted { color: var(--text-muted); font-size: 12px; }
+  .sub { color: var(--text-secondary); font-size: 12px; }
+  .err { color: var(--danger); font-size: 13px; min-height: 18px; }
+  .search-results button { margin: 4px 4px 0 0; background: var(--bg-secondary); color: #374151; border: 0; max-width: 100%; min-height: 32px; height: 32px; font-size: 12px; padding: 0 10px; }
+  .search-results button:hover { background: var(--bg-hover); }
+  .search-results button:disabled { background: var(--bg-hover); color: var(--text-muted); }
+  .badge { display: inline-block; background: var(--info-bg); color: var(--primary-text); font-size: 12px; font-weight: 500; min-height: 24px; line-height: 1.5; border-radius: 6px; padding: 4px 8px; margin-right: 6px; vertical-align: middle; transition: opacity 1s; }
+  .badge.success { background: var(--success-bg); color: var(--success); }
+  .badge.warning { background: var(--warning-bg); color: var(--warning); }
+  .badge.danger { background: var(--danger-bg); color: var(--danger); }
+  .badge.neutral { background: var(--bg-secondary); color: var(--text-secondary); }
+  tr.group-row td { background: var(--bg-page); color: var(--text-primary); font-weight: 600; text-align: left; font-size: 14px; }
+  button.mini { padding: 0 10px; font-size: 12px; font-weight: 500; background: var(--bg-secondary); color: #374151; margin-right: 4px; min-height: 32px; height: 32px; }
+  button.mini:hover { background: var(--bg-hover); }
   button.mini:disabled { opacity: .35; cursor: default; }
-  button.danger { background: #DC2626; color: #fff; border: 0; padding: 4px 12px; font-size: 13px; font-weight: 600; min-height: 32px; }
-  button.danger:hover { background: #B91C1C; }
-  button.danger:active { background: #991B1B; }
-  button.mini.danger { background: #DC2626; color: #fff; }
-  #countdown { color: #667085; font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; line-height: 1; }
-  .ms-pill { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 7px; background: #ECEFF4; border-radius: 999px; font-size: 10.5px; font-weight: 500; color: #374151; flex: none; width: fit-content; max-width: 100%; }
+  button.danger { background: var(--danger); color: #fff; border: 0; padding: 4px 12px; font-size: 13px; font-weight: 600; min-height: 32px; height: 32px; }
+  button.danger:hover { background: var(--danger); }
+  button.danger:active { background: var(--danger); }
+  button.mini.danger { background: var(--danger); color: #fff; }
+  #countdown { color: var(--text-secondary); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; line-height: 1; }
+  .ms-pill { display: inline-flex; align-items: center; gap: 6px; min-height: 24px; padding: 4px 8px; background: var(--bg-secondary); border-radius: 6px; font-size: 12px; font-weight: 500; color: #374151; flex: none; width: fit-content; max-width: 100%; }
   .ms-item { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
-  .ms-dot { width: 6px; height: 6px; border-radius: 50%; background: #98A2B3; flex: none; }
-  .ms-dot.on { background: #07845B; }
-  .ms-dot.warn { background: #D97706; }
+  .ms-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--text-muted); flex: none; }
+  .ms-dot.on { background: var(--success); }
+  .ms-dot.warn { background: var(--warning); }
   .user-wrap { display: inline-flex; align-items: center; gap: 2px; flex: none; min-width: 0; }
   .admin-subtabs { display: flex; gap: 6px; margin-bottom: 10px; flex-wrap: wrap; }
   /* system status (v1.4.3): stat grid + list rows, 360px safe */
   .ss-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 14px; }
-  .ss-stat { display: flex; justify-content: space-between; gap: 8px; font-size: 12.5px; padding: 5px 0; border-bottom: 1px solid #F0F2F5; min-width: 0; }
-  .ss-stat .k { color: #667085; }
-  .ss-stat .v { font-weight: 600; color: #202939; white-space: nowrap; font-variant-numeric: tabular-nums; }
-  .ss-row { font-size: 12.5px; color: #475467; padding: 5px 0; border-bottom: 1px solid #F0F2F5; line-height: 1.55; word-break: break-all; }
+  .ss-stat { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; padding: 8px 0; border-bottom: 1px solid var(--border); min-width: 0; }
+  .ss-stat .k { color: var(--text-secondary); }
+  .ss-stat .v { font-weight: 600; color: var(--text-primary); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .ss-row { font-size: 13px; color: var(--text-secondary); padding: 8px 0; border-bottom: 1px solid var(--border); line-height: 1.55; word-break: break-all; }
   .ss-row:last-child { border-bottom: none; }
-  .ss-row .t { color: #98A2B3; font-size: 11.5px; }
-  .ss-row .bad { color: #C9362B; font-weight: 600; }
-  .ss-row .ok { color: #07845B; font-weight: 600; }
-  .dataflow-banner { display: block; margin: 0 auto 10px; max-width: 520px; background: #C9362B; color: #fff; font-size: 13px; font-weight: 600; border-radius: 8px; padding: 8px 12px; text-align: center; box-sizing: border-box; }
-  .stale-cache-banner { display: block; margin: 0 auto 10px; max-width: 520px; background: #B45309; color: #fff; font-size: 13px; font-weight: 700; border-radius: 8px; padding: 10px 12px; text-align: center; box-sizing: border-box; }
+  .ss-row .t { color: var(--text-muted); font-size: 12px; }
+  .ss-row .bad { color: var(--danger); font-weight: 600; }
+  .ss-row .ok { color: var(--success); font-weight: 600; }
+  .dataflow-banner { display: block; margin: 0 auto 12px; max-width: 520px; background: var(--danger-bg); color: var(--danger); font-size: 12px; font-weight: 600; border-radius: 8px; padding: 10px 12px; text-align: center; box-sizing: border-box; }
+  .stale-cache-banner { display: block; margin: 0 auto 12px; max-width: 520px; background: var(--warning-bg); color: var(--warning); font-size: 12px; font-weight: 700; border-radius: 8px; padding: 10px 12px; text-align: center; box-sizing: border-box; }
   .ds-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; vertical-align: middle; margin-right: 4px; }
-  .ds-dot.ok { background: #07845B; }
-  .ds-dot.bad { background: #C9362B; }
-  .ds-dot.none { background: #98A2B3; }
-  .ds-role { display: inline-block; font-size: 10px; border-radius: 6px; padding: 1px 6px; vertical-align: middle; margin-left: 6px; }
-  .ds-role.main { background: #EBF1FF; color: #2563EB; }
-  .ds-role.fallback { background: #ECEEF2; color: #667085; }
-  .ds-err { color: #C9362B; word-break: break-all; }
-  .ds-overview { font-size: 12.5px; color: #475467; margin-bottom: 10px; }
-  .ds-group { background: #FFFFFF; border: 1px solid #EAECF0; border-radius: 12px; box-shadow: 0 1px 2px rgba(16,24,40,.04); padding: 10px 12px; margin-bottom: 10px; overflow: hidden; }
+  .ds-dot.ok { background: var(--success); }
+  .ds-dot.bad { background: var(--danger); }
+  .ds-dot.none { background: var(--text-muted); }
+  .ds-role { display: inline-block; font-size: 12px; font-weight: 500; border-radius: 6px; padding: 4px 8px; vertical-align: middle; margin-left: 6px; }
+  .ds-role.main { background: var(--primary-bg); color: var(--primary-text); }
+  .ds-role.fallback { background: var(--bg-secondary); color: var(--text-secondary); }
+  .ds-err { color: var(--danger); word-break: break-all; }
+  .ds-overview { font-size: 13px; color: var(--text-secondary); margin-bottom: 10px; }
+  .ds-group { background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 1px 2px rgba(16,24,40,.04); padding: 12px; margin-bottom: 12px; overflow: hidden; }
   .ds-group-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 4px; }
-  .ds-group-name { font-size: 14px; font-weight: 600; color: #202939; }
-  .ds-badge { display: inline-block; font-size: 10.5px; font-weight: 600; line-height: 1.5; padding: 0 7px; border-radius: 999px; white-space: nowrap; }
-  .ds-badge.ok { background: #07845B; color: #fff; }
-  .ds-badge.bad { background: #C9362B; color: #fff; }
-  .ds-badge.none { background: #ECEEF2; color: #667085; }
-  .ds-badge.fb { background: #EBF1FF; color: #2563EB; }
-  .ds-badge.nofb { background: #FEF3C7; color: #B45309; }
+  .ds-group-name { font-size: 14px; font-weight: 600; color: var(--text-primary); }
+  .ds-badge { display: inline-block; font-size: 12px; font-weight: 500; line-height: 1.5; padding: 4px 8px; border-radius: 6px; white-space: nowrap; }
+  .ds-badge.ok { background: var(--success-bg); color: var(--success); }
+  .ds-badge.bad { background: var(--danger-bg); color: var(--danger); }
+  .ds-badge.none { background: var(--bg-secondary); color: var(--text-secondary); }
+  .ds-badge.fb { background: var(--primary-bg); color: var(--primary-text); }
+  .ds-badge.nofb { background: var(--warning-bg); color: var(--warning); }
   .ft-dir > summary { cursor: pointer; list-style: none; }
   .ft-dir > summary::-webkit-details-marker { display: none; }
-  .ft-row { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: #475467; padding: 3px 0; border-bottom: 1px solid #F0F2F5; min-width: 0; }
+  .ft-row { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--text-secondary); padding: 8px 0; border-bottom: 1px solid var(--border); min-width: 0; }
   .ft-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-  .ft-size { color: #98A2B3; white-space: nowrap; font-variant-numeric: tabular-nums; flex: none; }
+  .ft-size { color: var(--text-muted); white-space: nowrap; font-variant-numeric: tabular-nums; flex: none; }
   .ft-children { padding-left: 14px; }
-  footer { text-align: center; color: #98A2B3; font-size: 11px; padding: 16px; }
+  footer { text-align: center; color: var(--text-muted); font-size: 11px; padding: 16px; }
   /* main view: compact two-line fund cards */
-  .group-title { display: flex; align-items: center; gap: 8px; min-height: 28px; margin: 16px 0 8px; padding-top: 12px; border-top: 1px solid #EAECF0; }
+  .group-title { display: flex; align-items: center; gap: 8px; min-height: 28px; margin: 12px 0 8px; padding-top: 12px; border-top: 1px solid var(--border); }
   .group-title:first-child { margin-top: 2px; padding-top: 0; border-top: 0; }
-  .group-title .gt-bar { width: 3px; height: 14px; border-radius: 2px; background: #2563EB; flex: none; }
-  .group-title .gt-bar-gray { background: #98A2B3; }
-  .group-title .gt-name { flex: 1; min-width: 0; font-size: 15px; font-weight: 600; color: #202939; line-height: 22px; letter-spacing: .5px; word-break: normal; overflow-wrap: break-word; }
-  .group-title .gt-stats { font-size: 12px; font-weight: 500; color: #667085; white-space: nowrap; flex: none; font-variant-numeric: tabular-nums; }
+  .group-title .gt-bar { width: 3px; height: 14px; border-radius: 2px; background: var(--primary); flex: none; }
+  .group-title .gt-bar-gray { background: var(--text-muted); }
+  .group-title .gt-name { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; color: var(--text-primary); line-height: 22px; letter-spacing: .5px; word-break: normal; overflow-wrap: break-word; }
+  .group-title .gt-stats { font-size: 12px; font-weight: 500; color: var(--text-secondary); white-space: nowrap; flex: none; font-variant-numeric: tabular-nums; }
   .group-title .gt-stats .up, .group-title .gt-stats .down, .group-title .gt-stats .flat { font-weight: 500; font-size: 12px; }
-  .fund-card { background: #FFFFFF; border: 1px solid #EAECF0; border-radius: 12px; box-shadow: 0 1px 2px rgba(16,24,40,.04); padding: 12px; margin-bottom: 10px; transition: box-shadow 1s; overflow: hidden; }
-  .fund-card.changed { box-shadow: inset 3px 0 0 #F59E0B, 0 1px 2px rgba(16,24,40,.04); }
+  .fund-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 1px 2px rgba(16,24,40,.04); padding: 12px; margin-bottom: 12px; transition: box-shadow 1s; overflow: hidden; }
+  .fund-card.changed { box-shadow: inset 3px 0 0 var(--warning), 0 1px 2px rgba(16,24,40,.04); }
   .fund-card .fc-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
-  .fund-card .fc-name { flex: 1; min-width: 0; font-size: 15px; font-weight: 600; line-height: 1.35; word-break: normal; overflow-wrap: break-word; }
+  .fund-card .fc-name { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; line-height: 1.35; word-break: normal; overflow-wrap: break-word; }
   .fund-card .fc-chg { font-size: 20px; font-weight: 700; white-space: nowrap; flex-shrink: 0; }
   .fund-card .fc-chg .up, .fund-card .fc-chg .down, .fund-card .fc-chg .flat { font-weight: 700; }
-  .fund-card .fc-meta { font-size: 11px; color: #98A2B3; margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .fund-card .fc-row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-top: 6px; font-size: 13px; line-height: 1.4; color: #667085; flex-wrap: wrap; }
-  .fund-card .fc-row .fc-label { white-space: nowrap; font-size: 12px; font-weight: 400; color: #667085; }
-  .fund-card .fc-row .fc-note { color: #98A2B3; }
-  .fund-card .fc-row .fc-cred { display: inline-block; font-size: 11px; font-weight: 600; line-height: 1.5; padding: 0 7px; margin-left: 5px; border-radius: 999px; vertical-align: middle; white-space: nowrap; }
-  .fund-card .fc-row .fc-cred-hi { background: #07845B; color: #fff; }
-  .fund-card .fc-row .fc-cred-mid { background: transparent; color: #B45309; border: 1px solid #D97706; }
-  .fund-card .fc-row .fc-cred-lo { background: #F2F3F5; color: #98A2B3; }
+  .fund-card .fc-meta { font-size: 11px; color: var(--text-muted); margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .fund-card .fc-row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-top: 6px; font-size: 13px; line-height: 1.4; color: var(--text-secondary); flex-wrap: wrap; }
+  .fund-card .fc-row .fc-label { white-space: nowrap; font-size: 12px; font-weight: 400; color: var(--text-secondary); }
+  .fund-card .fc-row .fc-note { color: var(--text-muted); }
+  .fund-card .fc-row .fc-cred { display: inline-block; font-size: 12px; font-weight: 500; line-height: 1.5; padding: 4px 8px; margin-left: 5px; border-radius: 6px; vertical-align: middle; white-space: nowrap; }
+  .fund-card .fc-row .fc-cred-hi { background: var(--success-bg); color: var(--success); }
+  .fund-card .fc-row .fc-cred-mid { background: var(--warning-bg); color: var(--warning); border: 1px solid var(--warning-border); }
+  .fund-card .fc-row .fc-cred-lo { background: var(--bg-secondary); color: var(--text-muted); }
   .fund-card .fc-row .fc-val { white-space: nowrap; font-variant-numeric: tabular-nums; margin-left: auto; }
-  .fund-card .fc-row .fc-val b { font-size: 15px; font-weight: 600; color: #202939; }
+  .fund-card .fc-row .fc-val b { font-size: 16px; font-weight: 600; color: var(--text-primary); }
   .fund-card .fc-row .up, .fund-card .fc-row .down, .fund-card .fc-row .flat { font-size: 13px; font-weight: 500; }
   .fund-card .fc-row-prev .fc-val { font-size: 13px; font-weight: 400; color: #344054; }
-  .fund-card .fc-row-diff { border-top: 1px solid #F0F2F5; padding-top: 6px; font-size: 12px; }
-  .fund-card .fc-row-today { background: #EEF2FF; border-radius: 8px; padding: 6px 8px; margin-left: -8px; margin-right: -8px; }
+  .fund-card .fc-row-diff { border-top: 1px solid var(--border); padding-top: 6px; font-size: 12px; }
+  .fund-card .fc-row-today { background: var(--primary-bg); border-radius: 8px; padding: 6px 8px; margin-left: -8px; margin-right: -8px; }
   .fund-card .fc-row-today .fc-label { font-weight: 600; color: #344054; }
   .fund-card .fc-row-today .fc-val b { font-size: 16px; font-weight: 700; }
   .fund-card .fc-row-diff .fc-diff { font-size: 12px; font-weight: 500; color: #344054; }
-  .fund-card .fc-status { font-size: 11px; color: #98A2B3; font-weight: 400; margin-left: 6px; white-space: nowrap; }
-  .fund-card .fc-remove { font-size: 11px; color: #6B7280; background: none; border: none; padding: 2px 4px; margin-left: 4px; cursor: pointer; white-space: nowrap; flex-shrink: 0; min-height: 24px; }
-  .fund-card .fc-remove:hover { color: #374151; text-decoration: underline; }
-  .fund-card .fc-code { font-size: 11px; color: #98A2B3; font-weight: 400; margin-left: 6px; white-space: nowrap; }
+  .fund-card .fc-status { font-size: 11px; color: var(--text-muted); font-weight: 400; margin-left: 6px; white-space: nowrap; }
+  .fund-card .fc-remove { font-size: 13px; font-weight: 500; color: var(--text-secondary); background: transparent; border: none; padding: 0 12px; margin-left: 4px; cursor: pointer; white-space: nowrap; flex-shrink: 0; min-height: 32px; height: 32px; border-radius: 8px; }
+  .fund-card .fc-remove:hover { color: #374151; background: var(--bg-hover); }
+  .fund-card .fc-code { font-size: 11px; color: var(--text-muted); font-weight: 400; margin-left: 6px; white-space: nowrap; }
   .fund-card .fc-code-status { white-space: nowrap; }
-  .fund-card .fc-state { font-size: 11px; color: #98A2B3; font-weight: 400; margin-left: 4px; white-space: nowrap; }
-  .fund-card .fc-pub { font-size: 11px; color: #98A2B3; font-weight: 400; margin-left: 4px; white-space: nowrap; }
-  .fund-card .fc-diff { font-size: 11px; color: #98A2B3; }
+  .fund-card .fc-state { font-size: 11px; color: var(--text-muted); font-weight: 400; margin-left: 4px; white-space: nowrap; }
+  .fund-card .fc-pub { font-size: 11px; color: var(--text-muted); font-weight: 400; margin-left: 4px; white-space: nowrap; }
+  .fund-card .fc-diff { font-size: 11px; color: var(--text-muted); }
   .fund-card .fc-spark { position: relative; margin-top: 8px; }
   .fund-card .fc-spark svg { display: block; width: 100%; height: 80px; }
   .fund-card { cursor: pointer; }
   /* fund detail page (v1.5.0) */
   .dt-top { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; text-align: center; padding: 10px 0 4px; }
-  .dt-top .dt-label { font-size: 12px; color: #667085; }
-  .dt-top .dt-val { font-size: 19px; font-weight: 700; margin-top: 3px; color: #202939; }
-  .dt-top .dt-val small { font-size: 11px; color: #98A2B3; font-weight: 400; }
+  .dt-top .dt-label { font-size: 12px; color: var(--text-secondary); }
+  .dt-top .dt-val { font-size: 20px; font-weight: 700; margin-top: 3px; color: var(--text-primary); }
+  .dt-top .dt-val small { font-size: 11px; color: var(--text-muted); font-weight: 400; }
   .dt-tabs { display: flex; gap: 8px; margin: 12px 0 10px; }
   .dt-chart { position: relative; }
   .dt-chart svg { display: block; width: 100%; height: 170px; }
-  .dt-chart .sp-max, .dt-chart .sp-min { position: absolute; left: 2px; font-size: 11px; color: #98A2B3; }
+  .dt-chart .sp-max, .dt-chart .sp-min { position: absolute; left: 2px; font-size: 11px; color: var(--text-muted); }
   .dt-chart .sp-max { top: 0; } .dt-chart .sp-min { bottom: 16px; }
-  .dt-chart .sp-loading { position: absolute; left: 50%; top: 45%; transform: translate(-50%, -50%); font-size: 12px; color: #98A2B3; }
+  .dt-chart .sp-loading { position: absolute; left: 50%; top: 45%; transform: translate(-50%, -50%); font-size: 12px; color: var(--text-muted); }
   .dt-chart .sp-dot { position: absolute; width: 7px; height: 7px; border-radius: 50%; transform: translate(-50%, -50%); }
-  .dt-times { display: flex; justify-content: space-between; font-size: 11px; color: #98A2B3; padding-top: 2px; }
-  .dt-legend { font-size: 12px; color: #667085; display: flex; gap: 14px; flex-wrap: wrap; margin: 4px 0 6px; }
+  .dt-times { display: flex; justify-content: space-between; font-size: 11px; color: var(--text-muted); padding-top: 2px; }
+  .dt-legend { font-size: 12px; color: var(--text-secondary); display: flex; gap: 14px; flex-wrap: wrap; margin: 4px 0 6px; }
   .dt-table { max-height: 320px; overflow-y: auto; margin-top: 8px; }
-  .dt-row { display: flex; justify-content: space-between; padding: 7px 0; border-bottom: 1px solid #F0F2F5; font-size: 13px; color: #202939; }
+  .dt-row { display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13px; color: var(--text-primary); }
   .dt-row .dt-chg { font-variant-numeric: tabular-nums; }
-  .dt-bar-row { display: flex; align-items: center; gap: 8px; padding: 6px 0; font-size: 13px; }
-  .dt-bar-name { width: 72px; flex: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #202939; }
-  .dt-bar-track { flex: 1; height: 10px; background: #EEF0F3; border-radius: 5px; overflow: hidden; }
-  .dt-bar-fill { height: 100%; background: #2563EB; border-radius: 5px; }
-  .dt-bar-val { width: 76px; text-align: right; flex: none; color: #475467; font-variant-numeric: tabular-nums; }
-  .flow-row { display: flex; align-items: center; gap: 8px; padding: 9px 0; border-bottom: 1px solid #F0F2F5; }
-  .flow-row .rk-num { flex: none; width: 22px; text-align: center; font-weight: 700; color: #667085; }
-  .flow-row .rk-num.top { color: #C9362B; }
+  .dt-bar-row { display: flex; align-items: center; gap: 8px; padding: 8px 0; font-size: 13px; }
+  .dt-bar-name { width: 72px; flex: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
+  .dt-bar-track { flex: 1; height: 10px; background: var(--bg-hover); border-radius: 5px; overflow: hidden; }
+  .dt-bar-fill { height: 100%; background: var(--primary); border-radius: 5px; }
+  .dt-bar-val { width: 76px; text-align: right; flex: none; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+  .flow-row { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+  .flow-row .rk-num { flex: none; width: 22px; text-align: center; font-weight: 700; color: var(--text-secondary); }
+  .flow-row .rk-num.top { color: var(--up); }
   .flow-row .rk-main { flex: 1; min-width: 0; }
-  .flow-row .rk-name { font-size: 14px; font-weight: 600; color: #202939; }
-  .flow-row .rk-sub { font-size: 11.5px; color: #98A2B3; margin-top: 1px; }
-  .flow-row .rk-val { text-align: right; flex: none; font-weight: 700; font-size: 15px; color: #202939; font-variant-numeric: tabular-nums; }
-  .flow-row .rk-val small { display: block; font-size: 11px; font-weight: 400; color: #667085; }
-  .fund-card .fc-spark .sp-max, .fund-card .fc-spark .sp-min { position: absolute; left: 0; font-size: 10px; line-height: 1; color: #98A2B3; font-variant-numeric: tabular-nums; pointer-events: none; }
+  .flow-row .rk-name { font-size: 14px; font-weight: 600; color: var(--text-primary); }
+  .flow-row .rk-sub { font-size: 12px; color: var(--text-muted); margin-top: 1px; }
+  .flow-row .rk-val { text-align: right; flex: none; font-weight: 700; font-size: 16px; color: var(--text-primary); font-variant-numeric: tabular-nums; }
+  .flow-row .rk-val small { display: block; font-size: 11px; font-weight: 400; color: var(--text-secondary); }
+  .fund-card .fc-spark .sp-max, .fund-card .fc-spark .sp-min { position: absolute; left: 0; font-size: 10px; line-height: 1; color: var(--text-muted); font-variant-numeric: tabular-nums; pointer-events: none; }
   .fund-card .fc-spark .sp-max { top: 0; }
   .fund-card .fc-spark .sp-min { top: 68px; }
-  .fund-card .fc-spark .sp-zero { position: absolute; left: 0; top: 35px; font-size: 10px; line-height: 1; color: #98A2B3; font-variant-numeric: tabular-nums; pointer-events: none; }
+  .fund-card .fc-spark .sp-zero { position: absolute; left: 0; top: 35px; font-size: 10px; line-height: 1; color: var(--text-muted); font-variant-numeric: tabular-nums; pointer-events: none; }
   .fund-card .fc-spark, .dt-chart { touch-action: pan-y; }
-  .fund-card .fc-spark .sp-tip, .dt-chart .sp-tip { position: absolute; display: none; z-index: 5; background: #202939; color: #fff; font-size: 11px; line-height: 1.4; padding: 3px 7px; border-radius: 5px; white-space: nowrap; pointer-events: none; font-variant-numeric: tabular-nums; transform: translate(-50%, -130%); }
-  .fund-card .fc-spark .sp-tip-dot, .dt-chart .sp-tip-dot { position: absolute; display: none; width: 7px; height: 7px; border-radius: 50%; background: #202939; border: 2px solid #fff; box-shadow: 0 0 0 1px #D0D5DD; transform: translate(-50%, -50%); pointer-events: none; z-index: 5; }
-  .dt-chart .sp-zero { position: absolute; left: 2px; top: 73px; font-size: 11px; color: #98A2B3; pointer-events: none; }
-  .fund-card .fc-spark .sp-loading { position: absolute; left: 50%; top: 22px; transform: translate(-50%, -50%); font-size: 11px; color: #98A2B3; pointer-events: none; }
-  .fund-card .fc-spark .sp-times { position: relative; height: 12px; font-size: 10px; color: #98A2B3; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .fund-card .fc-spark .sp-tip, .dt-chart .sp-tip { position: absolute; display: none; z-index: 5; background: var(--text-primary); color: #fff; font-size: 11px; line-height: 1.4; padding: 3px 7px; border-radius: 5px; white-space: nowrap; pointer-events: none; font-variant-numeric: tabular-nums; transform: translate(-50%, -130%); }
+  .fund-card .fc-spark .sp-tip-dot, .dt-chart .sp-tip-dot { position: absolute; display: none; width: 7px; height: 7px; border-radius: 50%; background: var(--text-primary); border: 2px solid #fff; box-shadow: 0 0 0 1px var(--text-disabled); transform: translate(-50%, -50%); pointer-events: none; z-index: 5; }
+  .dt-chart .sp-zero { position: absolute; left: 2px; top: 73px; font-size: 11px; color: var(--text-muted); pointer-events: none; }
+  .fund-card .fc-spark .sp-loading { position: absolute; left: 50%; top: 22px; transform: translate(-50%, -50%); font-size: 11px; color: var(--text-muted); pointer-events: none; }
+  .fund-card .fc-spark .sp-times { position: relative; height: 12px; font-size: 10px; color: var(--text-muted); margin-top: 2px; font-variant-numeric: tabular-nums; }
   .fund-card .fc-spark .sp-times span { position: absolute; top: 0; transform: translateX(-50%); white-space: nowrap; }
   .fund-card .fc-spark .sp-times .sp-t-first { left: 0; transform: none; }
   .fund-card .fc-spark .sp-times .sp-t-last { right: 0; left: auto; transform: none; }
   .fund-card .fc-spark .sp-dot { position: absolute; width: 5px; height: 5px; border-radius: 50%; transform: translate(-50%, -50%); pointer-events: none; }
-  .sort-toggle button { min-height: 32px; height: 32px; padding: 0 12px; font-size: 13px; font-weight: 500; background: #F3F4F6; color: #4B5563; border-radius: 8px; }
-  .sort-toggle button.active { background: #DBEAFE; color: #1D4ED8; font-weight: 500; }
-  .sort-toggle button:hover { background: #E5E7EB; }
-  .sort-toggle button.active:hover { background: #BFDBFE; }
+  .sort-toggle button { min-height: 32px; height: 32px; padding: 0 12px; font-size: 13px; font-weight: 500; background: var(--bg-secondary); color: #4B5563; border-radius: 8px; }
+  .sort-toggle button.active { background: var(--primary-bg); color: var(--primary-text); font-weight: 500; }
+  .sort-toggle button:hover { background: var(--bg-hover); }
+  .sort-toggle button.active:hover { background: var(--primary-hover-bg); }
   /* compact top toolbar (v1.2.0): two slim rows instead of big buttons */
   .toolbar-row1 { display: flex; align-items: center; gap: 8px; min-height: 34px; flex-wrap: wrap; }
   /* row1 items keep natural size and wrap to the next line instead of
@@ -225,121 +283,121 @@
   .toolbar-row1 > * { flex: none; }
   .toolbar-row2 { display: flex; align-items: center; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
   .toolbar-row2 .sort-toggle { display: flex; gap: 4px; flex: none; }
-  .tab-btn { height: 32px; min-height: 32px; padding: 0 12px; font-size: 13px; font-weight: 500; border-radius: 8px; background: #F3F4F6; color: #4B5563; }
-  .tab-btn.active { background: #DBEAFE; color: #1D4ED8; font-weight: 500; }
-  .tab-btn:hover { background: #E5E7EB; }
-  .tab-btn.active:hover { background: #BFDBFE; }
-  #refresh-btn { width: 40px; height: 40px; min-height: 40px; padding: 0; border-radius: 8px; background: #F3F4F6; color: #374151; display: inline-flex; align-items: center; justify-content: center; flex: none; }
-  #refresh-btn:hover { background: #E5E7EB; }
-  #refresh-btn:active { background: #D1D5DB; }
+  .tab-btn { height: 32px; min-height: 32px; padding: 0 12px; font-size: 13px; font-weight: 500; border-radius: 8px; background: var(--bg-secondary); color: #4B5563; }
+  .tab-btn.active { background: var(--primary-bg); color: var(--primary-text); font-weight: 500; }
+  .tab-btn:hover { background: var(--bg-hover); }
+  .tab-btn.active:hover { background: var(--primary-hover-bg); }
+  #refresh-btn { width: 40px; height: 40px; min-height: 40px; padding: 0; border-radius: 8px; background: var(--bg-secondary); color: #374151; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+  #refresh-btn:hover { background: var(--bg-hover); }
+  #refresh-btn:active { background: var(--bg-hover); }
   #refresh-btn.spinning svg { animation: fv-spin .8s linear infinite; }
   @keyframes fv-spin { to { transform: rotate(360deg); } }
    /* ranking view (v1.2.0) */
   .chip-row { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; margin-bottom: 6px; scrollbar-width: none; }
   .chip-row::-webkit-scrollbar { display: none; }
-  .chip { min-height: 32px; height: 32px; padding: 0 12px; font-size: 13px; font-weight: 500; border-radius: 8px; background: #F3F4F6; color: #4B5563; white-space: nowrap; flex: none; }
-  .chip.active { background: #DBEAFE; color: #1D4ED8; font-weight: 500; }
-  .chip:hover { background: #E5E7EB; }
-  .chip.active:hover { background: #BFDBFE; }
-  .rank-row { display: flex; align-items: center; gap: 8px; padding: 10px 0; border-bottom: 1px solid #F0F2F5; }
+  .chip { min-height: 32px; height: 32px; padding: 0 12px; font-size: 13px; font-weight: 500; border-radius: 8px; background: var(--bg-secondary); color: #4B5563; white-space: nowrap; flex: none; }
+  .chip.active { background: var(--primary-bg); color: var(--primary-text); font-weight: 500; }
+  .chip:hover { background: var(--bg-hover); }
+  .chip.active:hover { background: var(--primary-hover-bg); }
+  .rank-row { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--border); }
   .rank-row:last-child { border-bottom: 0; }
-  .rk-num { width: 28px; flex: none; text-align: center; font-size: 14px; font-weight: 600; color: #98A2B3; }
-  .rk-num.top { color: #2563EB; font-weight: 700; font-size: 16px; }
+  .rk-num { width: 28px; flex: none; text-align: center; font-size: 14px; font-weight: 600; color: var(--text-muted); }
+  .rk-num.top { color: var(--primary); font-weight: 700; font-size: 16px; }
   .rk-main { flex: 1; min-width: 0; }
   .rk-name { font-size: 14px; font-weight: 600; line-height: 1.35; overflow-wrap: break-word; }
-  .rk-sub { font-size: 11px; color: #98A2B3; margin-top: 2px; }
-  .rk-val { font-size: 17px; font-weight: 700; white-space: nowrap; flex: none; }
-  .rk-add { flex: none; min-height: 28px; height: 28px; padding: 0 10px; font-size: 12px; border-radius: 8px; background: #2563EB; color: #fff; font-weight: 600; white-space: nowrap; }
-  .rk-add:hover { background: #1D4ED8; }
-  .rk-add:active { background: #1E40AF; }
-  .rk-add:disabled { background: #F2F3F5; color: #98A2B3; font-weight: 400; }
+  .rk-sub { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
+  .rk-val { font-size: 16px; font-weight: 700; white-space: nowrap; flex: none; }
+  .rk-add { flex: none; min-height: 32px; height: 32px; padding: 0 10px; font-size: 12px; border-radius: 8px; background: var(--bg-secondary); color: #374151; font-weight: 500; white-space: nowrap; }
+  .rk-add:hover { background: var(--bg-hover); }
+  .rk-add:active { background: var(--bg-hover); }
+  .rk-add:disabled { background: var(--bg-hover); color: var(--text-muted); font-weight: 400; }
   .rk-val .up, .rk-val .down, .rk-val .flat { font-weight: 700; }
-  .rk-updated { font-size: 11px; color: #98A2B3; text-align: center; margin-top: 10px; }
-  .rk-note { font-size: 12px; color: #98A2B3; line-height: 1.5; margin: 2px 2px 8px; }
-  .rk-explain { font-size: 12.5px; color: #667085; background: #F8F9FB; border: 1px solid #EAECF0; border-radius: 8px; padding: 8px 10px; line-height: 1.6; margin: 0 2px 10px; }
+  .rk-updated { font-size: 11px; color: var(--text-muted); text-align: center; margin-top: 10px; }
+  .rk-note { font-size: 12px; color: var(--text-muted); line-height: 1.5; margin: 2px 2px 8px; }
+  .rk-explain { font-size: 13px; color: var(--text-secondary); background: var(--bg-page); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; line-height: 1.6; margin: 0 2px 10px; }
   .rank-warming { text-align: center; padding: 18px 0; }
   .rank-warming .dot { animation: rank-pulse 1.2s ease-in-out infinite; }
   @keyframes rank-pulse { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
   /* admin view (v1.2.0) */
-  .admin-badge { display: inline-block; background: #EBF1FF; color: #2563EB; font-size: 10px; font-weight: 600; border-radius: 6px; padding: 1px 6px; margin-left: 6px; vertical-align: middle; }
-  .admin-user-row { display: flex; align-items: center; gap: 8px; padding: 9px 0; border-bottom: 1px solid #F0F2F5; flex-wrap: wrap; }
+  .admin-badge { display: inline-block; background: var(--primary-bg); color: var(--primary-text); font-size: 12px; font-weight: 500; min-height: 24px; line-height: 1.5; border-radius: 6px; padding: 4px 8px; margin-left: 6px; vertical-align: middle; }
+  .admin-user-row { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
   .admin-user-row:last-child { border-bottom: 0; }
   .admin-user-row .au-main { flex: 1; min-width: 140px; }
   .admin-user-row .au-name { font-size: 14px; font-weight: 600; line-height: 1.35; overflow-wrap: break-word; }
-  .admin-user-row .au-seq { color: #98A2B3; font-weight: 600; margin-right: 4px; }
-  .admin-user-row .au-sub { font-size: 11px; color: #98A2B3; margin-top: 2px; }
+  .admin-user-row .au-seq { color: var(--text-muted); font-weight: 600; margin-right: 4px; }
+  .admin-user-row .au-sub { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
   .admin-user-row .au-actions { display: inline-flex; gap: 6px; flex: none; vertical-align: middle; margin-left: 4px; }
-  .admin-user-row.changed { box-shadow: inset 3px 0 0 #F59E0B; }
+  .admin-user-row.changed { box-shadow: inset 3px 0 0 var(--warning); }
   .au-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; vertical-align: middle; }
-  .au-dot.on { background: #07845B; }
-  .au-dot.off { background: #D0D5DD; }
-  .au-online { font-size: 11px; font-weight: 600; color: #07845B; }
-  .au-offline { font-size: 11px; color: #98A2B3; }
-  .log-row { display: flex; align-items: baseline; gap: 8px; padding: 7px 0; border-bottom: 1px solid #F0F2F5; font-size: 12px; flex-wrap: wrap; }
+  .au-dot.on { background: var(--success); }
+  .au-dot.off { background: var(--text-disabled); }
+  .au-online { font-size: 11px; font-weight: 600; color: var(--success); }
+  .au-offline { font-size: 11px; color: var(--text-muted); }
+  .log-row { display: flex; align-items: baseline; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 12px; flex-wrap: wrap; }
   .log-row:last-child { border-bottom: 0; }
-  .log-row .lg-time { color: #98A2B3; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .log-row .lg-time { color: var(--text-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
   .log-row .lg-user { font-weight: 600; overflow-wrap: break-word; }
-  .log-row .lg-ok { color: #07845B; font-weight: 600; white-space: nowrap; }
-  .log-row .lg-fail { color: #C9362B; font-weight: 600; white-space: nowrap; }
-  .log-row .lg-ip { color: #667085; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .log-row .lg-ok { color: var(--success); font-weight: 600; white-space: nowrap; }
+  .log-row .lg-fail { color: var(--danger); font-weight: 600; white-space: nowrap; }
+  .log-row .lg-ip { color: var(--text-secondary); white-space: nowrap; font-variant-numeric: tabular-nums; }
   /* evolution view (v1.4.0): TrueNAV algorithm versions + software versions */
   .evo-head h3 { margin: 0; }
-  .evo-sub { font-size: 12px; color: #667085; margin-top: 2px; line-height: 1.5; }
-  .evo-ver { border: 1px solid #EAECF0; border-radius: 10px; padding: 10px 12px; margin-top: 8px; }
+  .evo-sub { font-size: 12px; color: var(--text-secondary); margin-top: 2px; line-height: 1.5; }
+  .evo-ver { border: 1px solid var(--border); border-radius: 12px; padding: 12px; margin-top: 12px; }
   .evo-ver .ev-top { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
-  .evo-ver .ev-name { font-size: 15px; font-weight: 700; color: #2563EB; }
-  .evo-ver .ev-cur { background: #07845B; color: #fff; font-size: 10px; font-weight: 600; border-radius: 999px; padding: 1px 7px; }
-  .evo-ver .ev-todo { background: #ECEEF2; color: #667085; font-size: 10px; font-weight: 600; border-radius: 999px; padding: 1px 7px; }
-  .evo-ver .ev-sub { font-size: 12.5px; color: #475467; line-height: 1.55; margin-top: 6px; padding-left: 10px; border-left: 2px solid #EAECF0; }
-  .evo-ver .ev-sub b { color: #202939; font-weight: 600; }
+  .evo-ver .ev-name { font-size: 14px; font-weight: 700; color: var(--primary); }
+  .evo-ver .ev-cur { background: var(--success-bg); color: var(--success); font-size: 12px; font-weight: 500; border-radius: 6px; padding: 4px 8px; }
+  .evo-ver .ev-todo { background: var(--bg-secondary); color: var(--text-secondary); font-size: 12px; font-weight: 500; border-radius: 6px; padding: 4px 8px; }
+  .evo-ver .ev-sub { font-size: 13px; color: var(--text-secondary); line-height: 1.55; margin-top: 6px; padding-left: 10px; border-left: 2px solid var(--border); }
+  .evo-ver .ev-sub b { color: var(--text-primary); font-weight: 600; }
 
-  .evo-ver .ev-date { font-size: 11px; color: #98A2B3; }
+  .evo-ver .ev-date { font-size: 11px; color: var(--text-muted); }
   .evo-ver .ev-mae { margin-left: auto; font-size: 13px; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
-  .evo-ver .ev-desc { font-size: 12.5px; color: #475467; line-height: 1.55; margin-top: 4px; }
+  .evo-ver .ev-desc { font-size: 13px; color: var(--text-secondary); line-height: 1.55; margin-top: 4px; }
   .evo-chart { margin-top: 12px; }
   .evo-chart svg { width: 100%; height: auto; display: block; }
-  .evo-note { font-size: 11px; color: #98A2B3; line-height: 1.6; margin-top: 6px; }
-  .evo-soft .es-row { display: flex; gap: 8px; padding: 8px 0; border-bottom: 1px solid #F0F2F5; }
+  .evo-note { font-size: 11px; color: var(--text-muted); line-height: 1.6; margin-top: 6px; }
+  .evo-soft .es-row { display: flex; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--border); }
   .evo-soft .es-row:last-child { border-bottom: none; }
-  .evo-soft .es-ver { flex: none; width: 52px; font-weight: 700; font-size: 13px; color: #202939; }
+  .evo-soft .es-ver { flex: none; width: 52px; font-weight: 700; font-size: 13px; color: var(--text-primary); }
   .evo-soft .es-main { flex: 1; min-width: 0; }
-  .evo-soft .es-date { font-size: 11px; color: #98A2B3; }
-  .evo-soft .es-desc { font-size: 12.5px; color: #475467; line-height: 1.55; margin-top: 2px; }
+  .evo-soft .es-date { font-size: 11px; color: var(--text-muted); }
+  .evo-soft .es-desc { font-size: 13px; color: var(--text-secondary); line-height: 1.55; margin-top: 2px; }
   /* valuation-page category submenu: capsule pills + edit button */
   .cat-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
   .cat-pills { display: flex; gap: 8px; align-items: center; overflow-x: auto; scrollbar-width: none; flex: 1; min-width: 0; padding: 2px; }
   .cat-pills::-webkit-scrollbar { display: none; }
-  .cat-pill { flex: none; min-height: 32px; height: 32px; padding: 0 12px; border-radius: 8px; border: 0; background: #F3F4F6; color: #4B5563; font-size: 13px; font-weight: 500; white-space: nowrap; }
+  .cat-pill { flex: none; min-height: 32px; height: 32px; padding: 0 12px; border-radius: 8px; border: 0; background: var(--bg-secondary); color: #4B5563; font-size: 13px; font-weight: 500; white-space: nowrap; }
   .cat-pill .n { font-weight: 500; opacity: .75; }
-  .cat-pill.active { background: #DBEAFE; color: #1D4ED8; }
+  .cat-pill.active { background: var(--primary-bg); color: var(--primary-text); }
   .cat-pill.active .n { opacity: .85; }
-  .cat-pill:hover { background: #E5E7EB; }
-  .cat-pill.active:hover { background: #BFDBFE; }
+  .cat-pill:hover { background: var(--bg-hover); }
+  .cat-pill.active:hover { background: var(--primary-hover-bg); }
   /* Settings account card (v2.1.0): info rows + action rows */
-  .acct-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 44px; padding: 6px 0; border-bottom: 1px solid #EAECF0; font-size: 13px; }
+  .acct-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 44px; padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
   .acct-row > span:first-child { color: #374151; flex: none; }
   .acct-row > span:last-child { color: #111827; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-  .acct-row > span:last-child.muted { color: #667085; }
-  .acct-sep { height: 1px; background: #EAECF0; margin: 8px 0; }
-  .acct-act { display: flex; justify-content: space-between; align-items: center; width: 100%; min-height: 48px; padding: 6px 0; background: transparent; color: #111827; font-size: 14px; font-weight: 500; border: 0; border-radius: 0; text-align: left; }
-  .acct-act:hover { background: #F9FAFB; }
-  .acct-act .acct-chev { color: #98A2B3; font-size: 16px; }
-  .cat-edit-btn { flex: none; width: 40px; height: 40px; min-height: 40px; padding: 0; border-radius: 8px; background: #F3F4F6; color: #374151; border: 0; display: inline-flex; align-items: center; justify-content: center; }
-  .cat-edit-btn:hover { background: #E5E7EB; }
-  .cat-edit-btn:active { background: #D1D5DB; }
+  .acct-row > span:last-child.muted { color: var(--text-secondary); }
+  .acct-sep { height: 1px; background: var(--border); margin: 8px 0; }
+  .acct-act { display: flex; justify-content: space-between; align-items: center; width: 100%; min-height: 44px; padding: 6px 12px; background: transparent; color: #111827; font-size: 14px; font-weight: 500; border: 0; border-radius: 8px; text-align: left; }
+  .acct-act:hover { background: var(--bg-hover); }
+  .acct-act .acct-chev { color: var(--text-muted); font-size: 16px; }
+  .cat-edit-btn { flex: none; width: 40px; height: 40px; min-height: 40px; padding: 0; border-radius: 8px; background: var(--bg-secondary); color: #374151; border: 0; display: inline-flex; align-items: center; justify-content: center; }
+  .cat-edit-btn:hover { background: var(--bg-hover); }
+  .cat-edit-btn:active { background: var(--bg-hover); }
   /* category editor drawer */
   .cat-overlay { position: fixed; inset: 0; background: rgba(16,24,40,.45); z-index: 60; display: flex; align-items: flex-end; justify-content: center; }
-  .cat-drawer { background: #fff; width: 100%; max-width: 560px; max-height: 85vh; overflow: auto; border-radius: 16px 16px 0 0; padding: 16px; }
-  @media (min-width: 720px) { .cat-overlay { align-items: center; padding: 20px; } .cat-drawer { border-radius: 16px; } }
+  .cat-drawer { background: var(--bg-card); width: 100%; max-width: 560px; max-height: 85vh; overflow: auto; border-radius: 12px 12px 0 0; padding: 16px; }
+  @media (min-width: 720px) { .cat-overlay { align-items: center; padding: 20px; } .cat-drawer { border-radius: 12px; } }
   .cat-drawer-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  .cat-draft-row { display: flex; align-items: center; gap: 6px; padding: 8px 0; border-bottom: 1px solid #F0F2F5; }
-  .cat-drag { cursor: grab; color: #98A2B3; flex: none; touch-action: none; letter-spacing: 1px; }
-  .cat-draft-row input.cat-draft-name { flex: 1; min-width: 0; border: 1px solid transparent; border-radius: 8px; padding: 6px 8px; font-size: 14px; font-weight: 600; color: #202939; }
-  .cat-draft-row input.cat-draft-name:focus { border-color: #2563EB; outline: none; }
-  .cat-fixed-name { font-size: 14px; font-weight: 600; color: #202939; }
+  .cat-draft-row { display: flex; align-items: center; gap: 6px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+  .cat-drag { cursor: grab; color: var(--text-muted); flex: none; touch-action: none; letter-spacing: 1px; }
+  .cat-draft-row input.cat-draft-name { flex: 1; min-width: 0; border: 1px solid transparent; border-radius: 8px; padding: 6px 8px; font-size: 14px; font-weight: 600; color: var(--text-primary); }
+  .cat-draft-row input.cat-draft-name:focus { border-color: var(--primary); outline: none; }
+  .cat-fixed-name { font-size: 14px; font-weight: 600; color: var(--text-primary); }
   /* per-category quick add: layout only, inherits the site primary button */
   .cat-add-btn { width: 100%; margin-top: 10px; }
-  .cat-add-card { margin-top: 10px; border: 1px solid #DBEAFE; border-radius: 12px; padding: 12px; background: #EFF6FF; }
+  .cat-add-card { margin-top: 10px; border: 1px solid var(--primary-bg); border-radius: 12px; padding: 12px; background: var(--primary-bg); }
   .cat-add-card .row input { margin: 0; }
   .cat-add-card .search-results { margin-top: 4px; }
   @media (max-width: 720px) { th.hide-m, td.hide-m { display: none; } table { font-size: 13px; } }
@@ -347,14 +405,24 @@
   /* toolbar row1 (5 tabs + username + logout) must fit one line at
      390px and wrap cleanly below that instead of overflowing the card */
   @media (max-width: 429px) { .toolbar-row1 { gap: 5px; } .tab-btn { padding: 0 7px; } }
-  @media (max-width: 359px) { .fund-card { padding: 10px 12px; } .fund-card .fc-chg { font-size: 16px; } .fund-card .fc-row { font-size: 12px; } .fund-card .fc-row .fc-val b { font-size: 14px; } .tab-btn { padding: 0 6px; } }
-  @media (min-width: 360px) and (max-width: 389px) { .fund-card { padding: 10px 12px; } .toolbar-row1 { gap: 4px; } .tab-btn { font-size: 12px; padding: 0 6px; } }
+  @media (max-width: 359px) { .fund-card { padding: 12px; } .fund-card .fc-chg { font-size: 16px; } .fund-card .fc-row { font-size: 12px; } .fund-card .fc-row .fc-val b { font-size: 14px; } .tab-btn { padding: 0 6px; } }
+  @media (min-width: 360px) and (max-width: 389px) { .fund-card { padding: 12px; } .toolbar-row1 { gap: 4px; } .tab-btn { font-size: 12px; padding: 0 6px; } }
   @media (min-width: 390px) and (max-width: 429px) { .fund-card { padding: 12px; } .fund-card .fc-chg { font-size: 20px; } .fund-card .fc-row { font-size: 13px; } }
+
+  /* design system v1.0 modal + toast (replaces native confirm/alert/prompt) */
+  .fv-modal-overlay { position: fixed; inset: 0; background: rgba(16,24,40,.45); z-index: 80; display: flex; align-items: center; justify-content: center; padding: 16px; }
+  .fv-modal { background: var(--bg-card); border-radius: 12px; padding: 16px; width: 100%; max-width: 420px; box-shadow: 0 8px 24px rgba(16,24,40,.18); }
+  .fv-modal h3 { margin: 0 0 8px; font-size: 16px; font-weight: 600; color: var(--text-primary); }
+  .fv-modal .fv-modal-body { font-size: 13px; line-height: 1.6; color: var(--text-primary); white-space: pre-line; }
+  .fv-modal .fv-modal-body input { margin-top: 12px; }
+  .fv-modal-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
+  .fv-modal-actions .btn { flex: 1; height: 44px; min-height: 44px; }
+  .fv-toast { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); background: var(--text-primary); color: #fff; font-size: 12px; border-radius: 8px; padding: 10px 12px; z-index: 90; max-width: calc(100vw - 32px); text-align: center; box-shadow: 0 4px 16px rgba(16,24,40,.25); }
 </style>
 </head>
 <body>
 <header>
-  <div class="header-row1"><div class="title-wrap"><h1>基金自算估值</h1><span class="refresh-group"><button id="refresh-btn" title="刷新" aria-label="刷新" style="display:none"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg></button><span id="countdown" title="下次自动刷新" style="display:none">60s</span></span></div></div>
+  <div class="header-row1"><div class="title-wrap"><h1>基金自算估值</h1><span class="refresh-group"><button class="icon-btn" id="refresh-btn" title="刷新" aria-label="刷新" style="display:none"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg></button><span id="countdown" title="下次自动刷新" style="display:none">60s</span></span></div></div>
   <div id="notice-bar"><span class="nt-track" id="notice-track"><span id="notice-text"></span><span class="nt-time" id="notice-time"></span></span></div>
 </header>
 <main>
@@ -390,7 +458,7 @@
     <div class="err" id="auth-err"></div>
     <div class="muted" id="auth-ok"></div>
     <div class="row">
-      <button id="auth-btn">登录</button>
+      <button class="btn-primary" id="auth-btn">登录</button>
       <button class="tertiary link" id="auth-switch">没有账号？去注册</button>
     </div>
   </div>
@@ -409,8 +477,8 @@
       <div class="toolbar-row2" id="toolbar-row2">
         <span id="market-status" class="ms-pill"><span class="ms-item"><span class="ms-dot" id="ms-dot-a"></span><span id="ms-text-a"></span></span><span class="ms-item"><span class="ms-dot" id="ms-dot-hk"></span><span id="ms-text-hk"></span></span><span class="ms-item"><span class="ms-dot" id="ms-dot-us"></span><span id="ms-text-us"></span></span></span>
         <div class="sort-toggle">
-          <button class="active" id="sort-default">默认顺序</button>
-          <button id="sort-change">按涨跌幅</button>
+          <button class="selector active" id="sort-default">默认顺序</button>
+          <button class="selector" id="sort-change">按涨跌幅</button>
         </div>
       </div>
     </div>
@@ -425,7 +493,7 @@
           <button class="secondary" id="bind-send-code" style="flex:none">发送验证码</button>
         </div>
         <div class="row">
-          <button id="bind-btn">绑定</button>
+          <button class="btn-primary" id="bind-btn">绑定</button>
           <button class="secondary" id="bind-dismiss">稍后再说</button>
           <span class="muted" id="bind-ok"></span>
         </div>
@@ -433,7 +501,7 @@
       </div>
       <div class="stale-cache-banner" id="stale-cache-banner" style="display:none">昨日缓存 · 更新中 — 显示为上一交易日数据，今日估值算出后自动替换</div>
       <div class="card">
-        <div class="cat-bar"><div class="cat-pills" id="cat-pills"></div><button class="cat-edit-btn" id="cat-edit-btn" title="编辑分类" aria-label="编辑分类"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><circle cx="9" cy="6" r="2" fill="#F3F4F6"/><line x1="4" y1="12" x2="20" y2="12"/><circle cx="15" cy="12" r="2" fill="#F3F4F6"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="7" cy="18" r="2" fill="#F3F4F6"/></svg></button></div>
+        <div class="cat-bar"><div class="cat-pills" id="cat-pills"></div><button class="cat-edit-btn icon-btn" id="cat-edit-btn" title="编辑分类" aria-label="编辑分类"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><circle cx="9" cy="6" r="2" fill="#F3F4F6"/><line x1="4" y1="12" x2="20" y2="12"/><circle cx="15" cy="12" r="2" fill="#F3F4F6"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="7" cy="18" r="2" fill="#F3F4F6"/></svg></button></div>
         <div id="fund-cards"></div>
         <button class="cat-add-btn" id="cat-quick-add-btn">＋ 添加自选到「未分组」</button>
         <div class="cat-add-card" id="cat-quick-add-card" style="display:none">
@@ -525,80 +593,89 @@
 
     <div id="view-admin" style="display:none">
       <div class="err" id="admin-err"></div>
-      <div class="admin-subtabs">
-        <button class="tab-btn active" id="admin-tab-users">用户管理</button>
-        <button class="tab-btn" id="admin-tab-logs">登录记录</button>
-        <button class="tab-btn" id="admin-tab-backup">系统备份</button>
-        <button class="tab-btn" id="admin-tab-status">系统状态</button>
-        <button class="tab-btn" id="admin-tab-sources">数据接口</button>
-        <button class="tab-btn" id="admin-tab-notice">临时通知</button>
-      </div>
-      <div id="admin-panel-users">
-        <div class="card">
-          <h3 id="admin-online-title">在线用户</h3>
-          <div id="admin-online-list"></div>
-        </div>
-        <div class="card">
-          <h3 id="admin-offline-title">离线用户</h3>
-          <div id="admin-offline-list"></div>
-          <h4>新增用户</h4>
+      <div class="card" id="admin-status-card">
+        <h3>系统状态 <span class="badge success" id="admin-status-badge">正常</span></h3>
+        <div id="admin-status-lines"><div class="muted">加载中…</div></div>
+        <div class="row" style="margin-top:8px"><button class="btn-tertiary" id="admin-status-toggle">查看详情 ⌄</button></div>
+        <div id="admin-status-detail" style="display:none;margin-top:8px">
           <div class="row">
-            <input id="admin-new-username" placeholder="用户名（3-32 个字符）" autocomplete="off">
-            <input id="admin-new-password" type="password" placeholder="密码（至少 6 位）" autocomplete="new-password">
-            <input id="admin-new-email" type="email" placeholder="邮箱（可选）" autocomplete="off">
-            <button id="admin-add-user-btn">添加用户</button>
-          </div>
-        </div>
-      </div>
-      <div id="admin-panel-logs" style="display:none">
-        <div class="card">
-          <h3>登录记录</h3>
-          <div id="admin-login-logs"></div>
-        </div>
-      </div>
-      <div id="admin-panel-backup" style="display:none">
-        <div class="card">
-          <h3>系统备份</h3>
-          <div class="row">
-            <button id="backup-now-btn">立即备份</button>
-            <span class="muted">每天 0 点自动备份，保留最近 10 份；恢复前会自动备份当前数据</span>
-          </div>
-          <div id="backup-list" style="margin-top:8px"></div>
-          <div class="muted" id="prewarm-progress" style="margin-top:8px">排行榜预热进度 加载中…</div>
-        </div>
-      </div>
-      <div id="admin-panel-status" style="display:none">
-        <div class="card">
-          <h3>系统状态</h3>
-          <div class="row">
-            <button id="status-refresh-btn">刷新</button>
+            <button class="btn-secondary btn-sm" id="status-refresh-btn">刷新</button>
             <span class="muted" id="status-updated">加载中…</span>
           </div>
           <div id="status-body" style="margin-top:8px"><div class="muted">加载中…</div></div>
-        </div>
-      </div>
-      <div id="admin-panel-sources" style="display:none">
-        <div class="card">
-          <h3>数据接口</h3>
+          <h4>数据接口</h4>
           <div class="row">
-            <button id="sources-refresh-btn">刷新</button>
+            <button class="btn-secondary btn-sm" id="sources-refresh-btn">刷新</button>
             <span class="muted" id="sources-updated">加载中…</span>
           </div>
           <div class="muted" style="margin-top:6px">状态为服务进程内统计（成功/失败次数自本次启动起累计，重启后清零）。</div>
-          <div id="sources-body" style="margin-top:8px"><div class="muted">加载中…</div></div>
+          <div id="sources-body" style="margin-top:8px"><div class="empty-state">未加载，点刷新查看</div></div>
         </div>
       </div>
-      <div id="admin-panel-notice" style="display:none">
-        <div class="card">
-          <h3>临时通知</h3>
-          <div class="muted" style="margin-bottom:6px">发布后显示在标题“基金自算估值”下方，所有登录用户可见；只保留最新一条，清除后不再显示。</div>
-          <div class="row">
-            <input id="notice-input" placeholder="通知内容（最多 500 字）" autocomplete="off" style="flex:1">
-            <button id="notice-publish-btn">发布</button>
-            <button class="tertiary" id="notice-clear-btn">清除</button>
+      <div class="card">
+        <h3>用户管理 · <span id="admin-user-count">—</span></h3>
+        <input id="admin-user-search" placeholder="搜索用户名" autocomplete="off">
+        <div id="admin-user-list" style="margin-top:4px"><div class="empty-state">加载中…</div></div>
+        <h4>新增用户</h4>
+        <div class="row">
+          <input id="admin-new-username" placeholder="用户名（3-32 个字符）" autocomplete="off">
+          <input id="admin-new-password" type="password" placeholder="密码（至少 6 位）" autocomplete="new-password">
+          <input id="admin-new-email" type="email" placeholder="邮箱（可选）" autocomplete="off">
+          <button class="btn-secondary" id="admin-add-user-btn">添加用户</button>
+        </div>
+      </div>
+      <div class="card">
+        <h3>系统备份</h3>
+        <div class="muted" id="backup-latest">最近备份：加载中…</div>
+        <div class="row" style="margin-top:8px">
+          <button class="btn-primary" id="backup-now-btn">立即备份</button>
+          <button class="btn-secondary" id="backup-download-latest-btn">下载最新备份</button>
+          <button class="btn-secondary" id="backup-upload-btn">上传备份</button>
+          <input type="file" id="backup-upload-input" accept=".gz" style="display:none">
+        </div>
+        <div class="muted" style="margin-top:6px">每天 01:00 自动备份，保留最近 10 份；恢复前会自动备份当前数据</div>
+        <div class="row" style="margin-top:8px"><button class="btn-tertiary" id="backup-history-toggle">备份历史 ⌄</button></div>
+        <div id="backup-list" style="display:none;margin-top:4px"></div>
+      </div>
+      <div class="card">
+        <h3>通知管理</h3>
+        <div class="muted" id="notice-current">当前通知：无</div>
+        <div class="row" style="margin-top:8px">
+          <button class="btn-secondary" id="notice-publish-toggle">发布通知</button>
+          <button class="btn-tertiary" id="notice-clear-btn">清除</button>
+          <button class="btn-tertiary" id="notice-history-toggle">通知历史 ⌄</button>
+        </div>
+        <div id="notice-editor" style="display:none;margin-top:8px">
+          <input id="notice-input" placeholder="通知内容（最多 500 字）" autocomplete="off">
+          <div class="row" style="margin-top:8px">
+            <button class="btn-primary" id="notice-publish-btn">发布</button>
+            <button class="btn-secondary" id="notice-editor-cancel">取消</button>
           </div>
-          <div class="muted" id="notice-current" style="margin-top:6px">当前通知：无</div>
           <div class="muted" id="notice-status" style="margin-top:4px"></div>
+        </div>
+        <div id="notice-history" style="display:none;margin-top:8px"></div>
+      </div>
+      <div class="card">
+        <h3>操作日志</h3>
+        <div class="row"><button class="btn-tertiary" id="opslog-toggle">查看日志 ⌄</button></div>
+        <div id="opslog-body" style="display:none;margin-top:8px">
+          <div class="row">
+            <select class="select" id="opslog-type" style="flex:1;min-width:0"><option value="">全部类型</option><option value="backup">备份</option><option value="notice">通知</option><option value="user">用户</option></select>
+            <input type="date" id="opslog-date" style="flex:1;min-width:0">
+            <button class="btn-secondary btn-sm" id="opslog-refresh">筛选</button>
+          </div>
+          <div id="opslog-list" style="margin-top:4px"></div>
+          <h4>登录记录</h4>
+          <div class="row"><button class="btn-tertiary" id="loginlog-toggle">查看登录记录 ⌄</button></div>
+          <div id="admin-login-logs" style="display:none;margin-top:4px"></div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>危险操作</h3>
+        <div class="row"><button class="btn-tertiary" id="danger-toggle">展开 ⌄</button></div>
+        <div id="danger-body" style="display:none;margin-top:8px">
+          <div class="muted">删除用户与恢复备份的最终确认均为实心红。恢复备份入口在“系统备份 · 备份历史”内，恢复前自动备份当前数据；删除用户请在上方用户列表点行展开后操作，删除会一并清除该用户的自选基金与分类。</div>
+          <div class="row" style="margin-top:8px"><button class="btn-tertiary" id="danger-restore-btn">去恢复备份…</button></div>
         </div>
       </div>
     </div>
@@ -636,7 +713,7 @@
           <h3>修改用户名</h3>
           <input id="new-username" placeholder="新用户名（3-32 个字符）" autocomplete="username">
           <div class="row">
-            <button id="change-username-btn">改用户名</button>
+            <button class="btn-primary" id="change-username-btn">改用户名</button>
             <span class="muted" id="username-saved"></span>
           </div>
           <div class="err" id="username-err"></div>
@@ -648,7 +725,7 @@
           <input id="new-password" type="password" placeholder="新密码（至少 6 位）" autocomplete="new-password">
           <input id="confirm-password" type="password" placeholder="确认新密码" autocomplete="new-password">
           <div class="row">
-            <button id="change-password-btn">修改密码</button>
+            <button class="btn-primary" id="change-password-btn">修改密码</button>
             <span class="muted" id="password-saved"></span>
           </div>
           <div class="muted">修改后其他设备上的登录会失效，当前设备保持登录。</div>
@@ -662,7 +739,7 @@
               <button class="secondary" id="set-bind-send-code" style="flex:none">发送验证码</button>
             </div>
             <div class="row">
-              <button id="set-bind-btn">绑定邮箱</button>
+              <button class="btn-primary" id="set-bind-btn">绑定邮箱</button>
               <span class="muted" id="set-bind-ok"></span>
             </div>
             <div class="err" id="set-bind-err"></div>
@@ -750,7 +827,7 @@
       <div class="card">
         <h3>软件版本演变</h3>
         <div class="evo-soft">
-                    <div class="es-row"><div class="es-ver">v2.1.0</div><div class="es-main"><div class="es-date">2026-11-28</div><div class="es-desc">估值页分类子菜单：胶囊分类栏（全部/未分组/各分类，带只数）+编辑抽屉（新增/重命名/删除/排序；系统名“全部”“未分组”禁用，重命名移动基金，删除后基金回未分组，排序须全量）；每个分类列表底部加“添加自选”按钮，点开加基金卡片、加进当前分类（“全部”时进未分组）；新增 tests/test_category_submenu.py、tests/test_category_quick_add.py，全套 217 通过；2026-11-30 补记：首屏晨间预热（09:15–09:30 对 24 小时内活跃用户全量预热一次，每批 5 人、批间停 5 秒；09:30 后也先画昨日缓存，琥珀横幅“昨日缓存 · 更新中”，只画数字不画曲线）；设置页改版（账户卡片信息区+操作区+退出移入底部，修改进二级页面；自动刷新改 10/30/60/关闭胶囊选择器，点选即保存；总在线时长与上次登录复用现成数据）；QDII 空曲线文案兜底（美股未开盘显“美股未开盘 · 今晚更新”，其余空数据显“暂无曲线”）；全套 230 通过</div></div></div>
+                    <div class="es-row"><div class="es-ver">v2.1.0</div><div class="es-main"><div class="es-date">2026-11-28</div><div class="es-desc">估值页分类子菜单：胶囊分类栏（全部/未分组/各分类，带只数）+编辑抽屉（新增/重命名/删除/排序；系统名“全部”“未分组”禁用，重命名移动基金，删除后基金回未分组，排序须全量）；每个分类列表底部加“添加自选”按钮，点开加基金卡片、加进当前分类（“全部”时进未分组）；新增 tests/test_category_submenu.py、tests/test_category_quick_add.py，全套 217 通过；2026-11-30 补记：首屏晨间预热（09:15–09:30 对 24 小时内活跃用户全量预热一次，每批 5 人、批间停 5 秒；09:30 后也先画昨日缓存，琥珀横幅“昨日缓存 · 更新中”，只画数字不画曲线）；设置页改版（账户卡片信息区+操作区+退出移入底部，修改进二级页面；自动刷新改 10/30/60/关闭胶囊选择器，点选即保存；总在线时长与上次登录复用现成数据）；QDII 空曲线文案兜底（美股未开盘显“美股未开盘 · 今晚更新”，其余空数据显“暂无曲线”）；全套 230 通过；设计规范 v1.0 落地（2026-11-30，不升版本）：:root Token、按钮三级+.btn/.selector/.icon-btn、裸 button 不再默认一级蓝、卡片 12px/12px、徽章浅底 6px、输入框 44px、.banner/.select/.empty-state、自定义 Modal/Toast 替换全部 8 处原生 confirm/alert/prompt、字号收敛 11/12/13/14/16/20px、规范全文进 docs/design-system.md；管理页改版（2026-11-30，不升版本）：6 子页重组为纵向控制台（状态摘要两行+详情折叠、用户管理两行展开式列表+搜索+最近登录排序、系统备份唯一一级“立即备份”+下载最新+上传备份、通知紧凑卡片+历史折叠、操作日志折叠+类型/日期筛选、危险操作底部折叠），新增用户停用/恢复（停用保留数据、优先于删除）、操作日志表、上传备份校验、恢复备份输入 RESTORE 二次确认（恢复前自动备份保留），备份文案“每天 0 点”改“每天 01:00”，改密码 prompt 改站内 Modal，预热进度与备份时间各只留一处；新增 tests/test_admin_redesign.py（11 个测试），按钮系统测试按新规范重写；全套 246 通过（2026-11-30）</div></div></div>
 <div class="es-row"><div class="es-ver">v2.0.0</div><div class="es-main"><div class="es-date">2026-11-27</div><div class="es-desc">性能优化第一档（大升级，主号升 2.x）：SingleFlight 同请求合并、公共数据共享缓存、预热改增量、HTTP 连接池复用、后台任务错峰、上游超时/限流/熔断、分层 TTL；实测（云电脑 14 只基金小库，非生产 123 只）：估值冷算 p50 -35%/p95 -37%，曲线冷算 p50 -78%/p95 -72%；5 并发冷算估值 1.18→0.23 秒、曲线 2.17→0.27 秒；新增 tests/test_perf_tier1.py，全套 198 通过</div></div></div>
 <div class="es-row"><div class="es-ver">v1.6.9</div><div class="es-main"><div class="es-date">2026-11-27</div><div class="es-desc">美股/沪深节假日表：前后端同套 US/CN 节假日表，休市日显示休市、无估值；首屏卡片不再等曲线，曲线随后单独补；自动备份改到每天 1 点；债券按子类型选代理 ETF（可转债/短债/信用/城投/地方债各配其一，长债/混合/未知仍用 511260）；新增 tests/test_holidays.py、tests/test_series_batch.py</div></div></div>
 <div class="es-row"><div class="es-ver">v1.6.8</div><div class="es-main"><div class="es-date">2026-11-26</div><div class="es-desc">用户名/邮箱登录：新增改用户名接口，仅已绑定邮箱的用户可改（3–32 字符唯一），改名不清除现有会话；登录先按邮箱查再按用户名查，已绑邮箱的用户须用邮箱+密码登录、用户名登录被拒，无邮箱用户仍用用户名+密码；绑邮箱复用现有验证码（6 位、10 分钟有效）；设置页新增改用户名/绑定邮箱入口，登录框改为“用户名或邮箱”，无邮箱用户登录后提示绑定邮箱；新增 tests/test_username_email.py（11 个测试）</div></div></div>
@@ -793,9 +870,10 @@
     <div class="row" style="margin-top:10px"><input id="cat-new-name" placeholder="新分类名（最多 20 字）" maxlength="20"><button class="secondary" id="cat-add-btn" style="flex:none">＋ 新增分类</button></div>
     <div class="muted" id="cat-uncat-note" style="margin-top:8px"></div>
     <div class="err" id="cat-drawer-err"></div>
-    <div class="row" style="margin-top:12px"><button id="cat-save-btn">保存</button><button class="secondary" id="cat-cancel-btn">取消</button></div>
+    <div class="row" style="margin-top:12px"><button class="btn-primary" id="cat-save-btn">保存</button><button class="secondary" id="cat-cancel-btn">取消</button></div>
   </div>
 </div>
+<div id="fv-modal-root"></div><div id="fv-toast-root"></div>
 <script>
 const $ = id => document.getElementById(id);
 let mode = "login", timer = null, refreshSeconds = 60;
@@ -1056,7 +1134,7 @@ function showView(name) {
   $("nav-evo").className = "tab-btn" + (name === "evo" ? " active" : "");
   if (name === "rank") loadRank(); else stopRankPoll();
   if (name !== "admin") stopStatusTimer();
-  if (name === "admin") loadAdmin();
+  if (name === "admin") { loadAdmin(); startStatusTimer(); loadNoticeAdmin(); }
 }
 $("nav-main").onclick = () => showView("main");
 $("nav-rank").onclick = () => showView("rank");
@@ -1071,33 +1149,41 @@ function showEvoTab(which) {
 }
 $("evo-tab-algo").onclick = () => showEvoTab("algo");
 $("evo-tab-soft").onclick = () => showEvoTab("soft");
-/* ---- admin view (v1.2.0) ---- */
+/* ---- modal + toast (design system v1.0, replaces native confirm/alert/prompt) ---- */
+function showToast(msg, ms) {
+  const root = $("fv-toast-root"); if (!root) return;
+  root.innerHTML = `<div class="fv-toast">${esc(msg)}</div>`;
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => { root.innerHTML = ""; }, ms || 2500);
+}
+function showConfirmModal(opts) {
+  return new Promise(resolve => {
+    const root = $("fv-modal-root");
+    const need = opts.requireInput || "";
+    root.innerHTML = `<div class="fv-modal-overlay"><div class="fv-modal" role="dialog" aria-modal="true">`
+      + `<h3>${esc(opts.title || "确认")}</h3>`
+      + `<div class="fv-modal-body">${esc(opts.body || "")}`
+      + (opts.inputLabel ? `<input id="fv-modal-input" type="${opts.inputType || "text"}" placeholder="${esc(opts.inputPlaceholder || "")}" autocomplete="off">` : "")
+      + `</div><div class="fv-modal-actions"><button class="btn-secondary" id="fv-modal-cancel">${esc(opts.cancelText || "取消")}</button>`
+      + `<button class="${opts.danger ? "btn-danger" : "btn-primary"}" id="fv-modal-ok">${esc(opts.confirmText || "确认")}</button></div></div></div>`;
+    const close = v => { root.innerHTML = ""; resolve(v); };
+    const okBtn = $("fv-modal-ok"), input = $("fv-modal-input");
+    const check = () => { if (need && input) okBtn.disabled = input.value.trim() !== need; };
+    const done = () => { if (need && (!input || input.value.trim() !== need)) return; close(need ? input.value.trim() : true); };
+    if (input) {
+      input.addEventListener("input", check);
+      input.addEventListener("keydown", e => { if (e.key === "Enter" && !okBtn.disabled) done(); });
+      setTimeout(() => input.focus(), 0);
+    }
+    okBtn.onclick = done;
+    $("fv-modal-cancel").onclick = () => close(null);
+    root.querySelector(".fv-modal-overlay").addEventListener("click", e => { if (e.target.classList.contains("fv-modal-overlay")) close(null); });
+    check();
+  });
+}
+/* ---- admin view (v1.2.0, redesigned v2.1.0: single-column console) ---- */
 let isAdmin = false, myUserId = null, adminUsers = [], myUsername = "";
 let adminSubTab = "users";
-function showAdminSubTab(name) {
-  adminSubTab = name;
-  $("admin-panel-users").style.display = name === "users" ? "" : "none";
-  $("admin-panel-logs").style.display = name === "logs" ? "" : "none";
-  $("admin-panel-backup").style.display = name === "backup" ? "" : "none";
-  $("admin-panel-status").style.display = name === "status" ? "" : "none";
-  $("admin-panel-sources").style.display = name === "sources" ? "" : "none";
-  $("admin-panel-notice").style.display = name === "notice" ? "" : "none";
-  $("admin-tab-users").className = "tab-btn" + (name === "users" ? " active" : "");
-  $("admin-tab-logs").className = "tab-btn" + (name === "logs" ? " active" : "");
-  $("admin-tab-backup").className = "tab-btn" + (name === "backup" ? " active" : "");
-  $("admin-tab-status").className = "tab-btn" + (name === "status" ? " active" : "");
-  $("admin-tab-sources").className = "tab-btn" + (name === "sources" ? " active" : "");
-  $("admin-tab-notice").className = "tab-btn" + (name === "notice" ? " active" : "");
-  if (name === "status") startStatusTimer(); else stopStatusTimer();
-  if (name === "sources") loadDataSources();
-  if (name === "notice") loadNoticeAdmin();
-}
-$("admin-tab-users").onclick = () => showAdminSubTab("users");
-$("admin-tab-logs").onclick = () => showAdminSubTab("logs");
-$("admin-tab-backup").onclick = () => showAdminSubTab("backup");
-$("admin-tab-status").onclick = () => showAdminSubTab("status");
-$("admin-tab-sources").onclick = () => showAdminSubTab("sources");
-$("admin-tab-notice").onclick = () => showAdminSubTab("notice");
 /* ---- data sources (v1.4.6, admin only) ---- */
 $("sources-refresh-btn").onclick = () => loadDataSources();
 async function loadDataSources() {
@@ -1161,10 +1247,36 @@ async function loadSystemStatus() {
     const d = await api("/api/admin/system-status");
     $("status-updated").textContent = "更新于 " + fmtLocalTime(d.now) + " · 每 30 秒自动刷新";
     $("status-body").innerHTML = renderSystemStatus(d);
+    renderAdminSummary(d);
   } catch (e) {
     $("status-body").innerHTML = '<div class="muted">读取失败：' + esc(e.message) + '</div>';
   }
 }
+let adminStatusDetailOpen = false, adminSourcesLoaded = false;
+function renderAdminSummary(d) {
+  const boards = d.boards || [], w = d.workers || {}, pw = w.prewarm || {};
+  const badBoards = boards.filter(b => !b.ready);
+  const marketOk = boards.length > 0 && badBoards.length === 0;
+  const marketLine = marketOk ? "行情数据 正常" : "行情数据 异常（" + badBoards.length + " 组榜单未就绪）";
+  let warmLine;
+  if (!pw.enabled) warmLine = "数据预热 已关闭";
+  else if (pw.paused) warmLine = "数据预热 暂停中（上游异常退避）";
+  else if (pw.current) warmLine = "数据预热 进行中 · 正在补 " + pw.current;
+  else warmLine = "数据预热 正常";
+  const ok = marketOk && !pw.paused;
+  const badge = $("admin-status-badge");
+  badge.textContent = ok ? "正常" : "异常";
+  badge.className = "badge " + (ok ? "success" : "danger");
+  $("admin-status-lines").innerHTML = `<div class="sub">${esc(marketLine)}</div><div class="sub">${esc(warmLine)}</div>`;
+  if (!ok && !adminStatusDetailOpen) toggleAdminStatusDetail(true);
+}
+function toggleAdminStatusDetail(force) {
+  adminStatusDetailOpen = force !== undefined ? force : !adminStatusDetailOpen;
+  $("admin-status-detail").style.display = adminStatusDetailOpen ? "" : "none";
+  $("admin-status-toggle").textContent = adminStatusDetailOpen ? "收起详情 ⌃" : "查看详情 ⌄";
+  if (adminStatusDetailOpen && !adminSourcesLoaded) { adminSourcesLoaded = true; loadDataSources(); }
+}
+$("admin-status-toggle").onclick = () => toggleAdminStatusDetail();
 function renderSystemStatus(d) {
   const s = d.stats || {}, w = d.workers || {}, pw = w.prewarm || {};
   const stat = (k, v) => `<div class="ss-stat"><span class="k">${esc(k)}</span><span class="v">${esc(v)}</span></div>`;
@@ -1202,7 +1314,7 @@ function renderSystemStatus(d) {
   h += wline("行情预热", w.quote_warm);
   h += wline("分时预热", w.trends_warm);
   h += wline("榜单预热检查", w.rank_warm);
-  h += wline("每日备份", w.backup, w.backup && w.backup.last_backup_at ? "最近备份 " + t(w.backup.last_backup_at) : "");
+  h += wline("每日备份", w.backup);
   h += wline("β 每日重算", w.beta, w.beta && w.beta.last_beta_at ? "最近 β 更新 " + t(w.beta.last_beta_at) : "");
   h += "<h4>下次任务</h4>" + ((d.next_tasks || []).map(x => row(
     `<b>${esc(x.name)}</b> · ${t(x.at)}` + (x.detail ? `<br><span class="t">${esc(x.detail)}</span>` : ""))).join("") || '<div class="muted">暂无</div>');
@@ -1245,56 +1357,14 @@ function fmtOnlineDur(sec) {
   const m = Math.floor(sec / 60), h = Math.floor(m / 60);
   return h > 0 ? h + " 小时 " + (m % 60) + " 分" : m + " 分钟";
 }
-let adminFadeTimer = null;
+let adminUserQuery = "", adminExpandedUser = null;
 async function loadAdmin() {
   if (!isAdmin) return;
   setAdminErr("");
   try {
     const data = await api("/api/admin/users");
     adminUsers = data.users || [];
-    // Change highlight vs previous visit's snapshot (like fund cards)
-    const snapKey = "fv-admin-users-" + myUsername;
-    let prevSnap = null;
-    try { prevSnap = JSON.parse(localStorage.getItem(snapKey) || "null"); } catch (e) { prevSnap = null; }
-    const snapOf = u => ({ online: !!u.online, login_count: u.login_count || 0, last_logins: u.last_logins || [], total_online_seconds: u.total_online_seconds || 0, email: u.email || "", ip_region: u.ip_region || "" });
-    const changedIds = new Set();
-    if (prevSnap) adminUsers.forEach(u => {
-      const p = prevSnap[u.id], c = snapOf(u);
-      if (p && JSON.stringify(p) !== JSON.stringify(c)) changedIds.add(u.id);
-    });
-    const userRow = u => {
-      const badge = u.is_admin ? '<span class="admin-badge">管理员</span>' : "";
-      const ch = changedIds.has(u.id);
-      const status = u.online
-        ? '<span class="au-dot on"></span><span class="au-online">在线</span>'
-        : '<span class="au-dot off"></span><span class="au-offline">离线</span>' + (u.last_seen_at ? ' <span class="au-offline">最后活跃 ' + fmtLocalTime(u.last_seen_at) + '</span>' : "");
-      const logins = (u.last_logins || []).map(t => fmtLocalTime(t)).filter(Boolean).join(" / ");
-      const sub1 = "邮箱 " + (u.email || "—") + " · IP " + (u.last_ip || "-") + "（" + (u.ip_region || "未知") + "）";
-      const sub2 = "累计在线 " + fmtOnlineDur(u.total_online_seconds) + " · 登录 " + (u.login_count || 0) + " 次" + (logins ? " · 最近登录 " + logins : "");
-      const sub3 = "注册 " + (fmtLocalTime(u.created_at) || "-") + " · 自选 " + u.fund_count + " 只";
-      const del = (u.id === myUserId || u.is_admin) ? "" : `<button class="danger" onclick="adminDeleteUser(${u.id})">删除</button>`;
-      const actions = `<span class="au-actions"><button class="mini" onclick="adminResetPassword(${u.id})">改密码</button>${del}</span>`;
-      return `<div class="admin-user-row${ch ? " changed" : ""}"><div class="au-main"><div class="au-name"><span class="au-seq">#${u.seq || "-"}</span>${esc(u.username)}${badge} ${status} ${actions}</div>`
-        + `<div class="au-sub">${ch ? '<span class="badge">已更新</span>' : ""}${esc(sub1)}</div><div class="au-sub">${esc(sub2)}</div><div class="au-sub">${esc(sub3)}</div></div></div>`;
-    };
-    const onlineUsers = adminUsers.filter(u => u.online);
-    const offlineUsers = adminUsers.filter(u => !u.online);
-    $("admin-online-title").textContent = "在线用户（" + onlineUsers.length + "）";
-    $("admin-offline-title").textContent = "离线用户（" + offlineUsers.length + "）";
-    $("admin-online-list").innerHTML = onlineUsers.map(userRow).join("") || '<div class="muted">暂无在线用户</div>';
-    $("admin-offline-list").innerHTML = offlineUsers.map(userRow).join("") || '<div class="muted">暂无离线用户</div>';
-    const newSnap = {};
-    adminUsers.forEach(u => { newSnap[u.id] = snapOf(u); });
-    try { localStorage.setItem(snapKey, JSON.stringify(newSnap)); } catch (e) {}
-    clearTimeout(adminFadeTimer);
-    if (changedIds.size) {
-      adminFadeTimer = setTimeout(() => {
-        document.querySelectorAll(".admin-user-row.changed").forEach(el => {
-          el.classList.remove("changed");
-          const b = el.querySelector(".badge"); if (b) b.remove();
-        });
-      }, 4000);
-    }
+    renderAdminUsers();
   } catch (e) { setAdminErr(e.message); }
   try {
     const data = await api("/api/admin/login-logs?limit=200");
@@ -1302,50 +1372,91 @@ async function loadAdmin() {
       `<div class="log-row"><span class="lg-time">${esc(fmtLocalTime(l.created_at))}</span><span class="lg-user">${esc(l.username)}</span>`
       + (l.success ? '<span class="lg-ok">成功</span>' : '<span class="lg-fail">失败</span>')
       + `<span class="lg-ip">${esc(l.ip || "")}</span></div>`
-    ).join("") || '<div class="muted">暂无记录</div>';
+    ).join("") || '<div class="empty-state">暂无记录</div>';
   } catch (e) { setAdminErr(e.message); }
   loadBackups();
-  loadPrewarm();
+  loadNoticeAdmin();
 }
-async function loadPrewarm() {
-  if (!isAdmin) return;
-  try {
-    const d = await api("/api/admin/prewarm");
-    let t = "排行榜预热进度 " + d.done + "/" + d.total + "（待补 " + d.pending + "，失败 " + d.failed + "）";
-    if (!d.enabled) t += " · 已关闭";
-    else if (d.paused) t += " · 暂停中（上游异常退避）";
-    $("prewarm-progress").textContent = t;
-  } catch (e) { $("prewarm-progress").textContent = "排行榜预热进度 读取失败"; }
+function renderAdminUsers() {
+  const q = (adminUserQuery || "").trim();
+  const list = adminUsers.filter(u => !q || u.username.includes(q));
+  $("admin-user-count").textContent = adminUsers.length + " 人" + (q ? "（筛选 " + list.length + " 人）" : "");
+  $("admin-user-list").innerHTML = list.map(u => {
+    const statusBadge = u.is_disabled ? '<span class="badge danger">已停用</span>' : '<span class="badge success">正常</span>';
+    const online = u.online
+      ? '<span class="au-dot on"></span><span class="au-online">在线</span>'
+      : '<span class="au-dot off"></span><span class="au-offline">离线</span>';
+    const open = adminExpandedUser === u.id;
+    const detail = open ? `<div style="margin-top:8px">`
+      + `<div class="au-sub">注册 ${esc(fmtLocalTime(u.created_at) || "-")} · 自选 ${u.fund_count} 只 · 登录 ${u.login_count || 0} 次</div>`
+      + `<div class="au-sub">邮箱 ${esc(u.email || "—")} · IP ${esc(u.last_ip || "-")}（${esc(u.ip_region || "未知")}）</div>`
+      + `<div class="au-actions" style="margin-top:8px"><button class="btn-secondary btn-sm" onclick="event.stopPropagation();adminResetPassword(${u.id})">改密码</button>`
+      + (u.is_admin ? "" : (u.is_disabled
+        ? `<button class="btn-secondary btn-sm" onclick="event.stopPropagation();adminEnableUser(${u.id})">恢复</button>`
+        : `<button class="btn-secondary btn-sm" onclick="event.stopPropagation();adminDisableUser(${u.id})">停用</button>`))
+      + ((u.id === myUserId || u.is_admin) ? "" : `<button class="btn-tertiary" onclick="event.stopPropagation();adminDeleteUser(${u.id})">删除</button>`)
+      + `</div></div>` : "";
+    return `<div class="admin-user-row" onclick="toggleAdminUser(${u.id})" style="cursor:pointer;display:block">`
+      + `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span class="au-name">${esc(u.username)}</span>`
+      + (u.is_admin ? '<span class="admin-badge">管理员</span>' : "") + " " + statusBadge + " " + online
+      + `<span style="margin-left:auto" class="muted">${open ? "收起 ⌃" : "详情 ⌄"}</span></div>`
+      + `<div class="au-sub">上次登录 ${esc(u.last_login ? fmtLocalTime(u.last_login) : "从未登录")} · 累计在线 ${esc(fmtOnlineDur(u.total_online_seconds))}</div>`
+      + detail + `</div>`;
+  }).join("") || '<div class="empty-state">没有匹配的用户</div>';
+}
+function toggleAdminUser(id) { adminExpandedUser = adminExpandedUser === id ? null : id; renderAdminUsers(); }
+$("admin-user-search").addEventListener("input", e => { adminUserQuery = e.target.value; renderAdminUsers(); });
+async function adminDisableUser(id) {
+  const u = adminUsers.find(x => x.id === id); if (!u) return;
+  const r = await showConfirmModal({ title: "停用用户", body: `停用「${u.username}」？停用后该用户无法登录，历史与自选数据保留，可随时恢复。`, confirmText: "停用" });
+  if (!r) return;
+  try { await api("/api/admin/users/" + id + "/disable", { method: "POST" }); showToast("已停用「" + u.username + "」"); await loadAdmin(); }
+  catch (e) { setAdminErr(e.message); }
+}
+async function adminEnableUser(id) {
+  const u = adminUsers.find(x => x.id === id); if (!u) return;
+  try { await api("/api/admin/users/" + id + "/enable", { method: "POST" }); showToast("已恢复「" + u.username + "」"); await loadAdmin(); }
+  catch (e) { setAdminErr(e.message); }
 }
 /* ---- system backup (v1.4.0, admin only) ---- */
-const BACKUP_KIND_LABEL = { auto: "自动", manual: "手动", "pre-restore": "恢复前" };
+const BACKUP_KIND_LABEL = { auto: "自动", manual: "手动", "pre-restore": "恢复前", upload: "上传" };
 function fmtSize(bytes) {
   if (bytes == null) return "-";
   if (bytes >= 1048576) return (bytes / 1048576).toFixed(1) + " MB";
   if (bytes >= 1024) return (bytes / 1024).toFixed(1) + " KB";
   return bytes + " B";
 }
+let adminBackups = [];
 async function loadBackups() {
   if (!isAdmin) return;
   try {
     const data = await api("/api/admin/backups");
-    $("backup-list").innerHTML = (data.backups || []).map(b =>
+    adminBackups = data.backups || [];
+    const latest = adminBackups[0];
+    $("backup-latest").textContent = latest
+      ? "最近备份：" + (fmtLocalTime(latest.created_at) || latest.name) + " · " + (BACKUP_KIND_LABEL[latest.kind] || latest.kind || "") + " · " + fmtSize(latest.size_bytes)
+      : "最近备份：暂无";
+    $("backup-download-latest-btn").disabled = !latest;
+    $("backup-list").innerHTML = adminBackups.map(b =>
       `<div class="admin-user-row"><div class="au-main"><div class="au-name">${esc(fmtLocalTime(b.created_at) || b.name)}</div>`
       + `<div class="au-sub">${esc(BACKUP_KIND_LABEL[b.kind] || b.kind || "")} · ${fmtSize(b.size_bytes)}${b.app_version ? " · " + esc(b.app_version) : ""}</div></div>`
-      + `<div class="au-actions"><button class="mini" onclick="downloadBackup('${esc(b.name)}')">下载</button>`
-      + `<button class="danger" onclick="restoreBackup('${esc(b.name)}')">恢复</button></div></div>`
-    ).join("") || '<div class="muted">暂无备份</div>';
+      + `<div class="au-actions"><button class="btn-secondary btn-sm" onclick="downloadBackup('${esc(b.name)}')">下载</button>`
+      + `<button class="btn-tertiary" onclick="openRestoreModal('${esc(b.name)}')">恢复</button></div></div>`
+    ).join("") || '<div class="empty-state">暂无备份</div>';
   } catch (e) { setAdminErr(e.message); }
 }
 function downloadBackup(name) {
   window.location.href = "/api/admin/backups/" + encodeURIComponent(name) + "/download";
 }
-async function restoreBackup(name) {
-  if (!confirm("恢复备份「" + name + "」？\n当前数据将被替换（恢复前会自动备份当前数据）。\n恢复后可能需要重新登录。")) return;
+async function openRestoreModal(name) {
+  const b = adminBackups.find(x => x.name === name);
+  const info = b ? (fmtLocalTime(b.created_at) || b.name) + " · " + (BACKUP_KIND_LABEL[b.kind] || b.kind || "") + " · " + fmtSize(b.size_bytes) + (b.app_version ? " · " + b.app_version : "") : name;
+  const r = await showConfirmModal({ title: "恢复备份", body: "恢复到以下备份？当前数据将被替换，恢复前会自动备份当前数据，恢复后可能需要重新登录。\n" + info + "\n\n请输入 RESTORE 确认恢复。", inputLabel: "RESTORE", inputPlaceholder: "RESTORE", confirmText: "确认恢复", danger: true, requireInput: "RESTORE" });
+  if (!r) return;
   try {
-    await api("/api/admin/backups/" + encodeURIComponent(name) + "/restore", { method: "POST" });
-    alert("恢复成功，页面将重新加载。");
-    location.reload();
+    await api("/api/admin/backups/" + encodeURIComponent(name) + "/restore", { method: "POST", body: JSON.stringify({ confirm: "RESTORE" }) });
+    showToast("恢复成功，页面将重新加载。", 3000);
+    setTimeout(() => location.reload(), 900);
   } catch (e) { setAdminErr(e.message); }
 }
 $("backup-now-btn").onclick = async () => {
@@ -1354,8 +1465,39 @@ $("backup-now-btn").onclick = async () => {
     btn.disabled = true; btn.textContent = "备份中…";
     await api("/api/admin/backups", { method: "POST" });
     await loadBackups();
+    showToast("备份完成");
   } catch (e) { setAdminErr(e.message); }
   finally { btn.disabled = false; btn.textContent = "立即备份"; }
+};
+$("backup-download-latest-btn").onclick = () => {
+  const latest = adminBackups[0];
+  if (latest) downloadBackup(latest.name);
+};
+$("backup-history-toggle").onclick = () => {
+  const el = $("backup-list"), open = el.style.display === "none";
+  el.style.display = open ? "" : "none";
+  $("backup-history-toggle").textContent = open ? "备份历史 ⌃" : "备份历史 ⌄";
+};
+$("backup-upload-btn").onclick = () => $("backup-upload-input").click();
+$("backup-upload-input").onchange = async (e) => {
+  const f = e.target.files && e.target.files[0];
+  e.target.value = "";
+  if (!f) return;
+  if (!/\.db\.gz$/.test(f.name)) { setAdminErr("只接受 .db.gz 备份文件"); return; }
+  const fd = new FormData();
+  fd.append("file", f);
+  try {
+    const r = await fetch("/api/admin/backups/upload", { method: "POST", body: fd });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.detail || ("上传失败 " + r.status));
+    showToast("已上传备份 " + (data.backup && data.backup.name ? data.backup.name : ""));
+    await loadBackups();
+  } catch (err) { setAdminErr(err.message); }
+};
+$("danger-restore-btn").onclick = () => {
+  $("backup-list").style.display = "";
+  $("backup-history-toggle").textContent = "备份历史 ⌃";
+  $("backup-list").scrollIntoView({ behavior: "smooth", block: "center" });
 };
 /* ---- admin notice (publish / clear, admin only) ---- */
 async function loadNoticeAdmin() {
@@ -1366,6 +1508,12 @@ async function loadNoticeAdmin() {
     $("notice-input").value = d.message || "";
   } catch (e) { setAdminErr(e.message); }
 }
+$("notice-publish-toggle").onclick = () => {
+  const ed = $("notice-editor"), open = ed.style.display === "none";
+  ed.style.display = open ? "" : "none";
+  if (open) $("notice-input").focus();
+};
+$("notice-editor-cancel").onclick = () => { $("notice-editor").style.display = "none"; };
 $("notice-publish-btn").onclick = async () => {
   const btn = $("notice-publish-btn");
   const msg = $("notice-input").value.trim();
@@ -1374,36 +1522,86 @@ $("notice-publish-btn").onclick = async () => {
     btn.disabled = true; btn.textContent = "发布中…";
     await api("/api/admin/notice", { method: "POST", body: JSON.stringify({ message: msg }) });
     $("notice-status").textContent = "发布成功";
+    $("notice-editor").style.display = "none";
+    showToast("通知已发布");
     await loadNoticeAdmin(); fetchNotice();
   } catch (e) { $("notice-status").textContent = "发布失败：" + e.message; }
   finally { btn.disabled = false; btn.textContent = "发布"; }
 };
 $("notice-clear-btn").onclick = async () => {
-  if (!confirm("清除当前通知？清除后所有用户不再看到这条通知。")) return;
+  const r = await showConfirmModal({ title: "清除当前通知", body: "清除后所有用户不再看到这条通知。", confirmText: "清除" });
+  if (!r) return;
   const btn = $("notice-clear-btn");
   try {
     btn.disabled = true;
     await api("/api/admin/notice/clear", { method: "POST" });
     $("notice-status").textContent = "已清除";
+    showToast("通知已清除");
     await loadNoticeAdmin(); fetchNotice();
   } catch (e) { $("notice-status").textContent = "清除失败：" + e.message; }
   finally { btn.disabled = false; }
 };
+$("notice-history-toggle").onclick = async () => {
+  const el = $("notice-history"), open = el.style.display === "none";
+  el.style.display = open ? "" : "none";
+  $("notice-history-toggle").textContent = open ? "通知历史 ⌃" : "通知历史 ⌄";
+  if (!open) return;
+  try {
+    const data = await api("/api/admin/ops-logs?type=notice&limit=50");
+    el.innerHTML = (data.logs || []).map(l =>
+      `<div class="log-row"><span class="lg-time">${esc(fmtLocalTime(l.created_at))}</span><span class="lg-user">${esc(l.admin || "")}</span>`
+      + `<span>${esc(l.action === "notice.publish" ? "发布" : l.action === "notice.clear" ? "清除" : l.action)}</span>`
+      + `<span class="lg-ip">${esc(l.detail || "")}</span></div>`
+    ).join("") || '<div class="empty-state">暂无通知历史</div>';
+  } catch (e) { setAdminErr(e.message); }
+};
+const OPS_ACTION_LABEL = { "backup.create": "手动备份", "backup.restore": "恢复备份", "backup.upload": "上传备份", "notice.publish": "发布通知", "notice.clear": "清除通知", "user.create": "新增用户", "user.disable": "停用用户", "user.enable": "恢复用户", "user.delete": "删除用户", "user.password": "重置密码" };
+async function loadOpsLogs() {
+  const t = $("opslog-type").value, d = $("opslog-date").value;
+  const q = "/api/admin/ops-logs?limit=200" + (t ? "&type=" + encodeURIComponent(t) : "") + (d ? "&date=" + encodeURIComponent(d) : "");
+  try {
+    const data = await api(q);
+    $("opslog-list").innerHTML = (data.logs || []).map(l =>
+      `<div class="log-row"><span class="lg-time">${esc(fmtLocalTime(l.created_at))}</span><span class="lg-user">${esc(l.admin || "")}</span>`
+      + `<span>${esc(OPS_ACTION_LABEL[l.action] || l.action)}</span>`
+      + `<span class="lg-ip">${esc(l.detail || "")}</span></div>`
+    ).join("") || '<div class="empty-state">暂无操作记录</div>';
+  } catch (e) { setAdminErr(e.message); }
+}
+$("opslog-toggle").onclick = () => {
+  const el = $("opslog-body"), open = el.style.display === "none";
+  el.style.display = open ? "" : "none";
+  $("opslog-toggle").textContent = open ? "收起日志 ⌃" : "查看日志 ⌄";
+  if (open) loadOpsLogs();
+};
+$("opslog-refresh").onclick = () => loadOpsLogs();
+$("loginlog-toggle").onclick = () => {
+  const el = $("admin-login-logs"), open = el.style.display === "none";
+  el.style.display = open ? "" : "none";
+  $("loginlog-toggle").textContent = open ? "收起登录记录 ⌃" : "查看登录记录 ⌄";
+};
+$("danger-toggle").onclick = () => {
+  const el = $("danger-body"), open = el.style.display === "none";
+  el.style.display = open ? "" : "none";
+  $("danger-toggle").textContent = open ? "收起 ⌃" : "展开 ⌄";
+};
 async function adminResetPassword(id) {
   const u = adminUsers.find(x => x.id === id); if (!u) return;
-  const pw = prompt("为用户「" + u.username + "」设置新密码（至少 6 位）");
+  const pw = await showConfirmModal({ title: "改密码", body: "为用户「" + u.username + "」设置新密码（至少 6 位）。", inputLabel: "新密码", inputPlaceholder: "至少 6 位", inputType: "password", confirmText: "重置密码" });
   if (pw === null) return;
-  if (pw.length < 6) { setAdminErr("密码至少 6 位"); return; }
+  if (!pw || pw.length < 6) { setAdminErr("密码至少 6 位"); return; }
   try {
     await api("/api/admin/users/" + id + "/password", { method: "POST", body: JSON.stringify({ password: pw }) });
-    setAdminErr(""); alert("已重置「" + u.username + "」的密码，该用户需重新登录。");
+    setAdminErr(""); showToast("已重置「" + u.username + "」的密码，该用户需重新登录。", 3000);
   } catch (e) { setAdminErr(e.message); }
 }
 async function adminDeleteUser(id) {
   const u = adminUsers.find(x => x.id === id); if (!u) return;
-  if (!confirm("删除用户「" + u.username + "」？其自选基金与分类会一并删除。")) return;
+  const r = await showConfirmModal({ title: "删除用户", body: "删除用户「" + u.username + "」？其自选基金与分类会一并删除，此操作不可恢复。建议优先使用“停用”。", confirmText: "删除", danger: true });
+  if (!r) return;
   try {
     await api("/api/admin/users/" + id, { method: "DELETE" });
+    showToast("已删除「" + u.username + "」");
     await loadAdmin();
   } catch (e) { setAdminErr(e.message); }
 }
@@ -1438,8 +1636,8 @@ function fmtLocalTime(iso) {
 function rankRow(it, valHtml, sub) {
   const inList = addedCodes.has(it.code);
   const btn = inList
-    ? `<button class="rk-add" data-code="${esc(it.code)}" disabled>已在自选</button>`
-    : `<button class="rk-add" data-code="${esc(it.code)}" data-name="${esc(it.name)}" onclick="rankAdd('${esc(it.code)}', this)">+ 加入</button>`;
+    ? `<button class="rk-add btn-secondary btn-sm" data-code="${esc(it.code)}" disabled>已在自选</button>`
+    : `<button class="rk-add btn-secondary btn-sm" data-code="${esc(it.code)}" data-name="${esc(it.name)}" onclick="rankAdd('${esc(it.code)}', this)">+ 加入</button>`;
   return `<div class="rank-row"><div class="rk-num${it.rank <= 3 ? " top" : ""}">${it.rank}</div>`
     + `<div class="rk-main"><div class="rk-name">${esc(it.name)}</div><div class="rk-sub">${esc(it.code)}${sub ? " · " + sub : ""}</div></div>`
     + `<div class="rk-val">${valHtml}</div>${btn}</div>`;
@@ -1814,7 +2012,7 @@ $("auth-btn").onclick = async () => {
     const me = await api("/api/me"); showDash(me.username, me.is_admin, me.user_id, me.email, me.email_auth, me);
   } catch (e) { $("auth-err").textContent = e.message; }
 };
-$("logout-btn").onclick = async () => { if (!confirm("确定退出当前账户吗？")) return; await api("/api/logout", { method: "POST" }); try { localStorage.removeItem(estimatesCacheKey()); localStorage.removeItem(historyCacheKey()); } catch {} myUsername = ""; $("userbox").textContent = ""; showAuth(); };
+$("logout-btn").onclick = async () => { const r = await showConfirmModal({ title: "退出登录", body: "确定退出当前账户吗？", confirmText: "退出" }); if (!r) return; await api("/api/logout", { method: "POST" }); try { localStorage.removeItem(estimatesCacheKey()); localStorage.removeItem(historyCacheKey()); } catch {} myUsername = ""; $("userbox").textContent = ""; showAuth(); };
 let addedCodes = new Set();
 // Optimistic watchlist mutations (v1.4.0): update the local payload and
 // re-render immediately, then sync with the server in the background;
@@ -1856,7 +2054,8 @@ function optimisticRemove(id) {
 async function removeFund(id, code) {
   const f = (window.estimateData.funds || []).find(x => x.id === id);
   const label = (f ? f.fund_name : code) + "\uFF08" + code + "\uFF09";
-  if (!confirm("移除自选基金\u300C" + label + "\u300D？\n移除后将不再显示在自选列表中。")) return;
+  const ok = await showConfirmModal({ title: "移除自选", body: "移除自选基金「" + label + "」？\n移除后将不再显示在自选列表中。", confirmText: "移除" });
+  if (!ok) return;
   setErr("");
   if (id < 0) { optimisticRemove(id); return; }  // not yet synced placeholder
   try {
@@ -2572,8 +2771,8 @@ async function runCatQuickSearch() {
   try {
     const { results } = await api("/api/search?q=" + encodeURIComponent(q));
     box.innerHTML = (results || []).map(r => addedCodes.has(r.code)
-      ? `<button disabled>${r.code} ${esc(r.name)} 已添加</button>`
-      : `<button data-name="${esc(r.name)}" onclick="catQuickAdd('${r.code}', this)">${r.code} ${esc(r.name)} ＋</button>`).join("") || '<span class="muted">无结果</span>';
+      ? `<button class="btn-secondary btn-sm" disabled>${r.code} ${esc(r.name)} 已添加</button>`
+      : `<button class="btn-secondary btn-sm" data-name="${esc(r.name)}" onclick="catQuickAdd('${r.code}', this)">${r.code} ${esc(r.name)} ＋</button>`).join("") || '<span class="muted">无结果</span>';
   } catch (e) { box.innerHTML = ""; err.textContent = e.message; }
   keepInputVisible(q);  // results grew below the input; keep it uncovered
 }
@@ -2662,9 +2861,9 @@ function renderCatDraft() {
     `<div class="cat-draft-row" draggable="true" data-idx="${i}">
        <span class="cat-drag" title="拖动排序">⋮⋮</span>
        <input class="cat-draft-name" data-idx="${i}" value="${esc(it.name)}" maxlength="20" title="点击改名">
-       <button class="mini" data-act="up" data-idx="${i}" ${i === 0 ? "disabled" : ""}>↑</button>
-       <button class="mini" data-act="down" data-idx="${i}" ${i === catDraft.length - 1 ? "disabled" : ""}>↓</button>
-       <button class="danger" data-act="del" data-idx="${i}">删除</button>
+       <button class="btn-secondary btn-sm" data-act="up" data-idx="${i}" ${i === 0 ? "disabled" : ""}>↑</button>
+       <button class="btn-secondary btn-sm" data-act="down" data-idx="${i}" ${i === catDraft.length - 1 ? "disabled" : ""}>↓</button>
+       <button class="btn-tertiary" data-act="del" data-idx="${i}">删除</button>
      </div>`).join("") : '<div class="muted" style="padding:8px 0">暂无分类，在下方添加。</div>';
 }
 $("cat-draft-list").addEventListener("input", e => {
@@ -2836,7 +3035,7 @@ function renderFunds(data) {
       <div class="fc-head">
         <div class="fc-name">${esc(f.fund_name)}<span class="fc-code-status"><span class="fc-code">${f.fund_code}</span><span class="fc-status" data-code="${f.fund_code}">${st.label}</span></span></div>
         ${published || big == null ? "" : `<div class="fc-chg">${fmtPct(big)}</div>`}
-        <button class="fc-remove" type="button" onclick="event.stopPropagation(); removeFund(${f.id}, '${f.fund_code}')">移除</button>
+        <button class="fc-remove btn-tertiary" type="button" onclick="event.stopPropagation(); removeFund(${f.id}, '${f.fund_code}')">移除</button>
       </div>
       <div class="fc-meta">${ch ? '<span class="badge">已更新</span>' : ""}${metaParts.join(" · ")}</div>
       ${rows}
@@ -2912,8 +3111,8 @@ $("change-password-btn").onclick = async () => {
 };
 function setSortMode(mode) {
   sortMode = mode;
-  $("sort-default").className = mode === "default" ? "active" : "";
-  $("sort-change").className = mode === "change" ? "active" : "";
+  $("sort-default").className = "selector" + (mode === "default" ? " active" : "");
+  $("sort-change").className = "selector" + (mode === "change" ? " active" : "");
   if (window.estimateData) renderFunds(window.estimateData);
 }
 $("sort-default").onclick = () => setSortMode("default");

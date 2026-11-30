@@ -32,7 +32,7 @@ from zoneinfo import ZoneInfo
 from pathlib import Path
 
 import httpx
-from fastapi import Cookie, FastAPI, HTTPException, Request, Response
+from fastapi import Cookie, FastAPI, File, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
@@ -262,6 +262,18 @@ def init_db():
     # Migration: users.is_admin (added 2026-11-20, v1.2.0)
     if "is_admin" not in ucols:
         conn.execute("ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
+    # Migration: users.is_disabled (added 2026-11-30, v2.1.0, admin redesign)
+    # Disabled users keep all history/data and cannot log in; prefer this
+    # over deleting a user.
+    if "is_disabled" not in ucols:
+        conn.execute("ALTER TABLE users ADD COLUMN is_disabled INTEGER NOT NULL DEFAULT 0")
+    # Admin ops log (added 2026-11-30, v2.1.0, admin redesign): key admin
+    # actions (backup/restore/notice/user/password/upload) for audit.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS admin_ops_log("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, admin_id INTEGER, "
+        "admin_username TEXT, action TEXT NOT NULL, target_type TEXT, "
+        "target_id TEXT, detail TEXT, created_at TEXT NOT NULL)")
     # Migration: users.email (added 2026-11-23, v1.4.0) — nullable for
     # legacy users; unique via index (SQLite ADD COLUMN cannot take UNIQUE;
     # a unique index still allows multiple NULLs).
@@ -810,12 +822,12 @@ def login(body: AuthBody, response: Response, request: Request):
         # Email first, then username. A user with a bound (verified) email
         # may only log in with that email; username login is rejected.
         row = conn.execute(
-            "SELECT id, username, password_hash, email FROM users WHERE email=?",
+            "SELECT id, username, password_hash, email, is_disabled FROM users WHERE email=?",
             (ident.lower(),)).fetchone()
         by_email = row is not None
         if row is None:
             row = conn.execute(
-                "SELECT id, username, password_hash, email FROM users WHERE username=?",
+                "SELECT id, username, password_hash, email, is_disabled FROM users WHERE username=?",
                 (ident,)).fetchone()
         if row and row["email"] and not by_email:
             _log_login(conn, ident, row["id"], False, request)
@@ -825,6 +837,10 @@ def login(body: AuthBody, response: Response, request: Request):
             _log_login(conn, ident, row["id"] if row else None, False, request)
             conn.commit()  # db() skips its commit when the block raises
             raise HTTPException(401, "用户名或密码错误")
+        if row["is_disabled"]:
+            _log_login(conn, ident, row["id"], False, request)
+            conn.commit()  # db() skips its commit when the block raises
+            raise HTTPException(401, "该账号已停用，请联系管理员")
         token = secrets.token_urlsafe(32)
         conn.execute("INSERT INTO sessions(token, user_id, created_at) VALUES(?,?,?)", (token, row["id"], now_iso()))
         _log_login(conn, row["username"], row["id"], True, request)
@@ -965,6 +981,25 @@ def _ip_region(conn, ip: Optional[str]) -> str:
 
 
 # ---------------------------------------------------------------- admin (v1.2.0)
+def _log_admin_op(conn, admin_id, admin_username, action, target_type=None,
+                  target_id=None, detail=None):
+    """Best-effort audit row; never breaks the admin action itself."""
+    try:
+        conn.execute(
+            "INSERT INTO admin_ops_log(admin_id, admin_username, action, "
+            "target_type, target_id, detail, created_at) VALUES(?,?,?,?,?,?,?)",
+            (admin_id, admin_username, action, target_type,
+             str(target_id) if target_id is not None else None,
+             detail, now_iso()))
+    except Exception:
+        pass
+
+
+def _admin_name(conn, admin_id):
+    row = conn.execute("SELECT username FROM users WHERE id=?", (admin_id,)).fetchone()
+    return row["username"] if row else ""
+
+
 class AdminPasswordBody(BaseModel):
     password: str
 
@@ -975,7 +1010,7 @@ def admin_list_users(session: Optional[str] = Cookie(default=None)):
     now = datetime.now(timezone.utc)
     with db() as conn:
         rows = conn.execute(
-            "SELECT u.id, u.username, u.is_admin, u.created_at, u.email, "
+            "SELECT u.id, u.username, u.is_admin, u.is_disabled, u.created_at, u.email, "
             "u.total_online_seconds, "
             "(SELECT COUNT(*) FROM user_funds WHERE user_id=u.id) AS fund_count, "
             "(SELECT MAX(created_at) FROM login_log WHERE user_id=u.id AND success=1) AS last_login, "
@@ -983,7 +1018,7 @@ def admin_list_users(session: Optional[str] = Cookie(default=None)):
             "(SELECT MAX(last_seen_at) FROM sessions WHERE user_id=u.id) AS last_seen_at, "
             "(SELECT ip FROM login_log WHERE user_id=u.id AND success=1 ORDER BY id DESC LIMIT 1) AS last_ip_ok, "
             "(SELECT ip FROM login_log WHERE user_id=u.id ORDER BY id DESC LIMIT 1) AS last_ip_any "
-            "FROM users u ORDER BY u.created_at, u.id"
+            "FROM users u ORDER BY last_login DESC, u.created_at, u.id"
         ).fetchall()
         users = []
         for seq, r in enumerate(rows, start=1):
@@ -997,6 +1032,7 @@ def admin_list_users(session: Optional[str] = Cookie(default=None)):
             users.append({
                 "seq": seq,
                 "id": r["id"], "username": r["username"], "is_admin": bool(r["is_admin"]),
+                "is_disabled": bool(r["is_disabled"]),
                 "created_at": r["created_at"], "fund_count": r["fund_count"],
                 "last_login": r["last_login"], "email": r["email"],
                 "online": online, "last_seen_at": r["last_seen_at"],
@@ -1031,6 +1067,8 @@ def admin_create_user(body: AdminCreateUserBody, session: Optional[str] = Cookie
         except sqlite3.IntegrityError:
             raise HTTPException(409, "用户名或邮箱已存在")
         user_id = cur.lastrowid
+        _log_admin_op(conn, require_admin(session), _admin_name(conn, require_admin(session)),
+                      "user.create", "user", user_id, username)
     return {"ok": True, "user_id": user_id, "username": username, "email": email}
 
 
@@ -1045,6 +1083,8 @@ def admin_delete_user(user_id: int, session: Optional[str] = Cookie(default=None
             raise HTTPException(404, "用户不存在")
         if row["is_admin"]:
             raise HTTPException(400, "不能删除管理员")
+        _log_admin_op(conn, uid, _admin_name(conn, uid),
+                      "user.delete", "user", user_id, row["username"])
         conn.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
         conn.execute("DELETE FROM user_funds WHERE user_id=?", (user_id,))
         conn.execute("DELETE FROM user_categories WHERE user_id=?", (user_id,))
@@ -1065,7 +1105,72 @@ def admin_reset_password(user_id: int, body: AdminPasswordBody, session: Optiona
             raise HTTPException(404, "用户不存在")
         conn.execute("UPDATE users SET password_hash=? WHERE id=?", (hash_password(body.password), user_id))
         conn.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+        _log_admin_op(conn, require_admin(session), _admin_name(conn, require_admin(session)),
+                      "user.password", "user", user_id)
     return {"ok": True}
+
+
+@app.post("/api/admin/users/{user_id}/disable")
+def admin_disable_user(user_id: int, session: Optional[str] = Cookie(default=None)):
+    """Disable a user: keeps all history/data, blocks login, drops sessions.
+    Prefer over delete; admin accounts and self cannot be disabled."""
+    uid = require_admin(session)
+    if user_id == uid:
+        raise HTTPException(400, "不能停用自己")
+    with db() as conn:
+        row = conn.execute("SELECT username, is_admin FROM users WHERE id=?", (user_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "用户不存在")
+        if row["is_admin"]:
+            raise HTTPException(400, "不能停用管理员")
+        conn.execute("UPDATE users SET is_disabled=1 WHERE id=?", (user_id,))
+        conn.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+        _log_admin_op(conn, uid, _admin_name(conn, uid),
+                      "user.disable", "user", user_id, row["username"])
+    _est_cache.pop(user_id, None)
+    _series_cache.pop(user_id, None)
+    return {"ok": True}
+
+
+@app.post("/api/admin/users/{user_id}/enable")
+def admin_enable_user(user_id: int, session: Optional[str] = Cookie(default=None)):
+    uid = require_admin(session)
+    with db() as conn:
+        row = conn.execute("SELECT username FROM users WHERE id=?", (user_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "用户不存在")
+        conn.execute("UPDATE users SET is_disabled=0 WHERE id=?", (user_id,))
+        _log_admin_op(conn, uid, _admin_name(conn, uid),
+                      "user.enable", "user", user_id, row["username"])
+    return {"ok": True}
+
+
+@app.get("/api/admin/ops-logs")
+def admin_ops_logs(type: str = "", date: str = "", limit: int = 200,
+                   session: Optional[str] = Cookie(default=None)):
+    """Admin ops log, newest first. type filters by action prefix
+    (backup/notice/user/password/upload); date filters YYYY-MM-DD (local)."""
+    require_admin(session)
+    limit = max(1, min(limit, 500))
+    conds, params = [], []
+    if type:
+        conds.append("action LIKE ?")
+        params.append(type.strip() + ".%")
+    if date:
+        conds.append("substr(created_at, 1, 10) = ?")
+        params.append(date.strip())
+    where = ("WHERE " + " AND ".join(conds)) if conds else ""
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT admin_username, action, target_type, target_id, detail, created_at "
+            f"FROM admin_ops_log {where} ORDER BY id DESC LIMIT ?",
+            (*params, limit)).fetchall()
+    return {"logs": [
+        {"admin": r["admin_username"], "action": r["action"],
+         "target_type": r["target_type"], "target_id": r["target_id"],
+         "detail": r["detail"], "created_at": r["created_at"]}
+        for r in rows
+    ]}
 
 
 @app.get("/api/admin/login-logs")
@@ -1115,14 +1220,17 @@ def admin_publish_notice(body: NoticeBody, session: Optional[str] = Cookie(defau
             "INSERT INTO admin_notice(id, message, created_at) VALUES(1,?,?) "
             "ON CONFLICT(id) DO UPDATE SET message=excluded.message, "
             "created_at=excluded.created_at", (msg, time.time()))
+        _log_admin_op(conn, require_admin(session), _admin_name(conn, require_admin(session)),
+                      "notice.publish", "notice", 1, msg[:120])
     return {"ok": True}
 
 
 @app.post("/api/admin/notice/clear")
 def admin_clear_notice(session: Optional[str] = Cookie(default=None)):
-    require_admin(session)
+    uid = require_admin(session)
     with db() as conn:
         conn.execute("DELETE FROM admin_notice WHERE id=1")
+        _log_admin_op(conn, uid, _admin_name(conn, uid), "notice.clear", "notice", 1)
     return {"ok": True}
 
 
@@ -1342,7 +1450,67 @@ async def admin_create_backup(session: Optional[str] = Cookie(default=None)):
         raise HTTPException(500, f"备份失败：{e}")
     _wstat("backup", last_run=time.time(),
            last_result=f"manual backup {entry['name']}")
+    with db() as conn:
+        _log_admin_op(conn, require_admin(session), _admin_name(conn, require_admin(session)),
+                      "backup.create", "backup", entry["name"], "manual")
     return {"ok": True, "backup": entry}
+
+
+@app.post("/api/admin/backups/upload")
+async def admin_upload_backup(file: UploadFile = File(...),
+                              session: Optional[str] = Cookie(default=None)):
+    """Upload a local .db.gz backup: gunzip + integrity_check + users-table
+    validation, then it joins the backup list (kind "upload") and is
+    restorable like any other backup."""
+    uid = require_admin(session)
+    name = (file.filename or "").strip()
+    if not name.endswith(".db.gz"):
+        raise HTTPException(400, "只接受 .db.gz 备份文件")
+    raw = await file.read()
+    if len(raw) > 500 * 1024 * 1024:
+        raise HTTPException(400, "备份文件过大（上限 500MB）")
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = BACKUP_DIR / (f"upload-{int(time.time())}.tmpdb")
+    try:
+        try:
+            data = gzip.decompress(raw)
+        except (OSError, EOFError):
+            raise HTTPException(400, "备份文件解压失败，不是有效的 gzip 备份")
+        tmp.write_bytes(data)
+        try:
+            conn = sqlite3.connect(tmp.as_uri() + "?mode=ro", uri=True)
+            try:
+                ok = conn.execute("PRAGMA integrity_check").fetchone()[0]
+                has_users = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'").fetchone()
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            raise HTTPException(400, "备份文件不是有效的 SQLite 数据库")
+        if ok != "ok":
+            raise HTTPException(400, "备份文件完整性校验失败")
+        if not has_users:
+            raise HTTPException(400, "备份文件缺少 users 表，不是有效的系统备份")
+        created = datetime.now(CN_TZ)
+        stamp = created
+        while True:
+            dest_name = f"fund-backup-{stamp:%Y%m%d-%H%M%S}.db.gz"
+            dest = BACKUP_DIR / dest_name
+            if not dest.exists():
+                break
+            stamp += timedelta(seconds=1)
+        dest.write_bytes(raw)
+        meta = {"created_at": created.isoformat(), "app_version": APP_VERSION,
+                "kind": "upload", "size_bytes": dest.stat().st_size, "compressed": True}
+        _backup_sidecar(dest).write_text(
+            json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+        _prune_backups()
+    finally:
+        tmp.unlink(missing_ok=True)
+    with db() as conn:
+        _log_admin_op(conn, uid, _admin_name(conn, uid),
+                      "backup.upload", "backup", dest_name)
+    return {"ok": True, "backup": {"name": dest_name, **meta}}
 
 
 @app.get("/api/admin/backups/{name}/download")
@@ -1381,9 +1549,18 @@ def backup_download_latest(latest: int = 1, session: Optional[str] = Cookie(defa
     return FileResponse(path, filename=name, media_type="application/gzip")
 
 
+class RestoreBody(BaseModel):
+    confirm: str = ""
+
+
 @app.post("/api/admin/backups/{name}/restore")
-async def admin_restore_backup(name: str, session: Optional[str] = Cookie(default=None)):
-    require_admin(session)
+async def admin_restore_backup(name: str, body: RestoreBody = None,
+                               session: Optional[str] = Cookie(default=None)):
+    """Restore requires confirm == "RESTORE" (typed twice-confirmed in UI);
+    a pre-restore backup of current data is made first (existing logic)."""
+    uid = require_admin(session)
+    if not body or body.confirm != "RESTORE":
+        raise HTTPException(400, "恢复需输入 RESTORE 确认")
     if not BACKUP_NAME_RE.fullmatch(name):
         raise HTTPException(400, "备份文件名不合法")
     if not (BACKUP_DIR / name).is_file():
@@ -1401,6 +1578,10 @@ async def admin_restore_backup(name: str, session: Optional[str] = Cookie(defaul
         t.cancel()
     _est_tasks.clear()
     _series_tasks.clear()
+    with db() as conn:
+        _log_admin_op(conn, uid, _admin_name(conn, uid),
+                      "backup.restore", "backup", name,
+                      f"pre-restore {pre['name']}")
     return {"ok": True, "restored": name, "pre_restore_backup": pre["name"],
             "note": "已恢复；会话来自恢复后的数据库，如当前会话不在其中请重新登录"}
 
