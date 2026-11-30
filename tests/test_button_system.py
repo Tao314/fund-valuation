@@ -207,13 +207,16 @@ class TestButtonSystem(unittest.TestCase):
         self.assertIn('<div class="card">', card)
 
     def test_row_gaps_unified_8px(self):
-        # Nav row, sort row and category capsule row all use 8px between
-        # buttons (spec: same-row button gap 8px); the right-side username
-        # / gear are flex layout, not gaps, and are left alone.
+        # Nav row, sort row, category capsule row, chip rows and admin
+        # subtabs all use 8px between buttons (spec: same-row button gap
+        # 8px); the right-side username / gear are flex layout, not gaps,
+        # and are left alone.
         st = _style(self.html)
         self.assertIn(".toolbar-row1 { display: flex; align-items: center; gap: 8px;", st)
         self.assertIn(".toolbar-row2 .sort-toggle { display: flex; gap: 8px;", st)
         self.assertIn(".cat-pills { display: flex; gap: 8px;", st)
+        self.assertIn(".chip-row { display: flex; gap: 8px;", st)
+        self.assertIn(".admin-subtabs { display: flex; gap: 8px;", st)
         self.assertNotIn(".toolbar-row1 { gap: 5px;", st)
         self.assertNotIn(".toolbar-row1 { gap: 4px;", st)
 

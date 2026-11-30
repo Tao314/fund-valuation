@@ -241,6 +241,7 @@ python3 tools/smtp_test.py 你的收件邮箱@example.com
 - 全套 246 通过（2026-11-30）；新增 tests/test_admin_redesign.py（11 个测试）
 - 用户管理排序与编号（2026-11-30，不升版本）：在线在上、离线在下，各区按注册顺序排，各区显示人数；编号改为固定用户 id（#N），删号不重排，新注册排最后；tests/test_admin_redesign.py 新增 4 个测试，全套 250 通过，tests/test_button_system.py 按设计规范 v1.0 重写为 14 个测试；requirements.txt 补 python-multipart（上传备份必需）
 - 演变页切换按钮与行间隙统一（2026-11-30，不升版本）：演变页切换照搬估值页顶栏（白卡片+.toolbar-row1+.tab-btn），未选中灰底在白卡上可见，不加边框、不改规范；顶栏/排序/胶囊行间隙统一 8px（排序行 4px→8px，顶栏窄屏 5px/4px 覆盖删掉，分类胶囊行本来就是 8px）；tests/test_button_system.py 新增 2 个测试，全套 252 通过
+- .chip-row 胶囊行间隙统一 8px（2026-11-30，不升版本）：.chip-row gap 6px→8px（详情窗口、排行榜看板/分类/周期/窗口、刷新胶囊 6 处共用），管理页子标签行 gap 6px→8px；tests/test_button_system.py 间隙测试补 2 个断言，全套 252 通过
 - 设计规范 v1.0 落地（2026-11-30，不升版本）：:root Token、按钮三级+.btn/.selector/.icon-btn、裸 button 不再默认一级蓝、卡片 12px/12px、徽章浅底 6px、输入框 44px、.banner/.select/.empty-state、自定义 Modal/Toast 替换全部 8 处原生 confirm/alert/prompt、字号收敛 11/12/13/14/16/20px；规范全文进 docs/design-system.md
 - 管理页改版（2026-11-30，不升版本）：6 子页重组为纵向控制台（状态摘要两行+详情折叠、用户管理两行展开式列表+搜索+注册顺序排序、系统备份唯一一级“立即备份”+下载最新+上传备份、通知紧凑卡片+历史折叠、操作日志折叠+类型/日期筛选、危险操作底部折叠）；新增用户停用/恢复（停用保留数据、优先于删除）、操作日志表、上传备份校验、恢复备份输入 RESTORE 二次确认（恢复前自动备份保留）；备份文案“每天 0 点”改“每天 01:00”，改密码 prompt 改站内 Modal，预热进度与备份时间各只留一处；新增 tests/test_admin_redesign.py，按钮系统测试按新规范重写
 
