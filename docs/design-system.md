@@ -57,11 +57,11 @@
 
 ## 五、按钮
 
-- 一级：蓝底 #2563EB 白字，14px/600，高 44px，圆角 8px，水平 padding 16px，**每页最多 1 个**。
+- 一级：蓝底 #2563EB 白字，14px/600，高 44px，圆角 8px，水平 padding 16px，**常驻页面最多 1 个**（条件展开的编辑器/抽屉内可再有 1 个，如管理页通知编辑器内发布、估值页绑定横幅/分类抽屉内保存；2026-11-30 以估值页为准）。
 - 二级：浅灰底 #F3F4F6 深字 #374151，14px/500，高 44px，圆角 8px。常规操作（刷新、编辑、绑定、添加、备份）。
 - 三级：透明底，默认灰字 #6B7280（链接类才蓝字 #1D4ED8），13px/500，高 32px，圆角 8px，水平 padding 12px。轻量操作（移除、取消、展开、查看详情）。
 - 危险：实心红 #DC2626 白字，14px/600，高 32px（弹窗内 44px），圆角 8px。**只给真正不可逆的删除**；恢复备份不算不可逆（恢复前自动备份），用普通确认。
-- 选择器：统一 `.selector`，高 32px，13px，圆角 8px；选中浅蓝底 #DBEAFE 蓝字 #1D4ED8，未选中浅灰底深字。合并原四套重复定义（.tab-btn/.chip/.cat-pill/.sort-toggle button）；≤359px 时横向滚动或折行，不许只缩 .tab-btn。
+- 选择器：四套同值，按场景分名，不合并（2026-11-30 以估值页为准）：.tab-btn（导航/详情/演变切换）、.selector（排序）、.chip（排行榜/详情窗口/刷新胶囊）、.cat-pill（分类），另有 .sort-toggle button；全部高 32px，13px，圆角 8px；选中浅蓝底 #DBEAFE 蓝字 #1D4ED8，未选中浅灰底深字。≤359px 时横向滚动或折行，不许只缩 .tab-btn。
 - 图标按钮：40×40px，圆角 8px，图标 18px 灰色 #667085（密码眼睛 .pwd-toggle 从 30×30 改 40×40）。
 - Mini：28px 淘汰，统一 32px 高、12px 字（.btn-secondary.btn-sm 或 .btn-tertiary）。
 - **裸 button 禁令**：所有业务按钮必须显式声明 class（.btn-primary/.btn-secondary/.btn-tertiary/.btn-danger/.icon-btn/.selector），基础 button 只负责结构，不再默认一级蓝。
@@ -86,12 +86,12 @@
 
 ## 八、输入框与下拉
 
-- 输入框：高 44px（原 42px 改 44px，与按钮同行对齐），13px，圆角 8px，边框 1px #EAECF0，padding 12px，placeholder #98A2B3；聚焦边框 #2563EB，错误边框 #DC2626，禁用底 #F3F4F6。
+- 输入框：高 44px（原 42px 改 44px，与按钮同行对齐），字号 16px（估值页实际值，防 iOS 聚焦自动缩放；2026-11-30 以估值页为准），圆角 8px，边框 1px #EAECF0，padding 12px，placeholder #98A2B3；聚焦边框 #2563EB，错误边框 #DC2626，禁用底 #F3F4F6。.select 保持 13px。
 - 下拉新增 .select：高 44px，13px，圆角 8px，边框 #EAECF0，选项 padding 8px 12px，选中浅蓝底 #DBEAFE，hover #F3F4F6。
 
 ## 九、横幅与通知条
 
-统一 .banner：padding 10px 12px，圆角 8px，字号 12px，行高 1.5，margin-bottom 12px。五种状态只换颜色：信息 #DBEAFE/#1D4ED8、成功 #ECFDF3/#07845B、警告 #FFFBEB/#B45309、错误 #FEF2F2/#DC2626、中性 #F3F4F6/#667085。通知栏、数据流横幅、昨日缓存横幅三套合并为一。
+统一 .banner：padding 10px 12px，圆角 8px，字号 12px，行高 1.5，margin-bottom 12px。五种状态只换颜色：信息 #DBEAFE/#1D4ED8、成功 #ECFDF3/#07845B、警告 #FFFBEB/#B45309、错误 #FEF2F2/#DC2626、中性 #F3F4F6/#667085。估值页另有两条居中窄横幅（昨日缓存琥珀、数据流异常红，max-width 520px、居中、加粗）与标题栏通知条，同色系不同版式，保留（2026-11-30 以估值页为准）。
 
 ## 十、弹窗与 Toast（替代原生 confirm/alert）
 
@@ -101,7 +101,7 @@
 
 ## 十一、空状态与分隔线
 
-- 空状态统一 .empty-state：12px、颜色 #98A2B3、padding 24px 12px、居中。禁用内联 muted/.sub 各自定义。
+- 空状态：列表空态用 .empty-state（12px、颜色 #98A2B3、padding 24px 12px、居中）；估值页行内空提示用 .muted（12px 弱灰，行内），两者同色同字号（2026-11-30 以估值页为准）。
 - 分隔线统一 #EAECF0；行 padding 统一 8px 12px（原 7/9/10px 收敛）。
 
 ## 十二、响应式（小屏）
@@ -127,7 +127,7 @@
 | 11 | 琥珀六值、横幅三套 | 琥珀收敛 #B45309/#FFFBEB/#FDE68A；横幅统一 .banner |
 | 12 | 浅蓝底四值 | 选中 --primary-bg #DBEAFE、hover #BFDBFE，删 #EBF1FF/#EFF6FF/#EEF2FF |
 | 13 | 按钮五档高度 | 一级/二级 44px、图标 40px、选择器/三级 32px；淘汰 28px mini、24px 移除 |
-| 14 | 四套选择器重复、窄屏 Tab 独缩 | 合并为 .selector，小屏统一滚动/折行 |
+| 14 | 四套选择器重复、窄屏 Tab 独缩 | 四套保留不合并（值完全相同，按场景分名；2026-11-30 以估值页为准），小屏统一滚动/折行 |
 | 15 | .acct-act 48px/直角/透明 | 改 .btn-secondary 或 .btn-tertiary，44px/32px、8px |
 | 16 | 输入框 42px、无 select 规范 | 输入框统一 44px，新增 .select |
 | 17 | 原生 confirm/alert、抽屉 16px | 全替换自定义 Modal/Toast，抽屉圆角 12px |
@@ -141,10 +141,10 @@
 
 1. **抽 CSS 变量**：在 `<style>` 最顶部建 :root，收敛色板/字号/间距/圆角/边框；先换全局背景、文字、边框、按钮、.err、.badge、.sub/.muted、输入框。不碰业务逻辑。
 2. **统一按钮**：建 .btn/.btn-primary/.btn-secondary/.btn-tertiary/.btn-danger/.btn-sm/.icon-btn/.selector；裸 button 改基础结构；全局逐个补 class。先改排行榜、搜索结果、分类快捷添加、设置页、管理页、.acct-act、.fc-remove、.pwd-toggle。
-3. **卡片、徽章、选择器**：.card 统一；.cat-drawer 改 12px；.badge 浅底 6px；.ds-badge 转 .badge+状态 class；999px 逐一检查；四套选择器合并 .selector。
+3. **卡片、徽章、选择器**：.card 统一；.cat-drawer 改 12px；.badge 浅底 6px；.ds-badge/.ds-role/.admin-badge 已并入 .badge、.ds-group 已并入 .card（2026-11-30）；999px 逐一检查；四套选择器保留不合并（值同）。
 4. **输入框、横幅、弹窗、空状态**：输入框 44px；新增 .select；统一 .banner；建 Modal/Toast 替换 6 处原生调用；建 .empty-state；统一分隔线与行 padding。
 5. **字号、间距、层级**：搜 10.5/11.5/12.5px 归档；正文颜色、卡片标题、大数字 13/16/20px；行 padding 与模块间距统一 12px。
-6. **全站验收**：无裸 button；每页一级 ≤1 个；排行榜/搜索添加不再一级蓝；图标按钮全 40×40；选择器全 .selector；无普通组件 999px；卡片 12px/12px；徽章浅底；报错全 --danger；涨跌仍红涨绿跌；原生 confirm/alert 清零；空状态全 .empty-state；颜色全进 Token；≤359px、360px、390px、430px 宽度正常。
+6. **全站验收**：无裸 button；常驻页面一级 ≤1 个（条件展开的编辑器内可再有 1 个）；排行榜/搜索添加不再一级蓝；图标按钮全 40×40；四套选择器值全同（按场景分名）；无普通组件 999px；卡片 12px/12px；徽章浅底；报错全 --danger；涨跌仍红涨绿跌；原生 confirm/alert 清零；空状态 .empty-state（列表）/.muted（行内）；颜色全进 Token；≤359px、360px、390px、430px 宽度正常。
 
 ## 十五、CSS 变量块（可直接抄进 `<style>` 最顶部）
 
@@ -183,3 +183,15 @@
 
 1. ChatGPT 稿说“管理页一级是立即备份或发布通知，按当前核心任务确定”；管理页改版方案已定一级留给“立即备份”。**按管理页方案：只留立即备份。**
 2. ChatGPT 稿说“设置页一级是保存账户信息”；设置页改版已定设置页本身无一级（自动刷新胶囊点选即保存，各二级页面各一个一级提交）。**按设置页改版：设置页本身无一级。**
+
+## 十八、2026-11-30 以估值页为准的修正
+
+任务“以估值页为标准统一全站样式”时，估值页实际现状与本规范初稿有出入的，按估值页改规范：
+
+1. 选择器四套保留不合并（.tab-btn/.selector/.chip/.cat-pill，值完全相同，按场景分名）。
+2. 输入框字号 16px（防 iOS 聚焦缩放），.select 保持 13px。
+3. 横幅保留两条居中窄版（昨日缓存、数据流异常）与标题栏通知条。
+4. 空状态分两种：列表空态 .empty-state，行内空提示 .muted。
+5. 常驻页面一级最多 1 个；条件展开的编辑器/抽屉内可再有 1 个。
+6. 徽章/分组 .ds-badge/.ds-role/.admin-badge 已并入 .badge，.ds-group 已并入 .card；用户分组用估值页 .group-title。
+7. 子菜单切换行统一放进面板卡片顶部（演变/设置/管理一致）：.admin-subtabs 行 + .tab-btn，间隙 6px，不单独成卡；切换逻辑按 class 切换，行在各面板卡片内重复一份。

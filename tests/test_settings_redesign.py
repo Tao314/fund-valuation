@@ -160,5 +160,28 @@ class TestServedPage(unittest.TestCase):
         self.assertNotIn("美股未开盘 · 昨日曲线", html)
 
 
+class TestSettingsSubtabs(unittest.TestCase):
+    def test_two_panels_each_with_tab_row(self):
+        html = _served_html()
+        settings = html[html.index('id="view-settings"'):html.index('id="view-evo"')]
+        # One tab row per panel card: 2 panels x 2 buttons.
+        self.assertEqual(settings.count('data-settings-tab='), 4)
+        self.assertIn('class="tab-btn settings-tab active" data-settings-tab="account"', settings)
+        self.assertIn('class="tab-btn settings-tab active" data-settings-tab="prefs"', settings)
+        # Account visible by default, prefs hidden.
+        self.assertIn('<div class="card" id="account-card">', settings)
+        self.assertIn('<div class="card" id="refresh-card" style="display:none">', settings)
+        self.assertIn("function showSettingsTab(which)", html)
+        self.assertIn('document.querySelectorAll(".settings-tab")', html)
+        # Back from a sub-page restores the active panel, not both.
+        self.assertIn("showSettingsTab(currentSettingsTab)", html)
+        # All old account/prefs content still present.
+        for el in ("account-username", "account-email", "account-online",
+                   "account-last-login", "acct-edit-username",
+                   "acct-edit-password", "acct-edit-email", "logout-btn",
+                   "refresh-caps"):
+            self.assertIn(f'id="{el}"', settings, el)
+
+
 if __name__ == "__main__":
     unittest.main()

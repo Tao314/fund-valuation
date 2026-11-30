@@ -326,8 +326,70 @@ class TestUserListFrontend(unittest.TestCase):
         self.assertIn('adminUserSection("在线"', html)
         self.assertIn('adminUserSection("离线"', html)
         self.assertIn('<span class="au-seq">#${u.id}</span>', html)
-        self.assertIn(".au-group", html)
+        # User groups use the valuation page group-title, not a custom header.
+        self.assertIn('class="group-title"', html)
+        self.assertNotIn(".au-group", html)
         self.assertNotIn("u.seq", html)
+
+
+class TestAdminSubtabs(unittest.TestCase):
+    def test_six_panels_each_with_tab_row(self):
+        html = TestClient(app.app).get("/").text
+        admin = html[html.index('id="view-admin"'):html.index('id="view-settings"')]
+        for panel in ("users", "backups", "notice", "opslog", "status", "danger"):
+            self.assertIn(f'id="admin-panel-{panel}"', admin, panel)
+            self.assertIn(f'data-admin-tab="{panel}"', admin, panel)
+        # One tab row per panel card: 6 panels x 6 buttons.
+        self.assertEqual(admin.count('data-admin-tab='), 36)
+        # Users visible by default, the rest hidden.
+        self.assertIn('<div class="card" id="admin-panel-users">', admin)
+        for panel in ("backups", "notice", "opslog", "status", "danger"):
+            self.assertIn(f'<div class="card" id="admin-panel-{panel}" style="display:none">', admin, panel)
+        self.assertIn("function showAdminTab(which)", html)
+        self.assertIn('document.querySelectorAll(".admin-tab")', html)
+
+    def test_status_summary_stays_above_tabs(self):
+        html = TestClient(app.app).get("/").text
+        admin = html[html.index('id="view-admin"'):html.index('id="view-settings"')]
+        self.assertLess(admin.index('id="admin-status-card"'),
+                        admin.index('id="admin-panel-users"'))
+        between = admin[admin.index('id="admin-status-card"'):admin.index('id="admin-panel-users"')]
+        self.assertNotIn("admin-tab", between)
+        self.assertIn('id="admin-status-badge"', between)
+
+
+class TestModuleOverview(unittest.TestCase):
+    def test_status_endpoint_shape_for_overview(self):
+        # The overview only uses existing /api/admin/system-status +
+        # /api/admin/data-sources payloads; pin the fields it reads.
+        _mk_user("adm_mod", "pw123456", is_admin=True)
+        c = _login("adm_mod", "pw123456")
+        r = c.get("/api/admin/system-status")
+        self.assertEqual(r.status_code, 200, r.text)
+        d = r.json()
+        for key in ("boards", "workers", "errors", "stats"):
+            self.assertIn(key, d, key)
+        for w in ("prewarm", "quote_warm", "trends_warm", "rank_warm", "backup", "beta"):
+            self.assertIn(w, d["workers"], w)
+            self.assertIn("last_result", d["workers"][w], w)
+        self.assertIn("total_24h", d["errors"])
+        self.assertIn("groups", d["errors"])
+        r = c.get("/api/admin/data-sources")
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertIn("groups", r.json())
+        for g in r.json()["groups"]:
+            self.assertIn("group_status", g)
+
+    def test_overview_markers(self):
+        html = TestClient(app.app).get("/").text
+        for name in ("行情数据", "数据预热", "排行榜预热检查", "行情预热",
+                     "分时预热", "β 每日重算", "每日备份", "估值接口", "错误日志"):
+            self.assertIn(name, html, name)
+        self.assertIn('id="status-modules"', html)
+        self.assertIn("function renderModuleOverview()", html)
+        self.assertIn("/fail/i.test(", html)
+        self.assertIn("lastSystemStatus", html)
+        self.assertIn("lastDataSources", html)
 
 if __name__ == "__main__":
     unittest.main()

@@ -7,15 +7,19 @@ Static contract of the served page, no backend change:
   (solid blue #2563EB/600/44px), .btn-secondary (gray #F3F4F6),
   .btn-tertiary (transparent gray, link-type blue), .btn-danger
   (solid red #DC2626, irreversible deletes only);
-- selectors (.selector canonical; .tab-btn/.chip/.cat-pill/.sort-toggle
-  share it): 8px rounded-square, unselected gray, selected light-blue
-  var(--primary-bg) + blue var(--primary-text);
+- selectors: four same-valued variants kept by scene, not merged
+  (2026-11-30, valuation page is the standard): .tab-btn for nav /
+  detail / evo tabs, .selector for sort, .chip for rank / detail
+  windows / refresh capsules, .cat-pill for categories, .sort-toggle
+  button; all 32px/13px, 8px rounded-square, unselected gray,
+  selected light-blue var(--primary-bg) + blue var(--primary-text);
 - icon buttons 40x40, 8px; pwd-toggle 40x40;
 - .rk-add is secondary small (no per-row primary); .fc-remove is
   tertiary 13px/32px; inputs 44px; .badge light 12px/6px;
 - no native confirm()/alert()/prompt() anywhere in the served page
   (custom Modal/Toast instead); no 999px radius in <style>;
-- admin page has exactly one primary button (立即备份); settings page
+- admin page has one always-visible primary (立即备份) plus one more
+  inside the collapsed notice editor (发布); settings page
   itself has no primary (each account edit sub-page has one).
 
 The served page is fetched with TestClient (temp DB, as in the other
@@ -184,7 +188,8 @@ class TestButtonSystem(unittest.TestCase):
         self.assertIn("每天 01:00 自动备份", admin)
         self.assertNotIn("每天 0 点", admin)
         self.assertNotIn("prewarm-progress", admin)
-        self.assertNotIn("admin-tab-", admin)
+        self.assertIn('id="admin-panel-users"', admin)
+        self.assertIn('id="admin-panel-status"', admin)
         for marker in ('id="admin-user-search"', 'id="admin-user-list"',
                        'id="backup-upload-btn"', 'id="opslog-type"',
                        'id="notice-history-toggle"'):
@@ -192,19 +197,62 @@ class TestButtonSystem(unittest.TestCase):
         # RESTORE typed-confirm lives in the restore modal JS
         self.assertIn('requireInput: "RESTORE"', h)
 
-    def test_evo_tabs_match_toolbar(self):
-        # Evo tabs copy the valuation top bar (white card + toolbar-row1
-        # + tab-btn) so the unselected gray is visible on white, not lost
-        # against the page background; no border, no spec change.
+    def test_evo_tabs_inside_content_card(self):
+        # 2026-11-30 Tristan: no separate card for the evo switch; the
+        # two buttons sit at the top of each content card (above the
+        # title), same .tab-btn style, gap 6px. The row is duplicated in
+        # both panels, so it is toggled by class, never by duplicate id.
         h = self.html
-        evo = h[h.index('id="evo-tabs"'):h.index('id="evo-algo"')]
-        self.assertIn('<button class="tab-btn active" id="evo-tab-algo">TrueNAV算法演变</button>', evo)
-        self.assertIn('<button class="tab-btn" id="evo-tab-soft">软件版本演变</button>', evo)
-        self.assertNotIn('class="chip', evo)
-        self.assertIn('$("evo-tab-algo").className = "tab-btn" + (which === "algo" ? " active" : "");', h)
-        self.assertIn('$("evo-tab-soft").className = "tab-btn" + (which === "soft" ? " active" : "");', h)
-        card = h[h.index('id="view-evo"'):h.index('id="evo-tabs"')]
-        self.assertIn('<div class="card">', card)
+        self.assertNotIn('id="evo-tabs"', h)
+        self.assertNotIn('id="evo-tab-algo"', h)
+        self.assertNotIn('id="evo-tab-soft"', h)
+        # No standalone card between view-evo and evo-algo.
+        head = h[h.index('id="view-evo"'):h.index('id="evo-algo"')]
+        self.assertNotIn('<div class="card">', head)
+        # One row in each panel's first card: 2 copies of each button.
+        self.assertEqual(h.count('data-evo-tab="algo"'), 2)
+        self.assertEqual(h.count('data-evo-tab="soft"'), 2)
+        self.assertIn('class="tab-btn evo-tab active" data-evo-tab="algo"', h)
+        self.assertIn('class="tab-btn evo-tab active" data-evo-tab="soft"', h)
+        self.assertNotIn('class="chip', h[h.index('id="view-evo"'):h.index('id="evo-algo"') + 2000])
+        self.assertIn('document.querySelectorAll(".evo-tab").forEach(b => b.classList.toggle("active", b.dataset.evoTab === which));', h)
+        # Tabs sit inside the card, before the panel title.
+        algo = h[h.index('id="evo-algo"'):h.index('TrueNAV 算法</h3>')]
+        self.assertIn('class="admin-subtabs"', algo)
+        soft = h[h.index('id="evo-soft"'):h.index('软件版本演变</h3>')]
+        self.assertIn('class="admin-subtabs"', soft)
+
+    def test_unified_styles_valuation_standard(self):
+        # 2026-11-30: every page unified to the valuation page as it
+        # actually is (not the spec draft). Rank explain box is the
+        # neutral banner; flow rows match rank rows; settings account
+        # rows use tokens; admin list rows use 8px 0 like rank rows;
+        # duplicate badge/group definitions are gone (single .badge /
+        # .card); evo headings use the valuation title color/weight.
+        h = self.html
+        st = _style(h)
+        self.assertIn(".rk-explain { font-size: 12px; color: var(--text-secondary); background: var(--bg-secondary); border: 0;", st)
+        self.assertIn("padding: 10px 12px; line-height: 1.5; margin: 0 0 12px; }", st)
+        self.assertIn(".rk-note { font-size: 12px; color: var(--text-muted); line-height: 1.5; margin: 0 0 8px; }", st)
+        self.assertIn(".flow-row .rk-num { flex: none; width: 28px; text-align: center; font-size: 14px; font-weight: 600; color: var(--text-muted); }", st)
+        self.assertIn(".flow-row .rk-num.top { color: var(--primary); font-weight: 700; font-size: 16px; }", st)
+        self.assertIn(".flow-row .rk-sub { font-size: 11px; color: var(--text-muted); margin-top: 1px; }", st)
+        self.assertNotIn("#111827", st)
+        self.assertNotIn("#202939", h)
+        self.assertIn(".acct-row > span:first-child { color: var(--text-secondary);", st)
+        self.assertIn(".acct-row > span:last-child { color: var(--text-primary);", st)
+        self.assertIn(".admin-user-row { display: flex; align-items: center; gap: 8px; padding: 8px 0;", st)
+        self.assertIn(".log-row { display: flex; align-items: baseline; gap: 8px; padding: 8px 0;", st)
+        for gone in (".ds-badge", ".ds-role", ".ds-group {", ".admin-badge {",
+                     ".au-group {", ".ev-cur {", ".ev-todo {"):
+            self.assertNotIn(gone, h, gone)
+        self.assertIn(".evo-ver .ev-name { font-size: 14px; font-weight: 600; color: var(--text-primary); }", st)
+        self.assertIn(".evo-soft .es-ver { flex: none; width: 52px; font-weight: 600;", st)
+        self.assertIn('<span class="badge success">当前</span>', h)
+        self.assertIn('<span class="badge neutral">已放弃</span>', h)
+        self.assertIn('<span class="badge ${badgeCls}">', h)
+        self.assertIn('<span class="badge">管理员</span>', h)
+        self.assertIn('class="group-title"', h)
 
     def test_row_gaps_unified_6px(self):
         # Nav row, sort row, category capsule row, chip rows, detail tabs
@@ -225,7 +273,7 @@ class TestButtonSystem(unittest.TestCase):
         self.assertNotIn(".toolbar-row1 { display: flex; align-items: center; gap: 8px;", st)
 
     def test_card_gap_unified_12px(self):
-        # Card-to-card gap is 12px everywhere (.card/.fund-card/.ds-group
+        # Card-to-card gap is 12px everywhere (.card/.fund-card
         # margin-bottom 12px); empty .err placeholders must not occupy
         # space, otherwise admin/settings get a phantom ~32px gap between
         # the toolbar card and the first card below it.
