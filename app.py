@@ -26,6 +26,7 @@ from email.message import EmailMessage
 from contextlib import asynccontextmanager, contextmanager
 from typing import Optional
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from html.parser import HTMLParser
 from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo
@@ -45,7 +46,7 @@ for _k in ("NO_PROXY", "no_proxy"):
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = BASE_DIR / "fund.db"
 STATIC_DIR = BASE_DIR / "static"
-APP_VERSION = "v2.1.0"  # keep in sync with the footer in static/index.html
+APP_VERSION = "v3.0.0"  # keep in sync with the footer in static/index.html
 
 # --- Email verification codes (v1.4.0, feature-flagged in v1.4.0) ---
 # EMAIL_AUTH=1 enables email-code registration / reset / bind. Default OFF:
@@ -351,6 +352,31 @@ def init_db():
             "INSERT OR IGNORE INTO user_categories(user_id, name, sort_order) VALUES(?,?,?)",
             (c_uid, c_name, nxt),
         )
+    # Holdings (Phase 1, 2026-11-30): one row per buy. shares /
+    # cost_amount stored as Decimal strings, never SQLite floats.
+    # No fund name / category / NAV columns: name comes from
+    # user_funds, category from the watchlist relation, NAV /
+    # market value / profit are computed from cached data.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS user_holdings("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, "
+        "fund_code TEXT NOT NULL, buy_date TEXT NOT NULL, "
+        "shares TEXT NOT NULL, cost_amount TEXT NOT NULL, "
+        "note TEXT NOT NULL DEFAULT '', "
+        "created_at TEXT NOT NULL, updated_at TEXT NOT NULL)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_holdings_user_fund "
+                 "ON user_holdings(user_id, fund_code)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_holdings_user_date "
+                 "ON user_holdings(user_id, buy_date)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_holdings_user_id "
+                 "ON user_holdings(user_id, id)")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS user_holding_prefs("
+        "user_id INTEGER NOT NULL, fund_code TEXT NOT NULL, "
+        "dividend_mode TEXT NOT NULL DEFAULT 'cash', "
+        "updated_at TEXT NOT NULL)")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_holding_prefs_user_fund "
+                 "ON user_holding_prefs(user_id, fund_code)")
     conn.commit()
     conn.close()
 
@@ -634,6 +660,28 @@ class AddFundBody(BaseModel):
     category: str = ""
     fund_name: str = ""  # from the frontend's search result; resolved in
     # the background when omitted so the mutation never waits on upstream
+
+
+class AddHoldingBody(BaseModel):
+    fund_code: str
+    fund_name: str = ""  # only used when the fund auto-joins the watchlist
+    buy_date: str = ""  # YYYY-MM-DD; empty means today
+    shares: str  # Decimal string, > 0, at most 4 decimal places
+    cost_amount: str  # Decimal string, > 0, amount paid incl. fees
+    note: str = ""
+
+
+class UpdateHoldingBody(BaseModel):
+    fund_code: Optional[str] = None  # rejected when present: immutable
+    user_id: Optional[str] = None  # rejected when present: immutable
+    buy_date: Optional[str] = None
+    shares: Optional[str] = None
+    cost_amount: Optional[str] = None
+    note: Optional[str] = None
+
+
+class DividendModeBody(BaseModel):
+    dividend_mode: str  # 'cash' | 'reinvest'
 
 
 class ReorderBody(BaseModel):
@@ -1086,6 +1134,8 @@ def admin_delete_user(user_id: int, session: Optional[str] = Cookie(default=None
                       "user.delete", "user", user_id, row["username"])
         conn.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
         conn.execute("DELETE FROM user_funds WHERE user_id=?", (user_id,))
+        conn.execute("DELETE FROM user_holdings WHERE user_id=?", (user_id,))
+        conn.execute("DELETE FROM user_holding_prefs WHERE user_id=?", (user_id,))
         conn.execute("DELETE FROM user_categories WHERE user_id=?", (user_id,))
         conn.execute("DELETE FROM users WHERE id=?", (user_id,))
     _est_cache.pop(user_id, None)
@@ -4623,6 +4673,19 @@ async def add_watchlist(body: AddFundBody, session: Optional[str] = Cookie(defau
 async def delete_watchlist(item_id: int, session: Optional[str] = Cookie(default=None)):
     uid = current_user_id(session)
     with db() as conn:
+        row = conn.execute(
+            "SELECT fund_code FROM user_funds WHERE id=? AND user_id=?", (item_id, uid)
+        ).fetchone()
+        if row is None:
+            raise HTTPException(404, "记录不存在")
+        # Holdings guard (Phase 1): a fund with holdings must stay in
+        # the watchlist; the holder clears the holdings first.
+        held = conn.execute(
+            "SELECT 1 FROM user_holdings WHERE user_id=? AND fund_code=? LIMIT 1",
+            (uid, row["fund_code"])).fetchone()
+        if held:
+            raise HTTPException(409, "FUND_HAS_HOLDINGS：该基金有持仓，无法删除自选。"
+                            "删除自选前，请先在持仓页面调整或清除该基金的持仓记录。")
         cur = conn.execute("DELETE FROM user_funds WHERE id=? AND user_id=?", (item_id, uid))
     if cur.rowcount == 0:
         raise HTTPException(404, "记录不存在")
@@ -5062,6 +5125,322 @@ async def _await_refresh(tasks: dict, uid):
             continue  # superseded by a newer refresh; wait for that one
         except Exception:
             return
+
+
+# ---------------------------------------------------------------- holdings (Phase 1, 2026-11-30)
+# One row per buy in user_holdings; shares/cost_amount are Decimal
+# strings. Valuation only reads already-cached data: the per-user
+# TrueNAV payload in _est_cache and the official-NAV rows in nav_cache.
+# Nothing here calls fetch_nav/_compute_estimates, so a holdings read
+# can never trigger a cold TrueNAV compute.
+
+
+def _parse_holding_decimal(raw, field: str) -> Decimal:
+    """Strict Decimal parse for holdings money/shares input."""
+    try:
+        val = Decimal(str(raw).strip())
+    except (InvalidOperation, ValueError, AttributeError):
+        raise HTTPException(400, f"{field}格式错误")
+    if not val.is_finite():
+        raise HTTPException(400, f"{field}格式错误")
+    return val
+
+
+def _check_holding_shares(raw) -> str:
+    val = _parse_holding_decimal(raw, "份额")
+    if val <= 0:
+        raise HTTPException(400, "份额必须大于 0")
+    if -val.as_tuple().exponent > 4:
+        raise HTTPException(400, "份额最多 4 位小数")
+    return str(val)
+
+
+def _check_holding_cost(raw) -> str:
+    val = _parse_holding_decimal(raw, "成本金额")
+    if val <= 0:
+        raise HTTPException(400, "成本金额必须大于 0")
+    return str(val)
+
+
+def _check_holding_date(raw, today: Optional[date] = None) -> str:
+    """YYYY-MM-DD, not in the future; empty means today."""
+    today = today or datetime.now(CN_TZ).date()
+    text = (raw or "").strip() or today.isoformat()
+    try:
+        d = date.fromisoformat(text)
+    except ValueError:
+        raise HTTPException(400, "买入日期格式错误，需 YYYY-MM-DD")
+    if d > today:
+        raise HTTPException(400, "买入日期不能是未来日期")
+    return d.isoformat()
+
+
+def _holding_nav_map(uid, codes, now: Optional[datetime] = None):
+    """{code: (nav, nav_type, nav_date, prev_dwjz)} from cache only.
+
+    Precedence on a CN trading day: today's published official NAV
+    wins; otherwise today's TrueNAV estimate from the user's cached
+    estimates payload (this covers the post-close window until the
+    official NAV is published, and it is marked as an estimate);
+    otherwise the latest official NAV. Non-trading days always use
+    the latest official NAV. A fund with neither is (None, None, None,
+    prev) and renders as 估值暂不可用. Never touches the network.
+    """
+    now = now or datetime.now(CN_TZ)
+    today = now.date()
+    trading = _is_cn_trading_day(today)
+    hit = _est_cache.get(uid)
+    est_today = (hit is not None
+                 and datetime.fromtimestamp(hit[0], CN_TZ).date() == today)
+    est_by_code = {}
+    if hit is not None:
+        for f in (hit[1].get("funds") or []):
+            est_by_code[f["fund_code"]] = f
+    nav_rows = {}
+    if codes:
+        with db() as conn:
+            q = "SELECT fund_code, nav_date, dwjz, prev_nav_date, prev_dwjz FROM nav_cache WHERE fund_code IN (%s)" % ",".join("?" * len(codes))
+            for r in conn.execute(q, tuple(codes)).fetchall():
+                nav_rows[r["fund_code"]] = r
+    out = {}
+    for code in codes:
+        est = est_by_code.get(code)
+        row = nav_rows.get(code)
+        prev = row["prev_dwjz"] if row else (est.get("prev_dwjz") if est else None)
+        if row and row["dwjz"] and row["nav_date"] == today.isoformat():
+            out[code] = (Decimal(str(row["dwjz"])), "official", row["nav_date"], prev)
+        elif trading and est_today and est and est.get("est_nav"):
+            out[code] = (Decimal(str(est["est_nav"])), "estimate", est.get("nav_date"), prev)
+        elif row and row["dwjz"]:
+            out[code] = (Decimal(str(row["dwjz"])), "official", row["nav_date"], prev)
+        else:
+            out[code] = (None, None, None, prev)
+    return out
+
+
+def _holding_money(val: Optional[Decimal]):
+    """Decimal -> 2dp float for JSON; None stays None."""
+    return round(float(val), 2) if val is not None else None
+
+
+def _holdings_grouped(uid):
+    """(rows grouped per fund, watchlist meta, category order)."""
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT id, fund_code, buy_date, shares, cost_amount, note, created_at, updated_at "
+            "FROM user_holdings WHERE user_id=? ORDER BY buy_date, id", (uid,)).fetchall()
+        meta = {r["fund_code"]: r for r in conn.execute(
+            "SELECT fund_code, fund_name, category FROM user_funds WHERE user_id=?", (uid,)).fetchall()}
+        cats = category_order(conn, uid)
+    by_code = {}
+    for r in rows:
+        agg = by_code.setdefault(r["fund_code"], {"records": [], "shares": Decimal("0"),
+                                                  "cost": Decimal("0"), "first_date": None})
+        agg["records"].append(r)
+        agg["shares"] += Decimal(r["shares"])
+        agg["cost"] += Decimal(r["cost_amount"])
+        if agg["first_date"] is None or r["buy_date"] < agg["first_date"]:
+            agg["first_date"] = r["buy_date"]
+    return by_code, meta, cats
+
+
+def _aggregate_holdings(uid, now=None):
+    """(funds, summary): per-fund aggregates + totals, cache reads only.
+
+    V = Q x NAV; G = V - C; R = G / C; G_day = Q x (NAV_today - prev NAV).
+    Totals sum valued funds only and are None when nothing is valued;
+    total_profit_rate uses total cost as denominator (plan rule).
+    """
+    now = now or datetime.now(CN_TZ)
+    today = now.date()
+    by_code, meta, cats = _holdings_grouped(uid)
+    prefs = {}
+    with db() as conn:
+        for r in conn.execute(
+                "SELECT fund_code, dividend_mode FROM user_holding_prefs WHERE user_id=?",
+                (uid,)).fetchall():
+            prefs[r["fund_code"]] = r["dividend_mode"]
+    nav_map = _holding_nav_map(uid, list(by_code), now)
+    cat_idx = {name: i for i, name in enumerate(cats)}
+    funds, total_cost = [], Decimal("0")
+    valued_mv, valued_cost, valued_day = Decimal("0"), Decimal("0"), Decimal("0")
+    n_valued, n_day = 0, 0
+    for code, agg in by_code.items():
+        m = meta.get(code)
+        cat = m["category"] if m else ""
+        nav, nav_type, nav_date, prev = nav_map[code]
+        q, c = agg["shares"], agg["cost"]
+        total_cost += c
+        mv = q * nav if nav is not None else None
+        profit = mv - c if mv is not None else None
+        day = q * (nav - Decimal(str(prev))) if (mv is not None and prev is not None) else None
+        if mv is not None:
+            valued_mv += mv
+            valued_cost += c
+            n_valued += 1
+        if day is not None:
+            valued_day += day
+            n_day += 1
+        funds.append({
+            "fund_code": code,
+            "fund_name": m["fund_name"] if m else code,
+            "group_id": cat,
+            "group_name": cat or "未分组",
+            "nav": float(nav) if nav is not None else None,
+            "nav_type": nav_type,
+            "nav_date": nav_date,
+            "dividend_mode": prefs.get(code, "cash"),
+            "total_shares": str(q),
+            "total_cost": _holding_money(c),
+            "avg_cost": round(float(c / q), 4) if q else None,
+            "market_value": _holding_money(mv),
+            "profit": _holding_money(profit),
+            "profit_rate": round(float(profit / c * 100), 2) if (profit is not None and c) else None,
+            "day_profit": _holding_money(day),
+            "holding_days": (today - date.fromisoformat(agg["first_date"])).days,
+            "records": [{
+                "id": r["id"], "buy_date": r["buy_date"], "shares": r["shares"],
+                "cost_amount": r["cost_amount"], "note": r["note"],
+                "created_at": r["created_at"], "updated_at": r["updated_at"],
+            } for r in agg["records"]],
+        })
+    funds.sort(key=lambda f: (0 if f["group_id"] else 1, cat_idx.get(f["group_id"], len(cat_idx)),
+                              -(f["market_value"] or 0)))
+    summary = {
+        "total_market_value": _holding_money(valued_mv) if n_valued else None,
+        "total_cost": _holding_money(total_cost),
+        "total_profit": _holding_money(valued_mv - valued_cost) if n_valued else None,
+        "total_profit_rate": round(float((valued_mv - valued_cost) / total_cost * 100), 2) if (n_valued and total_cost) else None,
+        "total_day_profit": _holding_money(valued_day) if n_day else None,
+        "fund_count": len(funds),
+        "valued_fund_count": n_valued,
+    }
+    return funds, summary
+
+
+@app.get("/api/holdings")
+async def get_holdings(session: Optional[str] = Cookie(default=None)):
+    uid = current_user_id(session)
+    funds, summary = _aggregate_holdings(uid)
+    # Keep the TrueNAV payload warm for the next read without ever
+    # blocking this one: same background-refresh-on-stale rule as
+    # /api/estimates (a refresh only recomputes from already-warm
+    # caches; it never runs a cold upstream fetch on this path).
+    hit = _est_cache.get(uid)
+    if (hit is None or time.time() - hit[0] > _EST_STALE_MAX) and uid not in _est_tasks:
+        _est_tasks[uid] = asyncio.create_task(_refresh_estimates(uid))
+    return {"summary": summary, "funds": funds}
+
+
+@app.post("/api/holdings")
+async def add_holding(body: AddHoldingBody, session: Optional[str] = Cookie(default=None)):
+    uid = current_user_id(session)
+    code = body.fund_code.strip()
+    if not FUND_CODE_RE.fullmatch(code):
+        raise HTTPException(400, "基金代码需为 6 位数字")
+    buy_date = _check_holding_date(body.buy_date)
+    shares = _check_holding_shares(body.shares)
+    cost = _check_holding_cost(body.cost_amount)
+    note = (body.note or "").strip()
+    if len(note) > 200:
+        raise HTTPException(400, "备注最多 200 个字符")
+    name = (body.fund_name or "").strip()[:60] or code
+    with db() as conn:
+        row = conn.execute(
+            "SELECT id, fund_name FROM user_funds WHERE user_id=? AND fund_code=?", (uid, code)
+        ).fetchone()
+        new_watch = row is None
+        if new_watch:
+            # Hard rule: a held fund is always in the watchlist. Auto-join
+            # uncategorized, in the SAME transaction as the holding row.
+            cur = conn.execute(
+                "INSERT INTO user_funds(user_id, fund_code, fund_name, sort_order, category, created_at) "
+                "VALUES(?,?,?,(SELECT COALESCE(MAX(sort_order),-1)+1 FROM user_funds WHERE user_id=? AND category=''),'',?)",
+                (uid, code, name, uid, now_iso()))
+            watch_id = cur.lastrowid
+        cur = conn.execute(
+            "INSERT INTO user_holdings(user_id, fund_code, buy_date, shares, cost_amount, note, created_at, updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            (uid, code, buy_date, shares, cost, note, now_iso(), now_iso()))
+        hid = cur.lastrowid
+    if new_watch:
+        if name == code:
+            asyncio.create_task(_resolve_fund_name(watch_id, code))
+        _schedule_user_refresh(uid, warm_code=code)
+        with db() as conn:
+            conn.execute(
+                "INSERT INTO prewarm_queue(fund_code, status, priority, attempts, updated_at) "
+                "VALUES(?,'pending',1,0,?) ON CONFLICT(fund_code) DO UPDATE SET priority=1",
+                (code, time.time()))
+        asyncio.create_task(_prewarm_one_guarded(code))
+        asyncio.create_task(_fetch_holders_bg(code))
+    return {"ok": True, "id": hid, "fund_code": code}
+
+
+@app.put("/api/holdings/{holding_id}")
+def update_holding(holding_id: int, body: UpdateHoldingBody, session: Optional[str] = Cookie(default=None)):
+    uid = current_user_id(session)
+    if body.fund_code is not None or body.user_id is not None:
+        raise HTTPException(400, "基金代码与用户不可修改")
+    updates = {}
+    if body.buy_date is not None:
+        updates["buy_date"] = _check_holding_date(body.buy_date)
+    if body.shares is not None:
+        updates["shares"] = _check_holding_shares(body.shares)
+    if body.cost_amount is not None:
+        updates["cost_amount"] = _check_holding_cost(body.cost_amount)
+    if body.note is not None:
+        note = body.note.strip()
+        if len(note) > 200:
+            raise HTTPException(400, "备注最多 200 个字符")
+        updates["note"] = note
+    if not updates:
+        raise HTTPException(400, "没有可修改的字段")
+    updates["updated_at"] = now_iso()
+    with db() as conn:
+        cur = conn.execute(
+            "UPDATE user_holdings SET %s WHERE id=? AND user_id=?" % ", ".join(f"{k}=?" for k in updates),
+            (*updates.values(), holding_id, uid))
+    if cur.rowcount == 0:
+        raise HTTPException(404, "记录不存在")
+    return {"ok": True, "id": holding_id}
+
+
+@app.delete("/api/holdings/{holding_id}")
+def delete_holding(holding_id: int, session: Optional[str] = Cookie(default=None)):
+    uid = current_user_id(session)
+    with db() as conn:
+        cur = conn.execute("DELETE FROM user_holdings WHERE id=? AND user_id=?", (holding_id, uid))
+    if cur.rowcount == 0:
+        raise HTTPException(404, "记录不存在")
+    # Deleting a holding never deletes the watchlist entry or its
+    # category, and never clears valuation caches.
+    return {"ok": True}
+
+
+@app.put("/api/holdings/{fund_code}/dividend-mode")
+def set_dividend_mode(fund_code: str, body: DividendModeBody, session: Optional[str] = Cookie(default=None)):
+    """Per-fund dividend mode (v1 stores the choice only; no payout
+    handling yet — there is no dividend data source)."""
+    uid = current_user_id(session)
+    code = fund_code.strip()
+    if not FUND_CODE_RE.fullmatch(code):
+        raise HTTPException(400, "基金代码需为 6 位数字")
+    mode = (body.dividend_mode or "").strip()
+    if mode not in ("cash", "reinvest"):
+        raise HTTPException(400, "分红方式需为 cash 或 reinvest")
+    with db() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM user_holdings WHERE user_id=? AND fund_code=? LIMIT 1",
+            (uid, code)).fetchone()
+        if not row:
+            raise HTTPException(404, "该基金暂无持仓记录")
+        conn.execute(
+            "INSERT INTO user_holding_prefs(user_id, fund_code, dividend_mode, updated_at) "
+            "VALUES(?,?,?,?) ON CONFLICT(user_id, fund_code) DO UPDATE SET "
+            "dividend_mode=excluded.dividend_mode, updated_at=excluded.updated_at",
+            (uid, code, mode, now_iso()))
+    return {"fund_code": code, "dividend_mode": mode}
 
 
 @app.get("/api/estimates")
