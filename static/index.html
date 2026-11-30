@@ -102,6 +102,7 @@
   .ss-row .bad { color: #C9362B; font-weight: 600; }
   .ss-row .ok { color: #07845B; font-weight: 600; }
   .dataflow-banner { display: block; margin: 0 auto 10px; max-width: 520px; background: #C9362B; color: #fff; font-size: 13px; font-weight: 600; border-radius: 8px; padding: 8px 12px; text-align: center; box-sizing: border-box; }
+  .stale-cache-banner { display: block; margin: 0 auto 10px; max-width: 520px; background: #B45309; color: #fff; font-size: 13px; font-weight: 700; border-radius: 8px; padding: 10px 12px; text-align: center; box-sizing: border-box; }
   .ds-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; vertical-align: middle; margin-right: 4px; }
   .ds-dot.ok { background: #07845B; }
   .ds-dot.bad { background: #C9362B; }
@@ -421,6 +422,7 @@
         </div>
         <div class="err" id="bind-err"></div>
       </div>
+      <div class="stale-cache-banner" id="stale-cache-banner" style="display:none">昨日缓存 · 更新中 — 显示为上一交易日数据，今日估值算出后自动替换</div>
       <div class="card">
         <div class="cat-bar"><div class="cat-pills" id="cat-pills"></div><button class="cat-edit-btn" id="cat-edit-btn" title="编辑分类" aria-label="编辑分类"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><circle cx="9" cy="6" r="2" fill="#F3F4F6"/><line x1="4" y1="12" x2="20" y2="12"/><circle cx="15" cy="12" r="2" fill="#F3F4F6"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="7" cy="18" r="2" fill="#F3F4F6"/></svg></button></div>
         <div id="fund-cards"></div>
@@ -1600,17 +1602,23 @@ function renderCachedEstimates() {
     const data = JSON.parse(raw);
     if (!data || !Array.isArray(data.funds)) return;
     // Trading-day validity: a payload from the last trading day may
-    // still paint before 09:30 (no session yet), flagged stale so it
-    // is never mistaken for today's numbers (v1.4.9 fix — 09:27
-    // pre-open showed yesterday's +8.28%). Anything older never paints.
+    // still paint — before 09:30, and after 09:30 too (the old
+    // mins >= 570 gate left the first login of the day staring at an
+    // empty list while the cold compute ran). After 09:30 it paints
+    // flagged stale, under a prominent 昨日缓存·更新中 banner, until
+    // the fresh request replaces it — never mistaken for today's
+    // numbers (v1.4.9 fix — 09:27 pre-open showed yesterday's
+    // +8.28%). Anything older never paints.
     if (data._cache_date && data._cache_date !== todayStr()) {
-      const mins = new Date().getHours() * 60 + new Date().getMinutes();
-      if (data._cache_date !== prevTradingDay(todayStr()) || mins >= 570) return;
+      if (data._cache_date !== prevTradingDay(todayStr())) return;
       data._stale_cache = true;
     }
     window.estimateData = data;
     addedCodes = new Set(data.funds.map(f => f.fund_code));
-    loadCachedHistory();
+    // Stale (yesterday) paint: numbers only, no curve — a restored
+    // series would draw yesterday's line under today's card. Fresh
+    // data fills the curves in when it lands (refreshSparklines).
+    if (!data._stale_cache) loadCachedHistory();
     $("empty-tip").style.display = data.funds.length ? "none" : "";
     if (!data.funds.length) $("empty-tip").textContent = "列表为空，点「添加自选」搜索添加基金。";
     renderFunds(data);
@@ -2652,6 +2660,11 @@ function sortedItems(items) {
   return [...items].sort((a, b) => (b.est_change_pct ?? -Infinity) - (a.est_change_pct ?? -Infinity));
 }
 function renderFunds(data) {
+  // Stale-cache paint (yesterday's numbers) gets a full-width banner;
+  // fresh data clears it. renderFunds is the single funnel for both
+  // the cached first paint and the live load, so the banner can never
+  // get stuck on after the fresh payload lands.
+  $("stale-cache-banner").style.display = data._stale_cache ? "" : "none";
   const funds = data.funds || [];
   buildGroups(data);
   renderCatBar(data);

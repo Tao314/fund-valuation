@@ -4055,8 +4055,61 @@ def _active_uids(window: int = 600) -> tuple:
     return sorted(set(active)), len(rows)
 
 
-async def _quote_warm_once():
-    """One quote-warm cycle (extracted for benchmarking/testing)."""
+# Morning catch-up warm (first-login fix): the quote-warm loop only
+# recomputes estimates for users active in the last 10 min, so on a
+# quiet morning the cache is empty and the first login of the day pays
+# a synchronous cold compute (p50 4-6s, p95 ~30s in prod). Once per
+# trading day, in the first cycle after the 09:15 open, also warm users
+# active in the last 24h. Serial + batched -- 29 users on a 2-core /
+# 962M box take minutes cold, so a few users per batch with a breather
+# between batches -- and detached, so the 40s quote-refresh cadence is
+# untouched. The "done" flag is in-memory: a restart re-arms it (a
+# re-warm is idempotent and bounded).
+_MORNING_WARM_START_MIN = 9 * 60 + 15   # 09:15 CN open
+_MORNING_WARM_END_MIN = 9 * 60 + 30     # 09:30, market open
+_MORNING_WARM_ACTIVE_WINDOW = 86400     # 24h of session heartbeats
+_MORNING_WARM_BATCH = 5
+_MORNING_WARM_BATCH_GAP_S = 5.0
+_morning_warm_done_day = None           # "YYYY-MM-DD" (Asia/Shanghai)
+_morning_warm_task = None               # running worker task, if any
+
+
+def _morning_warm_due(now: Optional[datetime] = None) -> bool:
+    """True once per CN trading day, in the first warm cycle after the
+    09:15 open (09:15-09:30). Outside that slice, or once done, False.
+    `_in_trading_window` already restricts the CN leg to trading days."""
+    now = now or datetime.now(CN_TZ)
+    if _morning_warm_done_day == now.date().isoformat():
+        return False
+    mins = now.hour * 60 + now.minute
+    return (_MORNING_WARM_START_MIN <= mins < _MORNING_WARM_END_MIN
+            and _in_trading_window(now))
+
+
+async def _morning_warm_estimates(uids, batch=_MORNING_WARM_BATCH,
+                                  gap_s=_MORNING_WARM_BATCH_GAP_S,
+                                  sleep=asyncio.sleep):
+    """Serially warm per-user estimates payloads, `batch` users at a
+    time with a `gap_s` breather between batches, so a cold morning
+    warm never spikes the box. `sleep` is injectable for tests."""
+    warmed = []
+    for i, uid in enumerate(uids):
+        if i and i % batch == 0:
+            await sleep(gap_s)
+        await _refresh_estimates(uid)
+        warmed.append(uid)
+    print(f"[quote-warm] morning warm done for {len(warmed)} users",
+          flush=True)
+    return warmed
+
+
+async def _quote_warm_once(now: Optional[datetime] = None):
+    """One quote-warm cycle (extracted for benchmarking/testing).
+
+    `now` (Asia/Shanghai) is injectable for tests; production passes
+    nothing and the current time is used for the morning catch-up."""
+    global _morning_warm_done_day, _morning_warm_task
+    now_cn = now or datetime.now(CN_TZ)
     with db() as conn:
         codes = [r[0] for r in conn.execute(
             "SELECT DISTINCT fund_code FROM user_funds").fetchall()]
@@ -4064,6 +4117,7 @@ async def _quote_warm_once():
             "SELECT DISTINCT user_id FROM user_funds").fetchall()]
     syms = set()
     warm_uids = []
+    morning_uids = []
     if codes:
         holdings_by_code = {}
         for code in codes:
@@ -4096,11 +4150,31 @@ async def _quote_warm_once():
         if warm_uids:
             print(f"[quote-warm] estimates cache refreshed for "
                   f"{len(warm_uids)} users", flush=True)
+        # Morning catch-up (once per trading day): the 10-min rule
+        # above leaves the cache empty on a quiet morning, so the
+        # first login pays a synchronous cold compute. In the first
+        # cycle after the 09:15 open, also warm users active in the
+        # last 24h (excluding anyone just warmed above). Detached
+        # task: the serial warm takes minutes and must not hold up
+        # the 40s quote-refresh cadence.
+        if _morning_warm_due(now_cn):
+            _morning_warm_done_day = now_cn.date().isoformat()
+            active24, _ = _active_uids(
+                window=_MORNING_WARM_ACTIVE_WINDOW)
+            morning_uids = [u for u in uids
+                            if u in active24 and u not in warm_uids]
+            if morning_uids and (_morning_warm_task is None
+                                 or _morning_warm_task.done()):
+                _morning_warm_task = asyncio.create_task(
+                    _morning_warm_estimates(morning_uids))
+                print(f"[quote-warm] morning warm started for "
+                      f"{len(morning_uids)} users", flush=True)
     else:
         _wstat("quote_warm", last_run=time.time(),
                last_result="no watchlist funds")
     return {"funds": len(codes), "symbols": len(syms), "users": len(uids),
-            "active_users": len(warm_uids)}
+            "active_users": len(warm_uids),
+            "morning_warm_users": len(morning_uids)}
 
 
 async def _quote_warm_loop():
