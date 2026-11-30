@@ -206,19 +206,32 @@ class TestButtonSystem(unittest.TestCase):
         card = h[h.index('id="view-evo"'):h.index('id="evo-tabs"')]
         self.assertIn('<div class="card">', card)
 
-    def test_row_gaps_unified_8px(self):
-        # Nav row, sort row, category capsule row, chip rows and admin
-        # subtabs all use 8px between buttons (spec: same-row button gap
-        # 8px); the right-side username / gear are flex layout, not gaps,
-        # and are left alone.
+    def test_row_gaps_unified_6px(self):
+        # Nav row, sort row, category capsule row, chip rows, detail tabs
+        # and admin subtabs all use 6px between buttons (2026-11-30
+        # Tristan: all button gaps 6px); the right-side username / gear
+        # are flex layout, not gaps, and are left alone.
         st = _style(self.html)
-        self.assertIn(".toolbar-row1 { display: flex; align-items: center; gap: 8px;", st)
-        self.assertIn(".toolbar-row2 .sort-toggle { display: flex; gap: 8px;", st)
-        self.assertIn(".cat-pills { display: flex; gap: 8px;", st)
-        self.assertIn(".chip-row { display: flex; gap: 8px;", st)
-        self.assertIn(".admin-subtabs { display: flex; gap: 8px;", st)
+        self.assertIn(".toolbar-row1 { display: flex; align-items: center; gap: 6px;", st)
+        self.assertIn(".toolbar-row2 { display: flex; align-items: center; gap: 6px;", st)
+        self.assertIn(".toolbar-row2 .sort-toggle { display: flex; gap: 6px;", st)
+        self.assertIn(".cat-bar { display: flex; align-items: center; gap: 6px;", st)
+        self.assertIn(".cat-pills { display: flex; gap: 6px;", st)
+        self.assertIn(".dt-tabs { display: flex; gap: 6px;", st)
+        self.assertIn(".chip-row { display: flex; gap: 6px;", st)
+        self.assertIn(".admin-subtabs { display: flex; gap: 6px;", st)
         self.assertNotIn(".toolbar-row1 { gap: 5px;", st)
         self.assertNotIn(".toolbar-row1 { gap: 4px;", st)
+        self.assertNotIn(".toolbar-row1 { display: flex; align-items: center; gap: 8px;", st)
+
+    def test_card_gap_unified_12px(self):
+        # Card-to-card gap is 12px everywhere (.card/.fund-card/.ds-group
+        # margin-bottom 12px); empty .err placeholders must not occupy
+        # space, otherwise admin/settings get a phantom ~32px gap between
+        # the toolbar card and the first card below it.
+        st = _style(self.html)
+        self.assertIn("margin-bottom: 12px;", st)
+        self.assertIn(".err:empty { display: none; }", st)
 
 
 if __name__ == "__main__":
