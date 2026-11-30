@@ -5092,7 +5092,7 @@ async def _compute_estimates(uid):
             "skipped_holdings": skipped, "holdings": detail,
             "sector": sector,
         })
-    return {"funds": out, "categories": cats, "refresh_seconds": refresh_seconds, "disclaimer": "自算估值，仅供参考，以基金公司公布净值为准"}
+    return {"funds": out, "categories": cats, "refresh_seconds": refresh_seconds, "version": APP_VERSION, "disclaimer": "自算估值，仅供参考，以基金公司公布净值为准"}
 
 
 async def _refresh_estimates(uid):

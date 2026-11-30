@@ -221,6 +221,22 @@
   .fund-card .fc-spark { position: relative; margin-top: 8px; }
   .fund-card .fc-spark svg { display: block; width: 100%; height: 80px; }
   .fund-card { cursor: pointer; }
+  /* holdings page (v3.0.0 Phase 2): reuses .card/.fund-card/.group-title */
+  .hold-sum-top { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
+  .hold-sum-label { font-size: 12px; color: var(--text-secondary); }
+  .hold-sum-total { font-size: 20px; font-weight: 600; color: var(--text-primary); margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .hold-sum-side { text-align: right; flex: none; }
+  .hold-sum-side .hold-sum-row { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; color: var(--text-secondary); margin-top: 2px; }
+  .hold-sum-side .hold-sum-row b { font-size: 13px; font-weight: 600; color: var(--text-primary); font-variant-numeric: tabular-nums; }
+  .hold-sum-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); text-align: center; }
+  .hold-sum-grid b { display: block; font-size: 14px; font-weight: 600; color: var(--text-primary); margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .group-title .gt-toggle { color: var(--text-muted); font-size: 12px; flex: none; }
+  .hold-rec { padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
+  .hold-rec:last-child { border-bottom: 0; }
+  .hold-rec .hold-rec-line { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+  .hold-rec .hold-rec-note { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
+  .hold-field { margin-top: 10px; }
+  .hold-field .muted { display: block; margin-bottom: 4px; }
   /* fund detail page (v1.5.0) */
   .dt-top { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; text-align: center; padding: 10px 0 4px; }
   .dt-top .dt-label { font-size: 12px; color: var(--text-secondary); }
@@ -408,6 +424,9 @@
   .fv-modal-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
   .fv-modal-actions .btn { flex: 1; height: 44px; min-height: 44px; }
   .fv-toast { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); background: var(--text-primary); color: #fff; font-size: 12px; border-radius: 8px; padding: 10px 12px; z-index: 90; max-width: calc(100vw - 32px); text-align: center; box-shadow: 0 4px 16px rgba(16,24,40,.25); }
+  .fv-update-bar { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); background: var(--text-primary); color: #fff; font-size: 12px; border-radius: 8px; padding: 10px 12px; z-index: 90; max-width: calc(100vw - 32px); display: flex; align-items: center; gap: 6px; box-shadow: 0 4px 16px rgba(16,24,40,.25); box-sizing: border-box; }
+  .fv-update-bar .fv-update-btn { background: var(--primary); color: #fff; border: 0; border-radius: 8px; font-size: 12px; font-weight: 600; padding: 6px 10px; white-space: nowrap; }
+  .fv-update-bar .fv-update-close { background: transparent; border: 0; color: #fff; opacity: .7; font-size: 14px; line-height: 1; padding: 4px; }
 </style>
 </head>
 <body>
@@ -457,6 +476,7 @@
     <div class="card toolbar-card">
       <div class="toolbar-row1">
         <button class="tab-btn active" id="nav-main">估值</button>
+        <button class="tab-btn" id="nav-holdings">持仓</button>
         <button class="tab-btn" id="nav-rank">排行榜</button>
         <button class="tab-btn" id="nav-settings">设置</button>
         <button class="tab-btn" id="nav-evo">演变</button>
@@ -501,6 +521,29 @@
         </div>
         <div class="muted" id="empty-tip">加载中…</div>
         <div class="err" id="dash-err"></div>
+      </div>
+    </div>
+
+    <div id="view-holdings" style="display:none">
+      <div class="card">
+        <div class="hold-sum-top">
+          <div><div class="hold-sum-label">总资产</div><div class="hold-sum-total" id="hold-sum-total">--</div><div class="muted" id="hold-sum-note"></div></div>
+          <div class="hold-sum-side">
+            <div class="hold-sum-row"><span>总浮动盈亏</span><b id="hold-sum-profit">--</b></div>
+            <div class="hold-sum-row"><span>当日盈亏</span><b id="hold-sum-day">--</b></div>
+          </div>
+        </div>
+        <div class="hold-sum-grid">
+          <div><span class="muted">总成本</span><b id="hold-sum-cost">--</b></div>
+          <div><span class="muted">总收益率</span><b id="hold-sum-rate">--</b></div>
+          <div><span class="muted">基金数</span><b id="hold-sum-count">--</b></div>
+        </div>
+      </div>
+      <div class="card">
+        <div id="hold-groups"></div>
+        <div class="empty-state" id="hold-empty" style="display:none">还没有持仓，添加后自动加入估值页自选。<div style="margin-top:12px"><button class="btn-primary" id="hold-empty-add-btn">添加持仓</button></div></div>
+        <button class="cat-add-btn" id="hold-add-btn">＋ 添加持仓</button>
+        <div class="err" id="hold-err"></div>
       </div>
     </div>
 
@@ -828,7 +871,7 @@
         <div class="admin-subtabs"><button class="tab-btn evo-tab" data-evo-tab="algo">TrueNAV算法演变</button><button class="tab-btn evo-tab active" data-evo-tab="soft">软件版本演变</button></div>
         <h3>软件版本演变</h3>
         <div class="evo-soft">
-                    <div class="es-row"><div class="es-ver">v3.0.0</div><div class="es-main"><div class="es-date">2026-12-01</div><div class="es-desc">持仓管理系统后端（新功能，持仓页面 UI 尚未做，后续版本再上）：新增 user_holdings 表，一笔买入一条记录（买入日期/份额/实际支付总金额含手续费/备注，份额与成本用 Decimal 字符串存）；新增 GET/POST/PUT/DELETE /api/holdings（后端聚合持有市值/总成本/浮动盈亏/收益率/当日盈亏/基金数，分类取自选关系，估值复用 TrueNAV 缓存不触发冷算）；新增持仓自动加入自选未分组（同一事务）；删自选有持仓后端拦截（409 FUND_HAS_HOLDINGS）；当日盈亏口径：当日官方净值未公布前按 TrueNAV 估值算并标估算，官方公布后切官方值；分红方式选择（新表 user_holding_prefs，每只基金可选红利再投/现金分红，默认现金分红；第一版只存选择，分红到账以后再做）；新增 tests/test_holdings.py，全套 280 通过</div></div></div>
+                    <div class="es-row"><div class="es-ver">v3.0.0</div><div class="es-main"><div class="es-date">2026-12-01</div><div class="es-desc">持仓管理系统后端（新功能，持仓页面 UI 尚未做，后续版本再上）：新增 user_holdings 表，一笔买入一条记录（买入日期/份额/实际支付总金额含手续费/备注，份额与成本用 Decimal 字符串存）；新增 GET/POST/PUT/DELETE /api/holdings（后端聚合持有市值/总成本/浮动盈亏/收益率/当日盈亏/基金数，分类取自选关系，估值复用 TrueNAV 缓存不触发冷算）；新增持仓自动加入自选未分组（同一事务）；删自选有持仓后端拦截（409 FUND_HAS_HOLDINGS）；当日盈亏口径：当日官方净值未公布前按 TrueNAV 估值算并标估算，官方公布后切官方值；分红方式选择（新表 user_holding_prefs，每只基金可选红利再投/现金分红，默认现金分红；第一版只存选择，分红到账以后再做）；新增 tests/test_holdings.py、tests/test_version_prompt.py；客户端版本更新提示：前端每次刷新数据时比对版本号，部署新版本后页面底部弹出浮动条「已更新到 vX.X.X，点这里刷新」，带「立即刷新」与关闭，不强制刷新（与顶部通知栏区分开）；持仓页面 MVP：导航加「持仓」（估值→持仓→设置）、汇总卡（总资产/总浮动盈亏/当日盈亏/总成本/总收益率/基金数）、按估值分类分组列表（标题可折叠，带分类市值与盈亏）、添加持仓底部抽屉（搜索基金、买入日期/份额/成本/备注）、详情抽屉（买入记录增改删、每只基金分红方式选择器）；只读估值缓存不触发冷算，缓存缺失显示 -- 并标「估值暂不可用」，估算标「估算」；删自选拦截提示走后端 FUND_HAS_HOLDINGS 文案，全套 293 通过</div></div></div>
 <div class="es-row"><div class="es-ver">v2.1.0</div><div class="es-main"><div class="es-date">2026-11-28</div><div class="es-desc">估值页分类子菜单：胶囊分类栏（全部/未分组/各分类，带只数）+编辑抽屉（新增/重命名/删除/排序；系统名“全部”“未分组”禁用，重命名移动基金，删除后基金回未分组，排序须全量）；每个分类列表底部加“添加自选”按钮，点开加基金卡片、加进当前分类（“全部”时进未分组）；新增 tests/test_category_submenu.py、tests/test_category_quick_add.py，全套 217 通过；2026-11-30 补记：首屏晨间预热（09:15–09:30 对 24 小时内活跃用户全量预热一次，每批 5 人、批间停 5 秒；09:30 后也先画昨日缓存，琥珀横幅“昨日缓存 · 更新中”，只画数字不画曲线）；设置页改版（账户卡片信息区+操作区+退出移入底部，修改进二级页面；自动刷新改 10/30/60/关闭胶囊选择器，点选即保存；总在线时长与上次登录复用现成数据）；QDII 空曲线文案兜底（美股未开盘显“美股未开盘 · 今晚更新”，其余空数据显“暂无曲线”）；全套 230 通过；设计规范 v1.0 落地（2026-11-30，不升版本）：:root Token、按钮三级+.btn/.selector/.icon-btn、裸 button 不再默认一级蓝、卡片 12px/12px、徽章浅底 6px、输入框 44px、.banner/.select/.empty-state、自定义 Modal/Toast 替换全部 8 处原生 confirm/alert/prompt、字号收敛 11/12/13/14/16/20px、规范全文进 docs/design-system.md；管理页改版（2026-11-30，不升版本）：6 子页重组为纵向控制台（状态摘要两行+详情折叠、用户管理两行展开式列表+搜索+注册顺序排序、系统备份唯一一级“立即备份”+下载最新+上传备份、通知紧凑卡片+历史折叠、操作日志折叠+类型/日期筛选、危险操作底部折叠），新增用户停用/恢复（停用保留数据、优先于删除）、操作日志表、上传备份校验、恢复备份输入 RESTORE 二次确认（恢复前自动备份保留），备份文案“每天 0 点”改“每天 01:00”，改密码 prompt 改站内 Modal，预热进度与备份时间各只留一处；新增 tests/test_admin_redesign.py（11 个测试），按钮系统测试按新规范重写；全套 246 通过（2026-11-30）；用户管理排序与编号（2026-11-30，不升版本）：在线在上、离线在下，各区按注册顺序排，各区显示人数；编号改为固定用户 id（#N），删号不重排，新注册排最后；tests/test_admin_redesign.py 新增 4 个测试，全套 250 通过；演变页切换按钮（2026-11-30，不升版本）：照搬估值页顶栏（白卡片+.toolbar-row1+.tab-btn），未选中灰底在白卡上可见，不加边框、不改规范；顶栏/排序/胶囊行间隙统一 8px（2026-11-30，不升版本）：排序行 gap 4px→8px，顶栏窄屏 gap 5px/4px 覆盖删掉，分类胶囊行本来就是 8px 不动；右侧用户名/齿轮是 flex 布局空隙不是间隙，不动；tests/test_button_system.py 新增 2 个测试，全套 252 通过；.chip-row 胶囊行间隙统一 8px（2026-11-30，不升版本）：.chip-row gap 6px→8px（详情窗口、排行榜看板/分类/周期/窗口、刷新胶囊 6 处共用），管理页子标签行 gap 6px→8px；tests/test_button_system.py 间隙测试补 2 个断言，全套 252 通过；按钮间隙改回 6px（2026-11-30，Tristan 纠正：按钮间的间隙都设为 6px）：顶栏/排序/分类胶囊行、.chip-row、管理页子标签行、详情页切换行 gap 8px→6px；卡片间隙统一 12px：管理页/设置页顶部空 .err 占位（min-height 18px）使主菜单与下方卡片间隙达 32px，改 .err:empty 隐藏后恢复 12px（截图里排序行与分类行之间的间隙实测 12px，以此为准）；全站样式以估值页为准统一（2026-11-30，不升版本）：排行榜说明框改中性横幅、资金流行序号/颜色与排行榜行对齐、设置页账户行颜色进 Token、管理页数据源徽章/分组并入 .badge/.card、用户分组改估值页 group-title、演变页版本名/徽章/图表字色按估值页标题色；演变页切换拆单独卡片、移入内容卡片顶部；设置页分子菜单（账户/偏好设置，切换在面板卡片顶部）；管理页分子菜单（用户管理/系统备份/通知/操作日志/系统状态/危险操作，顶部状态摘要不动，切换在面板卡片顶部）；系统状态子菜单做模块总览（行情数据/数据预热/排行榜预热检查/行情预热/分时预热/β每日重算/每日备份/估值接口/错误日志 9 个模块，正常绿/异常红+简短原因，全用现成状态数据）；规范 docs/design-system.md 按估值页实际修正冲突（选择器四套保留不合并、输入框 16px、横幅居中窄版保留、空状态两种、一级条件编辑器内可再有 1 个、徽章/分组并入 .badge/.card）；tests/test_button_system.py、tests/test_admin_redesign.py、tests/test_settings_redesign.py 更新，全套 259 通过</div></div></div>
 <div class="es-row"><div class="es-ver">v2.0.0</div><div class="es-main"><div class="es-date">2026-11-27</div><div class="es-desc">性能优化第一档（大升级，主号升 2.x）：SingleFlight 同请求合并、公共数据共享缓存、预热改增量、HTTP 连接池复用、后台任务错峰、上游超时/限流/熔断、分层 TTL；实测（云电脑 14 只基金小库，非生产 123 只）：估值冷算 p50 -35%/p95 -37%，曲线冷算 p50 -78%/p95 -72%；5 并发冷算估值 1.18→0.23 秒、曲线 2.17→0.27 秒；新增 tests/test_perf_tier1.py，全套 198 通过</div></div></div>
 <div class="es-row"><div class="es-ver">v1.6.9</div><div class="es-main"><div class="es-date">2026-11-27</div><div class="es-desc">美股/沪深节假日表：前后端同套 US/CN 节假日表，休市日显示休市、无估值；首屏卡片不再等曲线，曲线随后单独补；自动备份改到每天 1 点；债券按子类型选代理 ETF（可转债/短债/信用/城投/地方债各配其一，长债/混合/未知仍用 511260）；新增 tests/test_holidays.py、tests/test_series_batch.py</div></div></div>
@@ -875,10 +918,37 @@
     <div class="row" style="margin-top:12px"><button class="btn-primary" id="cat-save-btn">保存</button><button class="secondary" id="cat-cancel-btn">取消</button></div>
   </div>
 </div>
-<div id="fv-modal-root"></div><div id="fv-toast-root"></div>
+<div class="cat-overlay" id="hold-add-overlay" style="display:none">
+  <div class="cat-drawer" role="dialog" aria-label="添加持仓">
+    <div class="cat-drawer-head"><h3 style="margin:0" id="hold-add-title">添加持仓</h3><button class="tertiary" id="hold-add-close" aria-label="关闭">✕</button></div>
+    <div id="hold-add-fund-pick">
+      <div class="row"><input id="hold-add-q" placeholder="搜索基金代码或名称，如 005827"><button class="secondary" id="hold-add-search-btn" style="flex:none">搜索</button></div>
+      <div class="search-results" id="hold-add-results"><span class="muted">输入基金代码或名称搜索</span></div>
+    </div>
+    <div id="hold-add-picked" style="display:none"><span class="muted">已选基金：</span><b id="hold-add-picked-name"></b> <span class="muted" id="hold-add-picked-code"></span> <button class="btn-tertiary" id="hold-add-repick" type="button">换一只</button></div>
+    <div class="hold-field"><span class="muted">买入日期</span><input id="hold-add-date" type="date"></div>
+    <div class="hold-field"><span class="muted">买入份额</span><input id="hold-add-shares" type="number" inputmode="decimal" step="0.0001" min="0" placeholder="如 1000.5"></div>
+    <div class="hold-field"><span class="muted">实际成本（含手续费，元）</span><input id="hold-add-cost" type="number" inputmode="decimal" step="0.01" min="0" placeholder="实际支付总金额"></div>
+    <div class="hold-field"><span class="muted">备注（可选）</span><input id="hold-add-note" maxlength="200" placeholder="备注"></div>
+    <div class="err" id="hold-add-err"></div>
+    <div class="row" style="margin-top:12px"><button class="btn-primary" id="hold-add-save">保存</button><button class="secondary" id="hold-add-cancel">取消</button></div>
+  </div>
+</div>
+<div class="cat-overlay" id="hold-detail-overlay" style="display:none">
+  <div class="cat-drawer" role="dialog" aria-label="持仓详情">
+    <div class="cat-drawer-head"><h3 style="margin:0" id="hold-detail-name">—</h3><button class="tertiary" id="hold-detail-close" aria-label="关闭">✕</button></div>
+    <div class="muted" id="hold-detail-sub"></div>
+    <div class="hold-field"><span class="muted">分红方式</span><select class="select" id="hold-div-sel"><option value="cash">现金分红</option><option value="reinvest">红利再投</option></select></div>
+    <div id="hold-detail-records" style="margin-top:8px"></div>
+    <div class="row" style="margin-top:12px"><button class="btn-secondary" id="hold-detail-add">＋ 添加买入记录</button></div>
+    <div class="err" id="hold-detail-err"></div>
+  </div>
+</div>
+<div id="fv-modal-root"></div><div id="fv-toast-root"></div><div id="fv-update-bar-root"></div>
 <script>
 const $ = id => document.getElementById(id);
 let mode = "login", timer = null, refreshSeconds = 60;
+let bootVersion = null, updateDismissedFor = null; // client version-update prompt
 // EMAIL_AUTH feature flag from GET /api/config (default off): when off,
 // registration is username+password only and all email UI stays hidden.
 let emailAuth = false;
@@ -1127,6 +1197,7 @@ function showView(name) {
   $("view-settings").style.display = name === "settings" ? "" : "none";
   if (name === "settings") hideAcctSub();
   $("view-evo").style.display = name === "evo" ? "" : "none";
+  $("view-holdings").style.display = name === "holdings" ? "" : "none";
   $("view-detail").style.display = name === "detail" ? "" : "none";
   $("toolbar-row2").style.display = name === "main" ? "" : "none";
   $("nav-main").className = "tab-btn" + (name === "main" ? " active" : "");
@@ -1134,11 +1205,14 @@ function showView(name) {
   $("nav-admin").className = "tab-btn" + (name === "admin" ? " active" : "");
   $("nav-settings").className = "tab-btn" + (name === "settings" ? " active" : "");
   $("nav-evo").className = "tab-btn" + (name === "evo" ? " active" : "");
+  $("nav-holdings").className = "tab-btn" + (name === "holdings" ? " active" : "");
   if (name === "rank") loadRank(); else stopRankPoll();
+  if (name === "holdings") loadHoldings();
   if (name !== "admin") stopStatusTimer();
   if (name === "admin") { loadAdmin(); startStatusTimer(); loadNoticeAdmin(); }
 }
 $("nav-main").onclick = () => showView("main");
+$("nav-holdings").onclick = () => showView("holdings");
 $("nav-rank").onclick = () => showView("rank");
 $("nav-admin").onclick = () => showView("admin");
 $("nav-settings").onclick = () => showView("settings");
@@ -1158,6 +1232,20 @@ function showToast(msg, ms) {
   root.innerHTML = `<div class="fv-toast">${esc(msg)}</div>`;
   clearTimeout(showToast._t);
   showToast._t = setTimeout(() => { root.innerHTML = ""; }, ms || 2500);
+}
+/* ---- client version-update prompt (v3.0.0): compare the server version
+   on every estimates poll; a mismatch means a new deploy landed while
+   this page was open. Bottom floating bar (Toast family), never the top
+   notice bar; no forced reload, the user picks when to refresh. ---- */
+function checkAppVersion(v) {
+  if (!v || !bootVersion || v === bootVersion || updateDismissedFor === v) return;
+  const root = $("fv-update-bar-root"); if (!root) return;
+  $("fv-toast-root").innerHTML = "";
+  root.innerHTML = `<div class="fv-update-bar"><span>已更新到 ${esc(v)}，点这里刷新</span>`
+    + `<button class="fv-update-btn" id="fv-update-reload">立即刷新</button>`
+    + `<button class="fv-update-close" id="fv-update-close" aria-label="关闭">×</button></div>`;
+  $("fv-update-reload").onclick = () => location.reload();
+  $("fv-update-close").onclick = () => { updateDismissedFor = v; root.innerHTML = ""; };
 }
 function showConfirmModal(opts) {
   return new Promise(resolve => {
@@ -2163,7 +2251,10 @@ async function removeFund(id, code) {
     await api("/api/watchlist/" + id, { method: "DELETE" });
     optimisticRemove(id);
   } catch (e) {
-    setErr("移除失败：" + e.message);
+    // Backend 409 FUND_HAS_HOLDINGS carries the full user-facing copy
+    // after the machine code prefix; show that sentence as-is.
+    const msg = String(e.message || "");
+    setErr(msg.includes("FUND_HAS_HOLDINGS") ? msg.replace(/^FUND_HAS_HOLDINGS：/, "") : "移除失败：" + msg);
   }
 }
 function fmtPct(v) { if (v == null) return "-"; const s = (v > 0 ? "+" : "") + v.toFixed(2) + "%"; return `<span class="${v > 0 ? "up" : v < 0 ? "down" : "flat"}">${s}</span>`; }
@@ -2904,6 +2995,204 @@ $("cat-quick-search-btn").onclick = runCatQuickSearch;
 $("cat-quick-search-q").addEventListener("keydown", e => { if (e.key === "Enter") runCatQuickSearch(); });
 $("cat-quick-close").onclick = () => setCatQuickCard(false);
 
+/* ---- holdings page (v3.0.0 Phase 2): summary + grouped list, add/detail
+   bottom drawers (same .cat-overlay/.cat-drawer as the category editor),
+   per-fund dividend mode. Reads GET /api/holdings only; the backend
+   aggregates from cached TrueNAV/official NAV and never triggers a
+   cold compute, so this page never blocks on upstream. ---- */
+let holdingsData = null, holdLoading = false;
+let holdGroupOrder = [];
+const holdCollapsed = new Set();
+function fmtYuan(v) { if (v == null) return "--"; return "¥" + Number(v).toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+function fmtYuanSigned(v) { if (v == null) return "--"; const s = (v > 0 ? "+" : "") + "¥" + Math.abs(v).toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); return `<span class="${v > 0 ? "up" : v < 0 ? "down" : "flat"}">${s}</span>`; }
+function fmtPctPlain(v) { if (v == null) return "--"; const s = (v > 0 ? "+" : "") + v.toFixed(2) + "%"; return `<span class="${v > 0 ? "up" : v < 0 ? "down" : "flat"}">${s}</span>`; }
+async function loadHoldings() {
+  if (holdLoading) return; holdLoading = true;
+  const err = $("hold-err"); if (err) err.textContent = "";
+  try {
+    const data = await api("/api/holdings");
+    holdingsData = data;
+    renderHoldings(data);
+  } catch (e) { if (err) err.textContent = e.message; }
+  finally { holdLoading = false; }
+}
+function renderHoldings(data) {
+  const s = data.summary || {}, funds = data.funds || [];
+  $("hold-sum-total").textContent = s.total_market_value != null ? fmtYuan(s.total_market_value) : "--";
+  $("hold-sum-profit").innerHTML = fmtYuanSigned(s.total_profit);
+  $("hold-sum-day").innerHTML = fmtYuanSigned(s.total_day_profit);
+  $("hold-sum-cost").textContent = fmtYuan(s.total_cost);
+  $("hold-sum-rate").innerHTML = fmtPctPlain(s.total_profit_rate);
+  $("hold-sum-count").textContent = (s.fund_count ?? 0) + "只";
+  $("hold-sum-note").textContent = !funds.length ? "" : (s.valued_fund_count === 0 ? "估值暂不可用" : (s.valued_fund_count < s.fund_count ? "部分基金估值暂不可用" : ""));
+  const empty = $("hold-empty"), addBtn = $("hold-add-btn");
+  if (!funds.length) { $("hold-groups").innerHTML = ""; empty.style.display = ""; addBtn.style.display = "none"; return; }
+  empty.style.display = "none"; addBtn.style.display = "";
+  // funds arrive grouped (backend sorts by category order, then MV desc)
+  const groups = [];
+  funds.forEach(f => { const g = groups.find(x => x.name === f.group_name); if (g) g.items.push(f); else groups.push({ name: f.group_name, uncat: !f.group_id, items: [f] }); });
+  holdGroupOrder = groups.map(g => g.name);
+  let html = "";
+  groups.forEach((g, gi) => {
+    const mv = g.items.reduce((a, f) => a + (f.market_value || 0), 0);
+    const pf = g.items.reduce((a, f) => a + (f.profit || 0), 0);
+    const hasVal = g.items.some(f => f.market_value != null);
+    const collapsed = holdCollapsed.has(g.name);
+    html += `<div class="group-title" onclick="toggleHoldGroup(${gi})" style="cursor:pointer"><span class="gt-toggle">${collapsed ? "▸" : "▾"}</span><span class="gt-bar${g.uncat ? " gt-bar-gray" : ""}"></span><span class="gt-name">${esc(g.name)}</span><span class="gt-stats">${g.items.length}只${hasVal ? " · 市值 " + fmtYuan(mv) + " · 盈亏 " + fmtYuanSigned(pf) : ""}</span></div>`;
+    if (collapsed) return;
+    g.items.forEach(f => { html += holdCardHtml(f); });
+  });
+  $("hold-groups").innerHTML = html;
+}
+function toggleHoldGroup(gi) {
+  const name = holdGroupOrder[gi]; if (name == null) return;
+  if (holdCollapsed.has(name)) holdCollapsed.delete(name); else holdCollapsed.add(name);
+  if (holdingsData) renderHoldings(holdingsData);
+}
+function holdCardHtml(f) {
+  const valued = f.market_value != null;
+  const estTag = f.nav_type === "estimate" ? `<span class="fc-state">估算</span>` : "";
+  const navRow = f.nav == null
+    ? `<div class="fc-row"><span class="fc-label fc-note">估值暂不可用</span></div>`
+    : `<div class="fc-row"><span class="fc-label">净值${f.nav_date ? "（" + f.nav_date + "）" : ""}</span><span class="fc-val">${f.nav}${estTag}</span></div>`;
+  return `<div class="fund-card" onclick="openHoldDetail('${f.fund_code}')">
+  <div class="fc-head"><div class="fc-name">${esc(f.fund_name)}<span class="fc-code-status"><span class="fc-code">${f.fund_code}</span></span></div></div>
+  <div class="fc-meta">${esc(f.group_name)} · 持有 ${f.holding_days} 天${f.dividend_mode === "reinvest" ? " · 红利再投" : ""}</div>
+  <div class="fc-row"><span class="fc-label">持有市值</span><span class="fc-val"><b>${valued ? fmtYuan(f.market_value) : "--"}</b></span></div>
+  <div class="fc-row"><span class="fc-label">浮动盈亏</span><span class="fc-val">${fmtYuanSigned(f.profit)}${f.profit_rate != null ? " " + fmtPctPlain(f.profit_rate) : ""}</span></div>
+  <div class="fc-row"><span class="fc-label">当日盈亏</span><span class="fc-val">${fmtYuanSigned(f.day_profit)}</span></div>
+  <div class="fc-row"><span class="fc-label">持有份额 / 总成本</span><span class="fc-val">${f.total_shares} 份 · ${fmtYuan(f.total_cost)}</span></div>
+  ${navRow}
+  </div>`;
+}
+let holdDetailCode = null;
+function openHoldDetail(code) {
+  const f = (holdingsData.funds || []).find(x => x.fund_code === code);
+  if (!f) return;
+  holdDetailCode = code;
+  $("hold-detail-name").textContent = f.fund_name + "（" + f.fund_code + "）";
+  $("hold-detail-sub").textContent = f.group_name + " · 持有 " + f.holding_days + " 天 · 平均成本 ¥" + (f.avg_cost != null ? f.avg_cost : "--");
+  $("hold-div-sel").value = f.dividend_mode || "cash";
+  $("hold-detail-err").textContent = "";
+  renderHoldRecords(f);
+  $("hold-detail-overlay").style.display = "";
+}
+function closeHoldDetail() { $("hold-detail-overlay").style.display = "none"; holdDetailCode = null; }
+function renderHoldRecords(f) {
+  $("hold-detail-records").innerHTML = f.records.length ? f.records.map(r =>
+    `<div class="hold-rec"><div class="hold-rec-line"><span>${r.buy_date} · ${r.shares} 份 · ${fmtYuan(Number(r.cost_amount))}</span><span><button class="btn-tertiary" onclick="openHoldAdd('edit', '${f.fund_code}', ${r.id})">编辑</button><button class="btn-tertiary" onclick="deleteHoldRecord(${r.id})">删除</button></span></div>${r.note ? `<div class="hold-rec-note">${esc(r.note)}</div>` : ""}</div>`).join("") : '<div class="muted" style="padding:8px 0">暂无买入记录。</div>';
+}
+$("hold-div-sel").onchange = async () => {
+  const code = holdDetailCode; if (!code) return;
+  const mode = $("hold-div-sel").value, err = $("hold-detail-err");
+  err.textContent = "";
+  try {
+    await api("/api/holdings/" + code + "/dividend-mode", { method: "PUT", body: JSON.stringify({ dividend_mode: mode }) });
+    const f = (holdingsData.funds || []).find(x => x.fund_code === code);
+    if (f) f.dividend_mode = mode;
+    showToast("分红方式已保存");
+    renderHoldings(holdingsData);
+  } catch (e) {
+    err.textContent = e.message;
+    const f = (holdingsData.funds || []).find(x => x.fund_code === code);
+    $("hold-div-sel").value = (f && f.dividend_mode) || "cash";
+  }
+};
+let holdAddMode = "add", holdAddFund = null, holdAddRecordId = null, holdAddReturnCode = null;
+function openHoldAdd(mode, code, recordId) {
+  holdAddMode = mode; holdAddRecordId = recordId || null; holdAddReturnCode = null;
+  $("hold-add-title").textContent = mode === "edit" ? "编辑买入记录" : "添加持仓";
+  $("hold-add-err").textContent = "";
+  const today = todayStr();
+  const dateInp = $("hold-add-date"); dateInp.max = today;
+  if (mode === "edit") {
+    const f = (holdingsData.funds || []).find(x => x.fund_code === code);
+    const r = f && f.records.find(x => x.id === recordId);
+    if (!f || !r) return;
+    holdAddFund = { code: f.fund_code, name: f.fund_name };
+    showHoldPicked();
+    dateInp.value = r.buy_date; $("hold-add-shares").value = r.shares; $("hold-add-cost").value = r.cost_amount; $("hold-add-note").value = r.note || "";
+  } else {
+    holdAddFund = null;
+    if (code && holdingsData) {
+      const f = holdingsData.funds.find(x => x.fund_code === code);
+      if (f) { holdAddFund = { code: f.fund_code, name: f.fund_name }; holdAddReturnCode = code; }
+    }
+    if (holdAddFund) showHoldPicked();
+    else { $("hold-add-fund-pick").style.display = ""; $("hold-add-picked").style.display = "none"; $("hold-add-results").innerHTML = '<span class="muted">输入基金代码或名称搜索</span>'; $("hold-add-q").value = ""; }
+    dateInp.value = today; $("hold-add-shares").value = ""; $("hold-add-cost").value = ""; $("hold-add-note").value = "";
+  }
+  $("hold-add-overlay").style.display = "";
+}
+function closeHoldAdd() { $("hold-add-overlay").style.display = "none"; }
+function showHoldPicked() {
+  $("hold-add-fund-pick").style.display = "none";
+  $("hold-add-picked").style.display = "";
+  $("hold-add-picked-name").textContent = holdAddFund.name;
+  $("hold-add-picked-code").textContent = "（" + holdAddFund.code + "）";
+}
+async function runHoldAddSearch() {
+  const q = $("hold-add-q").value.trim();
+  const box = $("hold-add-results"), err = $("hold-add-err");
+  err.textContent = "";
+  if (!q) { box.innerHTML = '<span class="muted">输入基金代码或名称搜索</span>'; return; }
+  box.innerHTML = '<span class="muted">搜索中…</span>';
+  try {
+    const { results } = await api("/api/search?q=" + encodeURIComponent(q));
+    box.innerHTML = (results || []).map(r => `<button class="btn-secondary btn-sm" data-name="${esc(r.name)}" onclick="pickHoldFund('${r.code}', this)">${r.code} ${esc(r.name)} ＋</button>`).join("") || '<span class="muted">无结果</span>';
+  } catch (e) { box.innerHTML = ""; err.textContent = e.message; }
+}
+function pickHoldFund(code, btn) {
+  holdAddFund = { code, name: btn ? (btn.dataset.name || "") : "" };
+  showHoldPicked();
+}
+$("hold-add-search-btn").onclick = runHoldAddSearch;
+$("hold-add-q").addEventListener("keydown", e => { if (e.key === "Enter") runHoldAddSearch(); });
+$("hold-add-repick").onclick = () => { holdAddFund = null; $("hold-add-fund-pick").style.display = ""; $("hold-add-picked").style.display = "none"; $("hold-add-q").focus(); };
+$("hold-add-close").onclick = closeHoldAdd;
+$("hold-add-cancel").onclick = closeHoldAdd;
+$("hold-add-overlay").addEventListener("click", e => { if (e.target === $("hold-add-overlay")) closeHoldAdd(); });
+$("hold-detail-close").onclick = closeHoldDetail;
+$("hold-detail-overlay").addEventListener("click", e => { if (e.target === $("hold-detail-overlay")) closeHoldDetail(); });
+$("hold-add-btn").onclick = () => openHoldAdd("add");
+$("hold-empty-add-btn").onclick = () => openHoldAdd("add");
+$("hold-detail-add").onclick = () => { const code = holdDetailCode; closeHoldDetail(); openHoldAdd("add", code); };
+$("hold-add-save").onclick = saveHoldAdd;
+async function saveHoldAdd() {
+  const err = $("hold-add-err"); err.textContent = "";
+  if (!holdAddFund) { err.textContent = "请先搜索并选择一只基金"; return; }
+  const date = $("hold-add-date").value, shares = $("hold-add-shares").value.trim(), cost = $("hold-add-cost").value.trim(), note = $("hold-add-note").value.trim();
+  if (!date) { err.textContent = "请选择买入日期"; return; }
+  if (date > todayStr()) { err.textContent = "买入日期不能是未来日期"; return; }
+  if (!/^\d+(\.\d{1,4})?$/.test(shares) || Number(shares) <= 0) { err.textContent = "份额须大于 0，最多 4 位小数"; return; }
+  if (!/^\d+(\.\d{1,2})?$/.test(cost) || Number(cost) <= 0) { err.textContent = "成本须大于 0 的金额"; return; }
+  if (note.length > 200) { err.textContent = "备注最多 200 字"; return; }
+  const btn = $("hold-add-save"); btn.disabled = true;
+  try {
+    if (holdAddMode === "edit") {
+      await api("/api/holdings/" + holdAddRecordId, { method: "PUT", body: JSON.stringify({ buy_date: date, shares, cost_amount: cost, note }) });
+    } else {
+      await api("/api/holdings", { method: "POST", body: JSON.stringify({ fund_code: holdAddFund.code, fund_name: holdAddFund.name, buy_date: date, shares, cost_amount: cost, note }) });
+    }
+    closeHoldAdd();
+    showToast("已保存");
+    await loadHoldings();
+    if (holdAddReturnCode) { openHoldDetail(holdAddReturnCode); holdAddReturnCode = null; }
+    else if (holdDetailCode) { const f = (holdingsData.funds || []).find(x => x.fund_code === holdDetailCode); if (f) openHoldDetail(holdDetailCode); else closeHoldDetail(); }
+  } catch (e) { err.textContent = e.message; }
+  finally { btn.disabled = false; }
+}
+async function deleteHoldRecord(id) {
+  const ok = await showConfirmModal({ title: "删除买入记录", body: "删除这条买入记录？删除后该基金的持有份额与成本会相应减少。", confirmText: "删除", danger: true });
+  if (!ok) return;
+  const err = $("hold-detail-err"); err.textContent = "";
+  try {
+    await api("/api/holdings/" + id, { method: "DELETE" });
+    await loadHoldings();
+    if (holdDetailCode) { const f = (holdingsData.funds || []).find(x => x.fund_code === holdDetailCode); if (f) openHoldDetail(holdDetailCode); else closeHoldDetail(); }
+  } catch (e) { err.textContent = e.message; }
+}
+
 /* ---- iOS keyboard: keep the focused input above the keyboard ----
    The quick-add card sits at the bottom of the list, so on iOS the
    keyboard slides up over its input. scrollIntoView(center) on focus,
@@ -3327,6 +3616,7 @@ async function loadEstimates() {
   try {
     const histP = loadHistory();  // parallel; never rejects
     const data = await api("/api/estimates");
+    checkAppVersion(data.version);
     window.estimateData = data;
     applyDataFlow(data.data_flow_ok);
     if (data.refresh_seconds != null && data.refresh_seconds !== refreshSeconds) {
@@ -3342,6 +3632,7 @@ async function loadEstimates() {
     // block the first paint — refreshSparklines() fills the curves in
     // when the history payload lands.
     renderFunds(data);
+    if ($("view-holdings").style.display !== "none") loadHoldings();
     syncRefreshCaps();
     setErr("");
     histP.then(() => { if (window.estimateData === data) refreshSparklines(data); });
@@ -3351,7 +3642,7 @@ async function loadEstimates() {
 $("refresh-btn").onclick = loadEstimates;
 syncHeaderH();
 (async () => {
-  try { const cfg = await api("/api/config"); emailAuth = !!cfg.email_auth; applyDataFlow(cfg.data_flow_ok); } catch { emailAuth = false; }
+  try { const cfg = await api("/api/config"); emailAuth = !!cfg.email_auth; bootVersion = cfg.version || null; applyDataFlow(cfg.data_flow_ok); } catch { emailAuth = false; }
   applyEmailAuthUI();
   try { const me = await api("/api/me"); showDash(me.username, me.is_admin, me.user_id, me.email, me.email_auth, me); } catch { showAuth(); }
 })();
