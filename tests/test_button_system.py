@@ -9,8 +9,9 @@ Static contract of the served page, no backend change:
 - icon buttons 8px square, gray; :hover + :focus-visible present;
 - no green left in button/input chrome (semantic greens — up/down,
   status dots, badges — are out of scope and stay);
-- no `mini danger` class conflict; settings account card keeps exactly
-  one primary (bind), the other two are secondary.
+- no `mini danger` class conflict; the settings page itself has no
+  primary button (v2.1.0 redesign) — each account edit sub-page has
+  exactly one primary submit (username / password / bind).
 
 The served page is fetched with TestClient (temp DB, as in the other
 frontend-marker tests); the real fund.db is never touched.
@@ -97,11 +98,15 @@ class TestButtonSystem(unittest.TestCase):
         self.assertIn('<button class="tertiary" id="logout-btn"', h)
         self.assertIn('<button class="tertiary" id="cat-drawer-close"', h)
 
-    def test_settings_one_primary(self):
+    def test_settings_subpage_primaries(self):
         h = self.html
+        # v2.1.0 settings redesign: no primary button on the settings
+        # page itself — the three edits are list rows opening sub-pages,
+        # each with one primary submit.
+        self.assertIn('<button id="change-username-btn">改用户名</button>', h)
+        self.assertIn('<button id="change-password-btn">修改密码</button>', h)
         self.assertIn('<button id="set-bind-btn">绑定邮箱</button>', h)
-        self.assertIn('<button class="secondary" id="change-username-btn">', h)
-        self.assertIn('<button class="secondary" id="change-password-btn">', h)
+        self.assertNotIn('id="save-refresh-btn"', h)
 
     def test_sort_toggle_uses_selector_class(self):
         h = self.html

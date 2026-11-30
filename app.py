@@ -845,9 +845,19 @@ def logout(response: Response, session: Optional[str] = Cookie(default=None)):
 def me(session: Optional[str] = Cookie(default=None)):
     uid = current_user_id(session)
     with db() as conn:
-        row = conn.execute("SELECT username, is_admin, email FROM users WHERE id=?", (uid,)).fetchone()
+        row = conn.execute(
+            "SELECT username, is_admin, email, total_online_seconds FROM users WHERE id=?", (uid,)).fetchone()
+        # Reused data, no new table/tracking: heartbeat-accumulated
+        # online seconds + login_log. last_login is this login; the
+        # previous one is last_logins[1].
+        last_logins = [x["created_at"] for x in conn.execute(
+            "SELECT created_at FROM login_log WHERE user_id=? AND success=1 "
+            "ORDER BY id DESC LIMIT 2", (uid,)).fetchall()]
     return {"user_id": uid, "username": row["username"], "is_admin": bool(row["is_admin"]),
-            "email": row["email"], "email_auth": EMAIL_AUTH}
+            "email": row["email"], "email_auth": EMAIL_AUTH,
+            "total_online_seconds": row["total_online_seconds"] or 0,
+            "last_login": last_logins[0] if last_logins else None,
+            "last_logins": last_logins}
 
 
 @app.get("/api/settings")
@@ -862,8 +872,8 @@ def get_settings(session: Optional[str] = Cookie(default=None)):
 def save_settings(body: SettingsBody, session: Optional[str] = Cookie(default=None)):
     uid = current_user_id(session)
     n = body.refresh_seconds
-    if n < 10 or n > 600:
-        raise HTTPException(400, "自动刷新时间需 10-600 秒")
+    if n != 0 and (n < 10 or n > 600):
+        raise HTTPException(400, "自动刷新时间需 10-600 秒，0 为关闭")
     with db() as conn:
         conn.execute("UPDATE users SET refresh_seconds=? WHERE id=?", (n, uid))
     _est_cache.pop(uid, None)  # payload carries refresh_seconds

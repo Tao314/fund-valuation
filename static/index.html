@@ -315,6 +315,15 @@
   .cat-pill.active .n { opacity: .85; }
   .cat-pill:hover { background: #E5E7EB; }
   .cat-pill.active:hover { background: #BFDBFE; }
+  /* Settings account card (v2.1.0): info rows + action rows */
+  .acct-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 44px; padding: 6px 0; border-bottom: 1px solid #EAECF0; font-size: 13px; }
+  .acct-row > span:first-child { color: #374151; flex: none; }
+  .acct-row > span:last-child { color: #111827; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .acct-row > span:last-child.muted { color: #667085; }
+  .acct-sep { height: 1px; background: #EAECF0; margin: 8px 0; }
+  .acct-act { display: flex; justify-content: space-between; align-items: center; width: 100%; min-height: 48px; padding: 6px 0; background: transparent; color: #111827; font-size: 14px; font-weight: 500; border: 0; border-radius: 0; text-align: left; }
+  .acct-act:hover { background: #F9FAFB; }
+  .acct-act .acct-chev { color: #98A2B3; font-size: 16px; }
   .cat-edit-btn { flex: none; width: 40px; height: 40px; min-height: 40px; padding: 0; border-radius: 8px; background: #F3F4F6; color: #374151; border: 0; display: inline-flex; align-items: center; justify-content: center; }
   .cat-edit-btn:hover { background: #E5E7EB; }
   .cat-edit-btn:active { background: #D1D5DB; }
@@ -395,7 +404,7 @@
         <button class="tab-btn" id="nav-evo">演变</button>
         <button class="tab-btn" id="nav-admin" style="display:none">管理</button>
         <span style="flex:1"></span>
-        <span class="user-wrap"><span id="userbox"></span><button class="tertiary" id="logout-btn" style="display:none">退出</button></span>
+        <span class="user-wrap"><span id="userbox"></span></span>
       </div>
       <div class="toolbar-row2" id="toolbar-row2">
         <span id="market-status" class="ms-pill"><span class="ms-item"><span class="ms-dot" id="ms-dot-a"></span><span id="ms-text-a"></span></span><span class="ms-item"><span class="ms-dot" id="ms-dot-hk"></span><span id="ms-text-hk"></span></span><span class="ms-item"><span class="ms-dot" id="ms-dot-us"></span><span id="ms-text-us"></span></span></span>
@@ -596,46 +605,70 @@
 
     <div id="view-settings" style="display:none">
       <div class="err" id="settings-err"></div>
-      <div class="card">
-        <h3>自动刷新</h3>
-        <div class="row">
-          <input id="refresh-seconds" type="number" min="10" max="600" step="1" style="max-width:140px; flex:none">
-          <span class="muted">秒（10–600）</span>
-          <button id="save-refresh-btn">保存</button>
-          <span class="muted" id="refresh-saved"></span>
+      <div class="card" id="account-card">
+        <h3>账户</h3>
+        <div class="acct-row"><span>用户名</span><span id="account-username">-</span></div>
+        <div class="acct-row"><span>绑定邮箱</span><span id="account-email">-</span></div>
+        <div class="acct-row"><span>总在线时长</span><span class="muted" id="account-online">-</span></div>
+        <div class="acct-row"><span>上次登录时间</span><span class="muted" id="account-last-login">-</span></div>
+        <div class="acct-sep"></div>
+        <button class="acct-act" id="acct-edit-username">修改用户名<span class="acct-chev">›</span></button>
+        <button class="acct-act" id="acct-edit-password">修改密码<span class="acct-chev">›</span></button>
+        <button class="acct-act" id="acct-edit-email">修改邮箱<span class="acct-chev">›</span></button>
+        <div class="acct-sep"></div>
+        <button class="tertiary" id="logout-btn">退出登录</button>
+      </div>
+      <div class="card" id="refresh-card">
+        <h3>偏好设置</h3>
+        <div class="row" style="align-items:center">
+          <span style="flex:none">自动刷新</span>
+          <span class="chip-row" id="refresh-caps" style="margin-bottom:0">
+            <button class="chip" data-sec="10">10秒</button>
+            <button class="chip" data-sec="30">30秒</button>
+            <button class="chip" data-sec="60">60秒</button>
+            <button class="chip" data-sec="0">关闭</button>
+          </span>
         </div>
       </div>
-      <div class="card">
-        <h3>账户</h3>
-        <div class="muted" id="account-email">邮箱：-</div>
-        <div class="muted" id="account-username">用户名：-</div>
-        <div id="account-bind" style="display:none">
-          <input id="set-bind-email" type="email" placeholder="邮箱" autocomplete="email">
-          <div class="row">
-            <input id="set-bind-code" placeholder="邮箱验证码（6 位）" autocomplete="one-time-code" inputmode="numeric">
-            <button class="secondary" id="set-bind-send-code" style="flex:none">发送验证码</button>
-          </div>
-          <div class="row">
-            <button id="set-bind-btn">绑定邮箱</button>
-            <span class="muted" id="set-bind-ok"></span>
-          </div>
-          <div class="err" id="set-bind-err"></div>
-        </div>
-        <div class="row">
+      <div class="card" id="acct-sub" style="display:none">
+        <div class="row"><button class="tertiary" id="acct-sub-back">‹ 返回设置</button></div>
+        <div id="acct-sub-username" style="display:none">
+          <h3>修改用户名</h3>
           <input id="new-username" placeholder="新用户名（3-32 个字符）" autocomplete="username">
-          <button class="secondary" id="change-username-btn">改用户名</button>
-          <span class="muted" id="username-saved"></span>
+          <div class="row">
+            <button id="change-username-btn">改用户名</button>
+            <span class="muted" id="username-saved"></span>
+          </div>
+          <div class="err" id="username-err"></div>
+          <div class="muted">改用户名需先绑定邮箱；改名后当前登录保持有效。</div>
         </div>
-        <div class="err" id="username-err"></div>
-        <div class="muted">改用户名需先绑定邮箱；改名后当前登录保持有效。</div>
-        <input id="old-password" type="password" placeholder="旧密码" autocomplete="current-password">
-        <input id="new-password" type="password" placeholder="新密码（至少 6 位）" autocomplete="new-password">
-        <input id="confirm-password" type="password" placeholder="确认新密码" autocomplete="new-password">
-        <div class="row">
-          <button class="secondary" id="change-password-btn">修改密码</button>
-          <span class="muted" id="password-saved"></span>
+        <div id="acct-sub-password" style="display:none">
+          <h3>修改密码</h3>
+          <input id="old-password" type="password" placeholder="旧密码" autocomplete="current-password">
+          <input id="new-password" type="password" placeholder="新密码（至少 6 位）" autocomplete="new-password">
+          <input id="confirm-password" type="password" placeholder="确认新密码" autocomplete="new-password">
+          <div class="row">
+            <button id="change-password-btn">修改密码</button>
+            <span class="muted" id="password-saved"></span>
+          </div>
+          <div class="muted">修改后其他设备上的登录会失效，当前设备保持登录。</div>
         </div>
-        <div class="muted">修改后其他设备上的登录会失效，当前设备保持登录。</div>
+        <div id="acct-sub-email" style="display:none">
+          <h3>修改邮箱</h3>
+          <div id="account-bind" style="display:none">
+            <input id="set-bind-email" type="email" placeholder="邮箱" autocomplete="email">
+            <div class="row">
+              <input id="set-bind-code" placeholder="邮箱验证码（6 位）" autocomplete="one-time-code" inputmode="numeric">
+              <button class="secondary" id="set-bind-send-code" style="flex:none">发送验证码</button>
+            </div>
+            <div class="row">
+              <button id="set-bind-btn">绑定邮箱</button>
+              <span class="muted" id="set-bind-ok"></span>
+            </div>
+            <div class="err" id="set-bind-err"></div>
+          </div>
+          <div class="muted" id="account-bind-done" style="display:none">已绑定邮箱：<span id="account-bind-email"></span>；如需更换请联系管理员。</div>
+        </div>
       </div>
     </div>
 
@@ -717,7 +750,7 @@
       <div class="card">
         <h3>软件版本演变</h3>
         <div class="evo-soft">
-                    <div class="es-row"><div class="es-ver">v2.1.0</div><div class="es-main"><div class="es-date">2026-11-28</div><div class="es-desc">估值页分类子菜单：胶囊分类栏（全部/未分组/各分类，带只数）+编辑抽屉（新增/重命名/删除/排序；系统名“全部”“未分组”禁用，重命名移动基金，删除后基金回未分组，排序须全量）；每个分类列表底部加“添加自选”按钮，点开加基金卡片、加进当前分类（“全部”时进未分组）；新增 tests/test_category_submenu.py、tests/test_category_quick_add.py，全套 217 通过</div></div></div>
+                    <div class="es-row"><div class="es-ver">v2.1.0</div><div class="es-main"><div class="es-date">2026-11-28</div><div class="es-desc">估值页分类子菜单：胶囊分类栏（全部/未分组/各分类，带只数）+编辑抽屉（新增/重命名/删除/排序；系统名“全部”“未分组”禁用，重命名移动基金，删除后基金回未分组，排序须全量）；每个分类列表底部加“添加自选”按钮，点开加基金卡片、加进当前分类（“全部”时进未分组）；新增 tests/test_category_submenu.py、tests/test_category_quick_add.py，全套 217 通过；2026-11-30 补记：首屏晨间预热（09:15–09:30 对 24 小时内活跃用户全量预热一次，每批 5 人、批间停 5 秒；09:30 后也先画昨日缓存，琥珀横幅“昨日缓存 · 更新中”，只画数字不画曲线）；设置页改版（账户卡片信息区+操作区+退出移入底部，修改进二级页面；自动刷新改 10/30/60/关闭胶囊选择器，点选即保存；总在线时长与上次登录复用现成数据）；QDII 空曲线文案兜底（美股未开盘显“美股未开盘 · 今晚更新”，其余空数据显“暂无曲线”）；全套 230 通过</div></div></div>
 <div class="es-row"><div class="es-ver">v2.0.0</div><div class="es-main"><div class="es-date">2026-11-27</div><div class="es-desc">性能优化第一档（大升级，主号升 2.x）：SingleFlight 同请求合并、公共数据共享缓存、预热改增量、HTTP 连接池复用、后台任务错峰、上游超时/限流/熔断、分层 TTL；实测（云电脑 14 只基金小库，非生产 123 只）：估值冷算 p50 -35%/p95 -37%，曲线冷算 p50 -78%/p95 -72%；5 并发冷算估值 1.18→0.23 秒、曲线 2.17→0.27 秒；新增 tests/test_perf_tier1.py，全套 198 通过</div></div></div>
 <div class="es-row"><div class="es-ver">v1.6.9</div><div class="es-main"><div class="es-date">2026-11-27</div><div class="es-desc">美股/沪深节假日表：前后端同套 US/CN 节假日表，休市日显示休市、无估值；首屏卡片不再等曲线，曲线随后单独补；自动备份改到每天 1 点；债券按子类型选代理 ETF（可转债/短债/信用/城投/地方债各配其一，长债/混合/未知仍用 511260）；新增 tests/test_holidays.py、tests/test_series_batch.py</div></div></div>
 <div class="es-row"><div class="es-ver">v1.6.8</div><div class="es-main"><div class="es-date">2026-11-26</div><div class="es-desc">用户名/邮箱登录：新增改用户名接口，仅已绑定邮箱的用户可改（3–32 字符唯一），改名不清除现有会话；登录先按邮箱查再按用户名查，已绑邮箱的用户须用邮箱+密码登录、用户名登录被拒，无邮箱用户仍用用户名+密码；绑邮箱复用现有验证码（6 位、10 分钟有效）；设置页新增改用户名/绑定邮箱入口，登录框改为“用户名或邮箱”，无邮箱用户登录后提示绑定邮箱；新增 tests/test_username_email.py（11 个测试）</div></div></div>
@@ -783,15 +816,19 @@ async function api(path, opts = {}) {
 function setErr(msg) { const a = $("dash-err"), b = $("settings-err"); if (a) a.textContent = msg; if (b) b.textContent = msg; }
 let countdownTimer = null, countdownLeft = 60;
 function resetCountdown() {
-  countdownLeft = refreshSeconds;
-  const el = $("countdown"); if (el) el.textContent = countdownLeft + "s";
+  const el = $("countdown");
   clearInterval(countdownTimer);
+  if (!el) return;
+  if (refreshSeconds <= 0) { el.style.display = "none"; return; } // refresh off: no countdown
+  el.style.display = "";
+  countdownLeft = refreshSeconds;
+  el.textContent = countdownLeft + "s";
   countdownTimer = setInterval(() => {
     countdownLeft = Math.max(0, countdownLeft - 1);
     const e2 = $("countdown"); if (e2) e2.textContent = countdownLeft + "s";
   }, 1000);
 }
-function startAutoRefresh() { clearInterval(timer); timer = setInterval(loadEstimates, refreshSeconds * 1000); }
+function startAutoRefresh() { clearInterval(timer); if (refreshSeconds > 0) timer = setInterval(loadEstimates, refreshSeconds * 1000); }
 // Market status from browser local time (assumes Asia/Shanghai). Holidays not handled.
 function marketStatusText() {
   const now = new Date();
@@ -1008,6 +1045,7 @@ function showView(name) {
   $("view-rank").style.display = name === "rank" ? "" : "none";
   $("view-admin").style.display = name === "admin" ? "" : "none";
   $("view-settings").style.display = name === "settings" ? "" : "none";
+  if (name === "settings") hideAcctSub();
   $("view-evo").style.display = name === "evo" ? "" : "none";
   $("view-detail").style.display = name === "detail" ? "" : "none";
   $("toolbar-row2").style.display = name === "main" ? "" : "none";
@@ -1622,11 +1660,30 @@ function renderCachedEstimates() {
     $("empty-tip").style.display = data.funds.length ? "none" : "";
     if (!data.funds.length) $("empty-tip").textContent = "列表为空，点「添加自选」搜索添加基金。";
     renderFunds(data);
-    syncRefreshInput();
+    syncRefreshCaps();
   } catch { /* corrupted cache -> ignore, fresh load will replace it */ }
 }
 let myEmail = null;
-function showDash(user, admin, userId, email, emailAuthFlag) {
+function fmtOnline(secs) {
+  secs = Math.max(0, Math.round(secs || 0));
+  const h = Math.floor(secs / 3600), m = Math.floor((secs % 3600) / 60);
+  return h > 0 ? h + "小时" + m + "分" : m + "分";
+}
+function fmtLoginTime(iso) {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return "—";
+  const p = n => String(n).padStart(2, "0");
+  return p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes());
+}
+// Account stats (v2.1.0): reused /api/me fields; last_login is this
+// login, so 上次登录 is the previous entry in last_logins.
+function renderAccountStats(me) {
+  $("account-online").textContent = fmtOnline(me.total_online_seconds);
+  const prev = me.last_logins && me.last_logins.length > 1 ? me.last_logins[1] : null;
+  $("account-last-login").textContent = fmtLoginTime(prev);
+}
+function showDash(user, admin, userId, email, emailAuthFlag, me) {
   if (emailAuthFlag !== undefined) emailAuth = !!emailAuthFlag;
   applyEmailAuthUI();
   isAdmin = !!admin; myUserId = userId ?? null; myUsername = user || ""; myEmail = email || null;
@@ -1634,10 +1691,10 @@ function showDash(user, admin, userId, email, emailAuthFlag) {
   $("auth").style.display = "none"; $("dash").style.display = "";
   $("countdown").style.display = ""; $("refresh-btn").style.display = ""; $("logout-btn").style.display = "";
   $("userbox").textContent = user;
-  $("account-email").textContent = "邮箱：" + (myEmail || "未绑定");
+  $("account-email").textContent = myEmail || "未绑定";
   $("account-email").style.display = emailAuth ? "" : "none";
-  $("account-username").textContent = "用户名：" + user;
-  $("account-bind").style.display = (emailAuth && !myEmail) ? "" : "none";
+  $("account-username").textContent = user;
+  if (me) renderAccountStats(me);
   let dismissed = false;
   try { dismissed = !!localStorage.getItem("fv-bind-dismissed-" + myUsername); } catch {}
   $("bind-banner").style.display = (emailAuth && !myEmail && !dismissed) ? "" : "none";
@@ -1708,7 +1765,7 @@ $("bind-btn").onclick = async () => {
   try {
     const r = await api("/api/email/bind", { method: "POST", body: JSON.stringify({ email: $("bind-email").value.trim(), code: $("bind-code").value.trim() }) });
     myEmail = r.email;
-    $("account-email").textContent = "邮箱：" + myEmail;
+    $("account-email").textContent = myEmail;
     $("bind-banner").style.display = "none";
     $("account-bind").style.display = "none";
   } catch (e) { $("bind-err").textContent = e.message; }
@@ -1719,7 +1776,7 @@ $("change-username-btn").onclick = async () => {
     const r = await api("/api/username/change", { method: "POST", body: JSON.stringify({ username: $("new-username").value.trim() }) });
     myUsername = r.username;
     $("userbox").textContent = r.username;
-    $("account-username").textContent = "用户名：" + r.username;
+    $("account-username").textContent = r.username;
     $("username-saved").textContent = "已改名";
     $("new-username").value = "";
   } catch (e) { $("username-err").textContent = e.message; }
@@ -1730,8 +1787,10 @@ $("set-bind-btn").onclick = async () => {
   try {
     const r = await api("/api/email/bind", { method: "POST", body: JSON.stringify({ email: $("set-bind-email").value.trim(), code: $("set-bind-code").value.trim() }) });
     myEmail = r.email;
-    $("account-email").textContent = "邮箱：" + myEmail;
+    $("account-email").textContent = myEmail;
     $("account-bind").style.display = "none";
+    $("account-bind-done").style.display = "";
+    $("account-bind-email").textContent = myEmail;
     $("bind-banner").style.display = "none";
     $("set-bind-ok").textContent = "已绑定";
   } catch (e) { $("set-bind-err").textContent = e.message; }
@@ -1752,10 +1811,10 @@ $("auth-btn").onclick = async () => {
     } else {
       await api("/api/login", { method: "POST", body: JSON.stringify({ username: $("username").value.trim(), password: $("password").value }) });
     }
-    const me = await api("/api/me"); showDash(me.username, me.is_admin, me.user_id, me.email, me.email_auth);
+    const me = await api("/api/me"); showDash(me.username, me.is_admin, me.user_id, me.email, me.email_auth, me);
   } catch (e) { $("auth-err").textContent = e.message; }
 };
-$("logout-btn").onclick = async () => { await api("/api/logout", { method: "POST" }); try { localStorage.removeItem(estimatesCacheKey()); localStorage.removeItem(historyCacheKey()); } catch {} myUsername = ""; $("userbox").textContent = ""; showAuth(); };
+$("logout-btn").onclick = async () => { if (!confirm("确定退出当前账户吗？")) return; await api("/api/logout", { method: "POST" }); try { localStorage.removeItem(estimatesCacheKey()); localStorage.removeItem(historyCacheKey()); } catch {} myUsername = ""; $("userbox").textContent = ""; showAuth(); };
 let addedCodes = new Set();
 // Optimistic watchlist mutations (v1.4.0): update the local payload and
 // re-render immediately, then sync with the server in the background;
@@ -1883,6 +1942,7 @@ function extRow(f, published) {
 // X domain = the fund's full trading span across its holdings' markets
 // (earliest open to latest close), not the data extent.
 let historySeries = {};
+let historyLoaded = false; // today's /api/history/today has landed (or same-day cache restored)
 function historyCacheKey() { return "fv-history-" + myUsername; }
 function saveCachedHistory() {
   try {
@@ -1900,7 +1960,7 @@ function loadCachedHistory() {
     if (!raw) return;
     const data = JSON.parse(raw);
     if (data && data.date === todayStr() &&
-        data.series && typeof data.series === "object") historySeries = data.series;
+        data.series && typeof data.series === "object") { historySeries = data.series; historyLoaded = true; }
   } catch { /* corrupted cache -> ignore, fresh load will replace it */ }
 }
 async function loadHistory() {
@@ -1908,6 +1968,7 @@ async function loadHistory() {
     const data = await api("/api/history/today");
     if (data && data.series && typeof data.series === "object") {
       historySeries = data.series;
+      historyLoaded = true;
       saveCachedHistory();
     }
   } catch { /* sparkline is optional; keep previous series, never break cards */ }
@@ -2022,6 +2083,22 @@ function sparkGeom(f, published) {
   const Y = v => YB - (v + bound) / (2 * bound) * (YB - YT);
   return { pts, vals, hasPts, segs, bound, t0, t1, totalMins, W, H, X, Y, last: hasPts ? vals[vals.length - 1] : 0 };
 }
+// Empty-curve copy (v2.1.0): an empty series is not always "still
+// loading" — a QDII fund has no US-session data before tonight's open,
+// and its Friday night session is outside today's window. While
+// today's history hasn't landed yet keep "曲线加载中"; once it has,
+// say so plainly instead of spinning forever.
+function emptyCurveLabel(f, preopen) {
+  if (preopen) return "今日尚未开盘";
+  if (!historyLoaded) return "曲线加载中";
+  const hasUs = (f.holdings || []).some(h => marketOfCode(h.code) === "us");
+  if (hasUs) {
+    const usSess = marketSession("us", new Date());
+    const day = new Date().getDay();
+    if ((usSess === "pre" || usSess === "postext") && day >= 1 && day <= 5) return "美股未开盘 · 今晚更新";
+  }
+  return "暂无曲线";
+}
 function sparklineHtml(f, published, preopen) {
   // US holiday: no session today — show that instead of a curve
   // (the backend also suppresses today's series for these funds).
@@ -2101,7 +2178,7 @@ function sparklineHtml(f, published, preopen) {
     <span class="sp-max">${fmtLbl(bound)}</span>
     <span class="sp-zero">0.00%</span>
     <span class="sp-min">${fmtLbl(-bound)}</span>
-    ${hasPts ? "" : `<span class="sp-loading">${preopen ? "今日尚未开盘" : "曲线加载中"}</span>`}
+    ${hasPts ? "" : `<span class="sp-loading">${emptyCurveLabel(f, preopen)}</span>`}
     ${dot}
     <div class="sp-times"><span class="sp-t-first">${fmtHM(t0)}</span>${joinLabels}<span class="sp-t-last">${fmtHM(t1)}</span></div>
   </div>`;
@@ -2783,22 +2860,45 @@ function renderFunds(data) {
     }, 4000);
   }
 }
-function syncRefreshInput() {
-  // refresh-seconds input: don't clobber while user is editing it
-  const inp = $("refresh-seconds");
-  if (document.activeElement !== inp) inp.value = refreshSeconds;
+function syncRefreshCaps() {
+  document.querySelectorAll("#refresh-caps .chip").forEach(b => b.classList.toggle("active", parseInt(b.dataset.sec, 10) === refreshSeconds));
 }
-$("save-refresh-btn").onclick = async () => {
-  const n = parseInt($("refresh-seconds").value, 10);
-  if (!Number.isInteger(n) || n < 10 || n > 600) { setErr("自动刷新时间需 10-600 秒"); return; }
-  try {
-    await api("/api/settings", { method: "POST", body: JSON.stringify({ refresh_seconds: n }) });
-    refreshSeconds = n;
-    startAutoRefresh(); resetCountdown();
-    $("refresh-saved").textContent = "已保存";
-    setErr("");
-  } catch (e) { setErr(e.message); }
-};
+// Auto-refresh capsule selector (v2.1.0): tap to switch, auto-saves,
+// no save button; 0 = off.
+document.querySelectorAll("#refresh-caps .chip").forEach(b => {
+  b.onclick = async () => {
+    const n = parseInt(b.dataset.sec, 10);
+    try {
+      await api("/api/settings", { method: "POST", body: JSON.stringify({ refresh_seconds: n }) });
+      refreshSeconds = n;
+      startAutoRefresh(); resetCountdown(); syncRefreshCaps(); setErr("");
+    } catch (e) { setErr(e.message); }
+  };
+});
+// Account sub-pages (v2.1.0): the three edit entries open a secondary
+// page inside settings; the forms live there, not inline in the card.
+function showAcctSub(which) {
+  ["username", "password", "email"].forEach(k => { $("acct-sub-" + k).style.display = k === which ? "" : "none"; });
+  $("account-card").style.display = "none";
+  $("refresh-card").style.display = "none";
+  $("acct-sub").style.display = "";
+  if (which === "email") {
+    const bound = !!myEmail;
+    $("account-bind").style.display = (emailAuth && !bound) ? "" : "none";
+    $("account-bind-done").style.display = bound ? "" : "none";
+    if (bound) $("account-bind-email").textContent = myEmail;
+  }
+  setErr("");
+}
+function hideAcctSub() {
+  $("acct-sub").style.display = "none";
+  $("account-card").style.display = "";
+  $("refresh-card").style.display = "";
+}
+$("acct-edit-username").onclick = () => showAcctSub("username");
+$("acct-edit-password").onclick = () => showAcctSub("password");
+$("acct-edit-email").onclick = () => showAcctSub("email");
+$("acct-sub-back").onclick = hideAcctSub;
 $("change-password-btn").onclick = async () => {
   const oldPw = $("old-password").value, newPw = $("new-password").value, confirmPw = $("confirm-password").value;
   if (!oldPw || !newPw) { setErr("旧密码和新密码不能为空"); return; }
@@ -2919,7 +3019,7 @@ async function loadEstimates() {
     const data = await api("/api/estimates");
     window.estimateData = data;
     applyDataFlow(data.data_flow_ok);
-    if (data.refresh_seconds && data.refresh_seconds !== refreshSeconds) {
+    if (data.refresh_seconds != null && data.refresh_seconds !== refreshSeconds) {
       refreshSeconds = data.refresh_seconds;
       startAutoRefresh(); resetCountdown();
     }
@@ -2932,7 +3032,7 @@ async function loadEstimates() {
     // block the first paint — refreshSparklines() fills the curves in
     // when the history payload lands.
     renderFunds(data);
-    syncRefreshInput();
+    syncRefreshCaps();
     setErr("");
     histP.then(() => { if (window.estimateData === data) refreshSparklines(data); });
   } catch (e) { if (String(e.message).includes("登录")) showAuth(); else setErr(e.message); }
@@ -2943,7 +3043,7 @@ syncHeaderH();
 (async () => {
   try { const cfg = await api("/api/config"); emailAuth = !!cfg.email_auth; applyDataFlow(cfg.data_flow_ok); } catch { emailAuth = false; }
   applyEmailAuthUI();
-  try { const me = await api("/api/me"); showDash(me.username, me.is_admin, me.user_id, me.email, me.email_auth); } catch { showAuth(); }
+  try { const me = await api("/api/me"); showDash(me.username, me.is_admin, me.user_id, me.email, me.email_auth, me); } catch { showAuth(); }
 })();
 </script>
 </body>
