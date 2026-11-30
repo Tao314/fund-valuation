@@ -9,6 +9,7 @@ so the lifespan background loops never start.
 import gzip
 import io
 import sqlite3
+from datetime import datetime, timezone
 import tempfile
 import unittest
 from pathlib import Path
@@ -249,6 +250,84 @@ class TestRestoreConfirm(unittest.TestCase):
                  for p in _BACKUP_DIR.glob("*.json")]
         self.assertIn("pre-restore", kinds)
 
+
+class TestUserListOrder(unittest.TestCase):
+    """User list (v2.1.0, 2026-11-30): online section first, offline below,
+    each in registration order; the number shown is the stable user id
+    (#id), never a re-enumerated sequence."""
+
+    def _mk_login_log(self, username, uid, created_at):
+        conn = sqlite3.connect(_TMP_DB)
+        conn.execute(
+            "INSERT INTO login_log(username, user_id, success, created_at) "
+            "VALUES(?,?,1,?)", (username, uid, created_at))
+        conn.commit()
+        conn.close()
+
+    def _mk_session(self, uid, last_seen_at):
+        conn = sqlite3.connect(_TMP_DB)
+        conn.execute(
+            "INSERT INTO sessions(token, user_id, created_at, last_seen_at) "
+            "VALUES(?,?,?,?)",
+            (f"tok-{uid}", uid, "2026-11-30T00:00:00", last_seen_at))
+        conn.commit()
+        conn.close()
+
+    def test_list_in_registration_order_not_last_login(self):
+        admin = _mk_user("adm_ord", "pw123456", is_admin=True)
+        u1 = _mk_user("ord_first", "pw123456")
+        u2 = _mk_user("ord_mid", "pw123456")
+        u3 = _mk_user("ord_last", "pw123456")
+        # last-registered logged in most recently: must NOT reorder the list
+        self._mk_login_log("ord_last", u3, "2026-11-30T10:00:00")
+        self._mk_login_log("ord_first", u1, "2026-11-29T10:00:00")
+        c = _login("adm_ord", "pw123456")
+        r = c.get("/api/admin/users")
+        self.assertEqual(r.status_code, 200)
+        users = r.json()["users"]
+        # the temp DB is shared by the whole file: assert the relative
+        # order of just the users created here, and that ids ascend overall
+        mine = [u for u in users if u["username"] in
+                ("adm_ord", "ord_first", "ord_mid", "ord_last")]
+        self.assertEqual([u["username"] for u in mine],
+                         ["adm_ord", "ord_first", "ord_mid", "ord_last"])
+        self.assertEqual([u["id"] for u in users],
+                         sorted(u["id"] for u in users))
+        for u in users:
+            self.assertNotIn("seq", u)
+
+    def test_online_flag_from_recent_session(self):
+        _mk_user("adm_on", "pw123456", is_admin=True)
+        u1 = _mk_user("on_user", "pw123456")
+        u2 = _mk_user("off_user", "pw123456")
+        self._mk_session(u1, datetime.now(timezone.utc).isoformat())
+        c = _login("adm_on", "pw123456")
+        by_id = {u["id"]: u for u in c.get("/api/admin/users").json()["users"]}
+        self.assertTrue(by_id[u1]["online"])
+        self.assertFalse(by_id[u2]["online"])
+
+    def test_delete_does_not_renumber(self):
+        _mk_user("adm_del", "pw123456", is_admin=True)
+        u1 = _mk_user("del_keep1", "pw123456")
+        u2 = _mk_user("del_gone", "pw123456")
+        u3 = _mk_user("del_keep2", "pw123456")
+        c = _login("adm_del", "pw123456")
+        self.assertEqual(c.delete(f"/api/admin/users/{u2}").status_code, 200)
+        ids = [u["id"] for u in c.get("/api/admin/users").json()["users"]]
+        self.assertIn(u1, ids)
+        self.assertNotIn(u2, ids)
+        self.assertIn(u3, ids)
+        self.assertEqual(ids, sorted(ids))
+
+
+class TestUserListFrontend(unittest.TestCase):
+    def test_render_splits_online_offline_and_shows_fixed_number(self):
+        html = TestClient(app.app).get("/").text
+        self.assertIn('adminUserSection("在线"', html)
+        self.assertIn('adminUserSection("离线"', html)
+        self.assertIn('<span class="au-seq">#${u.id}</span>', html)
+        self.assertIn(".au-group", html)
+        self.assertNotIn("u.seq", html)
 
 if __name__ == "__main__":
     unittest.main()

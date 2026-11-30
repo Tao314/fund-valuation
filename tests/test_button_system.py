@@ -192,6 +192,31 @@ class TestButtonSystem(unittest.TestCase):
         # RESTORE typed-confirm lives in the restore modal JS
         self.assertIn('requireInput: "RESTORE"', h)
 
+    def test_evo_tabs_match_toolbar(self):
+        # Evo tabs copy the valuation top bar (white card + toolbar-row1
+        # + tab-btn) so the unselected gray is visible on white, not lost
+        # against the page background; no border, no spec change.
+        h = self.html
+        evo = h[h.index('id="evo-tabs"'):h.index('id="evo-algo"')]
+        self.assertIn('<button class="tab-btn active" id="evo-tab-algo">TrueNAV算法演变</button>', evo)
+        self.assertIn('<button class="tab-btn" id="evo-tab-soft">软件版本演变</button>', evo)
+        self.assertNotIn('class="chip', evo)
+        self.assertIn('$("evo-tab-algo").className = "tab-btn" + (which === "algo" ? " active" : "");', h)
+        self.assertIn('$("evo-tab-soft").className = "tab-btn" + (which === "soft" ? " active" : "");', h)
+        card = h[h.index('id="view-evo"'):h.index('id="evo-tabs"')]
+        self.assertIn('<div class="card">', card)
+
+    def test_row_gaps_unified_8px(self):
+        # Nav row, sort row and category capsule row all use 8px between
+        # buttons (spec: same-row button gap 8px); the right-side username
+        # / gear are flex layout, not gaps, and are left alone.
+        st = _style(self.html)
+        self.assertIn(".toolbar-row1 { display: flex; align-items: center; gap: 8px;", st)
+        self.assertIn(".toolbar-row2 .sort-toggle { display: flex; gap: 8px;", st)
+        self.assertIn(".cat-pills { display: flex; gap: 8px;", st)
+        self.assertNotIn(".toolbar-row1 { gap: 5px;", st)
+        self.assertNotIn(".toolbar-row1 { gap: 4px;", st)
+
 
 if __name__ == "__main__":
     unittest.main()

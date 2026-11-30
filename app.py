@@ -1018,10 +1018,10 @@ def admin_list_users(session: Optional[str] = Cookie(default=None)):
             "(SELECT MAX(last_seen_at) FROM sessions WHERE user_id=u.id) AS last_seen_at, "
             "(SELECT ip FROM login_log WHERE user_id=u.id AND success=1 ORDER BY id DESC LIMIT 1) AS last_ip_ok, "
             "(SELECT ip FROM login_log WHERE user_id=u.id ORDER BY id DESC LIMIT 1) AS last_ip_any "
-            "FROM users u ORDER BY last_login DESC, u.created_at, u.id"
+            "FROM users u ORDER BY u.created_at, u.id"
         ).fetchall()
         users = []
-        for seq, r in enumerate(rows, start=1):
+        for r in rows:
             last_seen = _parse_iso(r["last_seen_at"])
             online = bool(last_seen and (now - last_seen).total_seconds() <= ONLINE_WINDOW_SECONDS)
             last_logins = [x["created_at"] for x in conn.execute(
@@ -1030,7 +1030,6 @@ def admin_list_users(session: Optional[str] = Cookie(default=None)):
             ).fetchall()]
             last_ip = r["last_ip_ok"] or r["last_ip_any"]
             users.append({
-                "seq": seq,
                 "id": r["id"], "username": r["username"], "is_admin": bool(r["is_admin"]),
                 "is_disabled": bool(r["is_disabled"]),
                 "created_at": r["created_at"], "fund_count": r["fund_count"],
