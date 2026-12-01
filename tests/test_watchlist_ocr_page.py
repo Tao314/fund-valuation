@@ -101,6 +101,8 @@ class WatchlistOcrPageTestCase(unittest.TestCase):
         css = self.page[self.page.index(".ocr-table th"):]
         self.assertIn("@media (max-width: 560px)", css)
         self.assertIn(".ocr-table thead { display: none; }", css)
+        self.assertIn("grid-template-columns: 28px 1fr 1fr", css)
+        self.assertIn("#wl-ocr-rows td:nth-child(2) { grid-column: 2 / -1; }", css)
         render = self._fn("renderWlOcrRows", "async function confirmWlOcr")
         self.assertIn('data-label="基金代码"', render)
 

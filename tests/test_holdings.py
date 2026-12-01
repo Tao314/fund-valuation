@@ -141,7 +141,7 @@ class HoldingsTestCase(unittest.TestCase):
         self.assertEqual(r.json()["cost_amount"], "1600")
         self.assertEqual(r.json()["buy_date"], "2026-11-20")
         self.assertEqual(r.json()["nav_type"], "official")
-        self.assertEqual(r.json()["dividend_mode"], "cash")
+        self.assertEqual(r.json()["dividend_mode"], "reinvest")
         self.assertEqual(self.ca.get("/api/watchlist").json()["funds"], [])
         got = self.ca.get("/api/holdings").json()
         self.assertEqual(got["summary"]["fund_count"], 1)
@@ -439,7 +439,7 @@ class HoldingsTestCase(unittest.TestCase):
         self.assertEqual(r.status_code, 200, r.text)
         funds = {f["fund_code"]: f for f in self.ca.get("/api/holdings").json()["funds"]}
         self.assertEqual(funds[CODE_A]["dividend_mode"], "reinvest")
-        self.assertEqual(funds[CODE_B]["dividend_mode"], "cash")
+        self.assertEqual(funds[CODE_B]["dividend_mode"], "reinvest")
 
     def test_post_watchlist_fund_untouched(self):
         _seed_watch(self.uid_a, [(CODE_A, "华夏成长", "")])
@@ -676,16 +676,16 @@ class HoldingsTestCase(unittest.TestCase):
         self.assertEqual(f["day_profit"], 75.0)
 
     def test_dividend_mode_default_set_and_isolation(self):
-        # Default is cash; setting reinvest persists and shows in GET.
+        # Default is reinvest; setting cash persists and shows in GET.
         self._seed_two_records_a()
         f = self.ca.get("/api/holdings").json()["funds"][0]
-        self.assertEqual(f["dividend_mode"], "cash")
-        r = self.ca.put(f"/api/holdings/{CODE_A}/dividend-mode",
-                        json={"dividend_mode": "reinvest"})
-        self.assertEqual(r.status_code, 200, r.text)
-        self.assertEqual(r.json()["dividend_mode"], "reinvest")
-        f = self.ca.get("/api/holdings").json()["funds"][0]
         self.assertEqual(f["dividend_mode"], "reinvest")
+        r = self.ca.put(f"/api/holdings/{CODE_A}/dividend-mode",
+                        json={"dividend_mode": "cash"})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["dividend_mode"], "cash")
+        f = self.ca.get("/api/holdings").json()["funds"][0]
+        self.assertEqual(f["dividend_mode"], "cash")
         # Someone else's fund: B holds nothing of CODE_A.
         self.assertEqual(self.cb.put(
             f"/api/holdings/{CODE_A}/dividend-mode",
@@ -699,7 +699,7 @@ class HoldingsTestCase(unittest.TestCase):
             f"/api/holdings/{CODE_A}/dividend-mode",
             json={"dividend_mode": "foo"}).status_code, 400)
         f = self.ca.get("/api/holdings").json()["funds"][0]
-        self.assertEqual(f["dividend_mode"], "reinvest")
+        self.assertEqual(f["dividend_mode"], "cash")
 
     def test_get_non_trading_day_uses_official_nav(self):
         self._seed_two_records_a()

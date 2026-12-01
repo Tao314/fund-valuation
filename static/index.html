@@ -264,25 +264,29 @@
   .ocr-table select { width: 108px; margin: 0; }
   .ocr-table .ocr-name { display: inline-block; max-width: 130px; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
   /* Phones: the 7-column review table cannot fit, so each row becomes
-     a stacked card (checkbox + full name on top, editable fields below
-     with small labels) instead of scrolling sideways and cutting the
-     name and the first columns off. Desktop table untouched. */
+     a tidy stacked card — checkbox + full name on one line, fields in
+     a 2-column grid below with small labels, every input full width
+     of its cell at the spec 16px so 6-digit codes and amounts with
+     2 decimals show in full. Desktop table untouched. */
   @media (max-width: 560px) {
     .ocr-table thead { display: none; }
     .ocr-table, .ocr-table tbody { display: block; }
-    .ocr-table tr { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--border); }
-    .ocr-table td { display: block; padding: 0; border: 0; }
-    .ocr-table td:nth-child(1) { order: 1; }
-    .ocr-table td:nth-child(3) { order: 2; flex: 1 1 0; min-width: 0; }
-    .ocr-table td:nth-child(2), .ocr-table td:nth-child(4), .ocr-table td:nth-child(5),
-    .ocr-table td:nth-child(6), .ocr-table td:nth-child(7) { order: 3; }
-    .ocr-table td.err { flex: 1 1 100%; }
-    .ocr-table td[data-label]::before { content: attr(data-label); display: block; font-size: 11px; color: var(--text-muted); margin-bottom: 2px; }
-    .ocr-table .ocr-name { max-width: none; overflow: visible; text-overflow: clip; white-space: normal; }
-    .ocr-table input { width: 88px; }
-    .ocr-table input.ocr-code { width: 76px; }
-    .ocr-table input.ocr-days { width: 56px; }
-    .ocr-table select { width: 100px; }
+    .ocr-table tr { display: grid; grid-template-columns: 28px 1fr 1fr; gap: 8px; padding: 12px 0; border-bottom: 1px solid var(--border); }
+    .ocr-table td { display: block; padding: 0; border: 0; min-width: 0; }
+    .ocr-table td:nth-child(1) { grid-column: 1; grid-row: 1; align-self: center; }
+    .ocr-table td:nth-child(3) { grid-column: 2 / -1; grid-row: 1; align-self: center; }
+    .ocr-table td:nth-child(2) { grid-column: 2; grid-row: 2; }
+    .ocr-table td:nth-child(4) { grid-column: 3; grid-row: 2; }
+    .ocr-table td:nth-child(5) { grid-column: 2; grid-row: 3; }
+    .ocr-table td:nth-child(6) { grid-column: 3; grid-row: 3; }
+    .ocr-table td:nth-child(7) { grid-column: 2 / -1; grid-row: 4; }
+    .ocr-table td.err { grid-column: 1 / -1; }
+    .ocr-table td[data-label]::before { content: attr(data-label); display: block; font-size: 11px; color: var(--text-muted); margin-bottom: 4px; }
+    .ocr-table .ocr-name { max-width: none; overflow: visible; text-overflow: clip; white-space: normal; font-size: 13px; font-weight: 600; color: var(--text-primary); }
+    .ocr-table input, .ocr-table select { width: 100%; min-width: 0; box-sizing: border-box; margin: 0; }
+    .ocr-table input.ocr-code, .ocr-table input.ocr-amount, .ocr-table input.ocr-profit { font-variant-numeric: tabular-nums; }
+    /* watchlist review has only the code field: it spans the full width */
+    #wl-ocr-rows td:nth-child(2) { grid-column: 2 / -1; }
   }
   .dt-row { display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13px; color: var(--text-primary); align-items: center; }
   .dt-row .dt-chg { font-variant-numeric: tabular-nums; }
@@ -3185,7 +3189,7 @@ function openHoldDetail(code) {
   holdDetailCode = code;
   $("hold-detail-name").textContent = f.fund_name + "（" + f.fund_code + "）";
   $("hold-detail-sub").textContent = f.group_name + " · 持有 " + f.holding_days + " 天 · 平均成本 ¥" + (f.avg_cost != null ? f.avg_cost : "--");
-  $("hold-div-sel").value = f.dividend_mode || "cash";
+  $("hold-div-sel").value = f.dividend_mode || "reinvest";
   $("hold-detail-err").textContent = "";
   renderHoldRecords(f);
   $("hold-detail-overlay").style.display = "";
@@ -3243,7 +3247,7 @@ $("hold-div-sel").onchange = async () => {
   } catch (e) {
     err.textContent = e.message;
     const f = (holdingsData.funds || []).find(x => x.fund_code === code);
-    $("hold-div-sel").value = (f && f.dividend_mode) || "cash";
+    $("hold-div-sel").value = (f && f.dividend_mode) || "reinvest";
   }
 };
 let holdAddMode = "add", holdAddFund = null, holdAddRecordId = null, holdAddReturnCode = null;
@@ -3319,7 +3323,7 @@ function showHoldPicked() {
 }
 function syncHoldAddDivSel() {
   const f = holdAddFund && holdingsData && (holdingsData.funds || []).find(x => x.fund_code === holdAddFund.code);
-  $("hold-add-div-sel").value = (f && f.dividend_mode) || "cash";
+  $("hold-add-div-sel").value = (f && f.dividend_mode) || "reinvest";
 }
 async function runHoldAddSearch() {
   const q = $("hold-add-q").value.trim();
@@ -3398,7 +3402,7 @@ async function saveHoldAdd() {
   if (!/^\d+$/.test(days) || Number(days) > 36500) { err.textContent = "持有时间须为 0–36500 天的整数"; return; }
   const divMode = $("hold-add-div-sel").value;
   const curFund = holdingsData && (holdingsData.funds || []).find(x => x.fund_code === holdAddFund.code);
-  const curMode = (curFund && curFund.dividend_mode) || "cash";
+  const curMode = (curFund && curFund.dividend_mode) || "reinvest";
   if (holdAddMode === "add" && curFund) { err.textContent = "该基金已有持仓，请在详情页编辑"; return; }
   const btn = $("hold-add-save"); btn.disabled = true;
   try {
@@ -3492,10 +3496,10 @@ async function runHoldOcr() {
     if (!funds.length) { err.textContent = ignoredNames.length ? "没认出以下基金：" + ignoredNames.join("、") + "，请检查名字或换张截图" : "没认出基金，请换张清晰的截图"; return; }
     holdOcrRows = funds.map(f => {
       // Existing funds keep their current dividend mode; the
-      // screenshot carries no dividend info, so a "cash" default
+      // screenshot carries no dividend info, so a "reinvest" default
       // would silently flip a reinvest fund on overwrite.
       const cur = holdingsData && (holdingsData.funds || []).find(x => x.fund_code === f.fund_code);
-      return { code: f.fund_code, name: f.name || "", amount: f.amount, profit: f.profit || "0", days: "0", div: (cur && cur.dividend_mode) || "cash", has_holdings: !!f.has_holdings, checked: true, done: false, error: "" };
+      return { code: f.fund_code, name: f.name || "", amount: f.amount, profit: f.profit || "0", days: "0", div: (cur && cur.dividend_mode) || "reinvest", has_holdings: !!f.has_holdings, checked: true, done: false, error: "" };
     });
     renderHoldOcrRows();
     $("hold-ocr-step1").style.display = "none";

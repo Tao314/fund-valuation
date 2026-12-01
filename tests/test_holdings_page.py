@@ -365,6 +365,13 @@ class HoldingsOcrImportTestCase(unittest.TestCase):
         sel_all = self.js[self.js.index('$("hold-ocr-all").onchange'):self.js.index('$("hold-ocr-rows").addEventListener("change"')]
         self.assertNotIn("has_holdings", sel_all)
 
+    def test_new_fund_dividend_defaults_to_reinvest(self):
+        # 2026-12-01: new funds default to 红利再投 (was 现金分红);
+        # funds already held keep their current mode.
+        self.assertIn('$("hold-add-div-sel").value = (f && f.dividend_mode) || "reinvest"', self.js)
+        run = self.js[self.js.index("async function runHoldOcr"):self.js.index("function syncHoldOcrAll")]
+        self.assertIn('div: (cur && cur.dividend_mode) || "reinvest"', run)
+
     def test_ocr_client_compress(self):
         for token in ("compressOcrImage", "createImageBitmap", "toBlob",
                       "2000", "0.85", "1048576"):
@@ -389,6 +396,14 @@ class HoldingsOcrImportTestCase(unittest.TestCase):
         self.assertIn(".ocr-table thead { display: none; }", css)
         self.assertIn("td[data-label]::before", css)
         self.assertIn(".ocr-name { max-width: none;", css)
+        # 2026-12-01: tidy 2-column grid card — name full width on its
+        # own line, fields in equal columns, inputs full cell width so
+        # 6-digit codes and 2-decimal amounts show in full.
+        self.assertIn("grid-template-columns: 28px 1fr 1fr", css)
+        self.assertIn(".ocr-table td:nth-child(3) { grid-column: 2 / -1;", css)
+        self.assertIn(".ocr-table input, .ocr-table select { width: 100%;", css)
+        self.assertIn("font-variant-numeric: tabular-nums", css)
+        self.assertNotIn(".ocr-table tr { display: flex;", css)
         render = self.js[self.js.index("function renderHoldOcrRows"):self.js.index("async function confirmHoldOcr")]
         for label in ("基金代码", "持有金额（元）", "持有收益（元）", "持有天数", "分红方式"):
             self.assertIn('data-label="%s"' % label, render)

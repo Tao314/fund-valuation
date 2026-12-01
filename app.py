@@ -396,7 +396,7 @@ def init_db():
     conn.execute(
         "CREATE TABLE IF NOT EXISTS user_holding_prefs("
         "user_id INTEGER NOT NULL, fund_code TEXT NOT NULL, "
-        "dividend_mode TEXT NOT NULL DEFAULT 'cash', "
+        "dividend_mode TEXT NOT NULL DEFAULT 'reinvest', "
         "updated_at TEXT NOT NULL)")
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_holding_prefs_user_fund "
                  "ON user_holding_prefs(user_id, fund_code)")
@@ -691,7 +691,7 @@ class AddHoldingBody(BaseModel):
     profit: str  # Decimal string, 浮动盈亏（可负）
     holding_days: str  # 持有天数，整数天，>= 0（parsed, not Pydantic int,
     # so a bad value is a 400 like every other holdings input)
-    dividend_mode: str = "cash"  # 'cash' | 'reinvest'
+    dividend_mode: str = "reinvest"  # 'cash' | 'reinvest'
     overwrite: bool = False  # True: delete this fund's existing records
     # (if any) in the same transaction and store the new opening entry;
     # False keeps the v1 one-record-per-fund rule (duplicate is a 400).
@@ -5436,7 +5436,7 @@ def _aggregate_holdings(uid, now=None):
             "confirmed_nav_date": onav_date,
             "confirmed_amount": _holding_money(cmv),
             "confirmed_profit": _holding_money(cprofit),
-            "dividend_mode": prefs.get(code, "cash"),
+            "dividend_mode": prefs.get(code, "reinvest"),
             "shares_pending": pending,
             # Provisional entry figures while pending, so the edit
             # drawer can prefill the amount / profit the user entered;
@@ -5702,7 +5702,7 @@ async def add_holding(body: AddHoldingBody, session: Optional[str] = Cookie(defa
     amount = _check_holding_amount(body.market_value)
     profit = _check_holding_profit(body.profit)
     days = _check_holding_days(body.holding_days)
-    mode = (body.dividend_mode or "cash").strip()
+    mode = (body.dividend_mode or "reinvest").strip()
     if mode not in ("cash", "reinvest"):
         raise HTTPException(400, "分红方式需为 cash 或 reinvest")
     cost = amount - profit
