@@ -1,109 +1,86 @@
-"""Holdings Phase 2 page MVP (v3.0.0, no version bump).
+"""Static checks for the holdings page after the 2026-12-01 rework.
 
-Static contract of the served page, no backend change:
-- nav: 持仓 sits between 估值 and 设置 (order 估值 -> 持仓 -> 设置);
-  showView("holdings") toggles #view-holdings and loads holdings.
-- summary card: total market value (20px), total profit, day profit,
-  total cost, total profit rate, fund count.
-- grouped list: .group-title per category (collapsible), fund cards
-  reuse .fund-card/.fc-row; estimate NAV marked 估算, missing NAV
-  shows 估值暂不可用 and --.
-- drawers reuse .cat-overlay/.cat-drawer: add/edit buy record
-  (search fund, buy date, shares, cost, note) + detail drawer
-  (record list, per-fund dividend selector cash/reinvest).
-- delete-watchlist 409: the backend FUND_HAS_HOLDINGS copy is shown
-  as-is (machine code prefix stripped, Chinese sentence kept verbatim).
-- version-update prompt from the previous batch is still intact.
+Entry is now amount / profit / days (no date / shares / cost / note
+inputs, no add-buy-record button); holdings are independent of the
+watchlist (no FUND_HAS_HOLDINGS anywhere in the page, no auto-join
+copy); the page still has the holdings nav tab, summary card, add /
+detail drawers and the dividend-mode selector. The evolution page
+entry keeps its history but the v3.0.0 entry must also record the
+rework.
 """
-import tempfile
+import re
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
-from fastapi.testclient import TestClient
-
-from tests._common import app
-
-_TMPDIR = None
-_TMP_DB = None
+HTML = Path(__file__).resolve().parent.parent / "static" / "index.html"
 
 
-def setUpModule():
-    global _TMPDIR, _TMP_DB
-    _TMPDIR = tempfile.TemporaryDirectory()
-    _TMP_DB = Path(_TMPDIR.name) / "test.db"
-    patch.object(app, "DB_PATH", _TMP_DB).start()
-    app.init_db()
-
-
-def tearDownModule():
-    patch.stopall()
-    _TMPDIR.cleanup()
-
-
-def _served_html():
-    c = TestClient(app.app)
-    r = c.get("/")
-    assert r.status_code == 200, r.text
-    return r.text
-
-
-def _style(html):
-    return html[html.index("<style>"):html.index("</style>")]
-
-
-class TestHoldingsPage(unittest.TestCase):
+class HoldingsPageTestCase(unittest.TestCase):
     def setUp(self):
-        self.html = _served_html()
+        self.page = HTML.read_text(encoding="utf-8")
+        self.js = self.page[self.page.index("<script>"):self.page.index("</script>")]
 
-    def test_nav_order(self):
-        h = self.html
-        i_main = h.index('id="nav-main"')
-        i_hold = h.index('id="nav-holdings"')
-        i_set = h.index('id="nav-settings"')
-        self.assertLess(i_main, i_hold)
-        self.assertLess(i_hold, i_set)
-        self.assertIn('>持仓</button>', h)
+    def _count(self, pat):
+        return len(re.findall(pat, self.page))
 
-    def test_holdings_view_and_summary(self):
-        for marker in ('id="view-holdings"', 'id="hold-sum-total"',
-                       'id="hold-sum-profit"', 'id="hold-sum-day"',
-                       'id="hold-sum-cost"', 'id="hold-sum-rate"',
-                       'id="hold-sum-count"', 'id="hold-groups"',
-                       'id="hold-empty"', 'id="hold-add-btn"',
-                       'id="hold-err"', '添加持仓'):
-            self.assertIn(marker, self.html, marker)
+    # -- structure -----------------------------------------------------
+    def test_nav_and_summary_still_present(self):
+        self.assertIn('id="nav-holdings"', self.page)
+        self.assertIn('class="hold-sum-top"', self.page)
+        self.assertIn('id="hold-sum-total"', self.page)
+        self.assertIn('id="hold-groups"', self.page)
+        self.assertIn("loadHoldings", self.js)
+        self.assertIn("renderHoldings", self.js)
 
-    def test_holdings_drawers(self):
-        for marker in ('id="hold-add-overlay"', 'id="hold-add-q"',
-                       'id="hold-add-results"', 'id="hold-add-date"',
-                       'id="hold-add-shares"', 'id="hold-add-cost"',
-                       'id="hold-add-note"', 'id="hold-add-save"',
-                       'id="hold-detail-overlay"', 'id="hold-div-sel"',
-                       '<option value="cash">现金分红</option>',
-                       '<option value="reinvest">红利再投</option>',
-                       'id="hold-detail-records"'):
-            self.assertIn(marker, self.html, marker)
+    def test_new_entry_fields_present(self):
+        for fid in ("hold-add-amount", "hold-add-profit", "hold-add-days"):
+            self.assertIn(f'id="{fid}"', self.page)
+        self.assertIn("持有金额", self.page)
+        self.assertIn("持有收益", self.page)
+        self.assertIn("持有时间", self.page)
+        self.assertIn("hold-add-div-sel", self.page)
 
-    def test_holdings_js_wiring(self):
-        for marker in ('showView("holdings")', 'loadHoldings()',
-                       '"/api/holdings"', '"/api/holdings/" + code + "/dividend-mode"',
-                       'nav_type === "estimate"', '估值暂不可用',
-                       'toggleHoldGroup', 'openHoldDetail',
-                       'deleteHoldRecord', 'saveHoldAdd'):
-            self.assertIn(marker, self.html, marker)
+    def test_old_entry_fields_gone(self):
+        for fid in ("hold-add-date", "hold-add-shares", "hold-add-cost", "hold-add-note"):
+            self.assertNotIn(f'id="{fid}"', self.page)
+        self.assertNotIn("hold-detail-add", self.page)
+        self.assertNotIn("hold-rec-note", self.page)
+        self.assertNotIn("添加买入记录", self.page)
 
-    def test_summary_total_is_largest_number(self):
-        st = _style(self.html)
-        self.assertIn(".hold-sum-total { font-size: 20px;", st)
+    def test_note_and_intercept_fully_gone(self):
+        # FUND_HAS_HOLDINGS still appears in the evolution-page
+        # history text (it records what v3.0.0 used to do), so scope
+        # the live-code check to the script; "note" still exists in
+        # unrelated page parts (footer-note, rank-note), so scope it
+        # to holdings payloads/code.
+        self.assertNotIn("FUND_HAS_HOLDINGS", self.js)
+        self.assertNotIn('"note"', self.js)
+        self.assertNotIn("r.note", self.js)
+        self.assertNotIn("note:", self.js)
+        self.assertNotIn("自动加入估值页自选", self.page)
 
-    def test_delete_watchlist_block_shows_backend_copy(self):
-        # The 409 detail starts with the machine code prefix; the UI
-        # strips only that prefix and shows the backend sentence as-is.
-        self.assertIn("FUND_HAS_HOLDINGS", self.html)
-        self.assertIn('msg.replace(/^FUND_HAS_HOLDINGS：/, "")', self.html)
+    # -- wiring --------------------------------------------------------
+    def test_add_save_posts_new_payload(self):
+        self.assertIn('market_value: amount', self.js)
+        self.assertIn('profit, holding_days: days', self.js)
+        self.assertIn('"/api/holdings"', self.js)
+        self.assertIn('method: "POST"', self.js)
+        self.assertIn('method: "PUT"', self.js)
+        self.assertIn("dividend_mode: divMode", self.js)
 
-    def test_version_prompt_still_intact(self):
-        for marker in ('id="fv-update-bar-root"', 'checkAppVersion',
-                       'bootVersion = cfg.version'):
-            self.assertIn(marker, self.html, marker)
+    def test_drawer_markup_once(self):
+        # Drawers share .cat-drawer and are identified by aria-label.
+        self.assertEqual(self._count('aria-label="添加持仓"'), 1)
+        self.assertEqual(self._count('aria-label="持仓详情"'), 1)
+        self.assertEqual(self._count('id="hold-add-div-sel"'), 1)
+        self.assertEqual(self._count('id="hold-div-sel"'), 1)
+
+    # -- evolution page -------------------------------------------------
+    def test_evolution_entry_records_rework(self):
+        self.assertIn("金额/收益/天数", self.page)
+        self.assertIn("与自选彻底独立", self.page)
+        self.assertIn("去掉备注", self.page)
+
+
+if __name__ == "__main__":
+    unittest.main()

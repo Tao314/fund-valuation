@@ -1,12 +1,18 @@
-"""Fund holdings Phase 1: records, watchlist linkage, math, isolation.
+"""Fund holdings after the 2026-12-01 rework: amount/profit/days entry,
+holdings independent of the watchlist, no note field.
 
-Covers the plan section 9.1-9.4 (records / watchlist linkage / math /
-user isolation) against the real API. All DB writes go to a temp file
-(app.DB_PATH patched in setUp); the real fund.db is never touched.
-TestClient is used without a context manager so the lifespan background
-loops never start. Upstream-touching background helpers are stubbed in
-setUp (no network in tests): _schedule_user_refresh, _refresh_estimates,
-_prewarm_one_guarded, _fetch_holders_bg, _resolve_fund_name.
+Entry model: POST takes holding amount (current market value), profit
+(floating P&L, may be negative) and holding days; the backend converts
+them with the fund's current NAV (latest official first, else today's
+TrueNAV estimate; error when neither exists) into shares / cost /
+buy_date and stores one opening buy record per fund per user in v1.
+PUT edits the same three inputs and re-derives the record. All DB
+writes go to a temp file (app.DB_PATH patched in setUp); the real
+fund.db is never touched. TestClient is used without a context manager
+so the lifespan background loops never start. Upstream-touching
+background helpers are stubbed in setUp (no network in tests):
+_schedule_user_refresh, _refresh_estimates, _prewarm_one_guarded,
+_fetch_holders_bg, _resolve_fund_name.
 """
 import sqlite3
 import tempfile
@@ -54,12 +60,12 @@ def _seed_watch(uid, funds):
     conn.close()
 
 
-def _seed_holding(uid, code, buy_date, shares, cost, note=""):
+def _seed_holding(uid, code, buy_date, shares, cost):
     conn = sqlite3.connect(_TMP_DB)
     cur = conn.execute(
         "INSERT INTO user_holdings(user_id, fund_code, buy_date, shares, "
-        "cost_amount, note, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?)",
-        (uid, code, buy_date, shares, cost, note,
+        "cost_amount, created_at, updated_at) VALUES(?,?,?,?,?,?,?)",
+        (uid, code, buy_date, shares, cost,
          "2026-11-26T00:00:00", "2026-11-26T00:00:00"))
     hid = cur.lastrowid
     conn.commit()
@@ -117,92 +123,162 @@ class HoldingsTestCase(unittest.TestCase):
         patch.stopall()
         _TMPDIR.cleanup()
 
-    # -- records ------------------------------------------------------
-    def test_post_creates_holding_and_auto_joins_watchlist_uncategorized(self):
-        r = self.ca.post("/api/holdings", json={
-            "fund_code": CODE_A, "fund_name": "华夏成长",
-            "buy_date": "2026-11-20", "shares": "100", "cost_amount": "1000",
-            "note": "首笔"})
+    # -- entry: amount / profit / days ---------------------------------
+    def test_post_converts_amount_profit_days(self):
+        # Monday 2026-11-30, latest official NAV 12.0: shares =
+        # 1875 / 12 = 156.25, cost = 1875 - 275 = 1600, buy_date =
+        # today - 10 days. No watchlist row is created.
+        _seed_nav(CODE_A, 12.0, 11.5)
+        with frozen_time(cn(2026, 11, 30, 10, 0)):
+            r = self.ca.post("/api/holdings", json={
+                "fund_code": CODE_A, "market_value": "1875",
+                "profit": "275", "holding_days": "10"})
         self.assertEqual(r.status_code, 200, r.text)
-        hid = r.json()["id"]
-        wl = self.ca.get("/api/watchlist").json()["funds"]
-        self.assertEqual(len(wl), 1)
-        self.assertEqual(wl[0]["fund_code"], CODE_A)
-        self.assertEqual(wl[0]["fund_name"], "华夏成长")
-        self.assertEqual(wl[0]["category"], "")
+        self.assertEqual(r.json()["shares"], "156.25")
+        self.assertEqual(r.json()["cost_amount"], "1600")
+        self.assertEqual(r.json()["buy_date"], "2026-11-20")
+        self.assertEqual(r.json()["nav_type"], "official")
+        self.assertEqual(r.json()["dividend_mode"], "cash")
+        self.assertEqual(self.ca.get("/api/watchlist").json()["funds"], [])
         got = self.ca.get("/api/holdings").json()
         self.assertEqual(got["summary"]["fund_count"], 1)
-        self.assertEqual(len(got["funds"][0]["records"]), 1)
-        self.assertEqual(got["funds"][0]["records"][0]["id"], hid)
+        rec = got["funds"][0]["records"][0]
+        self.assertEqual(rec["id"], r.json()["id"])
+        self.assertNotIn("note", rec)
         self.assertEqual(got["funds"][0]["group_name"], "未分组")
-        self.assertEqual(got["funds"][0]["group_id"], "")
 
-    def test_post_existing_watchlist_fund_no_duplicate(self):
-        _seed_watch(self.uid_a, [(CODE_A, "华夏成长", "")])
-        r = self.ca.post("/api/holdings", json={
-            "fund_code": CODE_A, "buy_date": "2026-11-20",
-            "shares": "10", "cost_amount": "100"})
+    def test_post_uses_estimate_nav_when_no_official(self):
+        # No official NAV at all: fall back to today's TrueNAV estimate.
+        _seed_est(self.uid_a, [{"fund_code": CODE_A, "est_nav": 12.5,
+                                "nav_date": "2026-11-27", "prev_dwjz": 11.5}],
+                  ts=cn(2026, 11, 30, 10, 0).timestamp())
+        with frozen_time(cn(2026, 11, 30, 10, 0)):
+            r = self.ca.post("/api/holdings", json={
+                "fund_code": CODE_A, "market_value": "1875",
+                "profit": "275", "holding_days": "10"})
         self.assertEqual(r.status_code, 200, r.text)
-        wl = self.ca.get("/api/watchlist").json()["funds"]
-        self.assertEqual(len(wl), 1)
+        self.assertEqual((r.json()["shares"], r.json()["cost_amount"],
+                          r.json()["nav_type"]), ("150", "1600", "estimate"))
+
+    def test_post_rejects_without_any_nav(self):
+        with frozen_time(cn(2026, 11, 30, 10, 0)):
+            r = self.ca.post("/api/holdings", json={
+                "fund_code": CODE_A, "market_value": "1875",
+                "profit": "275", "holding_days": "10"})
+        self.assertEqual(r.status_code, 400, r.text)
+        self.assertEqual(self.ca.get("/api/holdings").json()["funds"], [])
+
+    def test_post_rejects_duplicate_fund(self):
+        # v1: one opening record per fund; a second add is a top-up
+        # and is not offered yet.
+        _seed_nav(CODE_A, 12.0, 11.5)
+        body = {"fund_code": CODE_A, "market_value": "1200",
+                "profit": "200", "holding_days": "5"}
+        self.assertEqual(self.ca.post("/api/holdings", json=body).status_code, 200)
+        r = self.ca.post("/api/holdings", json=body)
+        self.assertEqual(r.status_code, 400, r.text)
+        self.assertEqual(
+            len(self.ca.get("/api/holdings").json()["funds"][0]["records"]), 1)
 
     def test_post_validation_rejects_bad_input(self):
-        base = {"fund_code": CODE_A, "buy_date": "2026-11-20",
-                "shares": "100", "cost_amount": "1000"}
+        _seed_nav(CODE_A, 12.0, 11.5)
+        base = {"fund_code": CODE_A, "market_value": "1000",
+                "profit": "100", "holding_days": "10"}
         for bad, field in [
                 ({"fund_code": "123"}, "bad code"),
                 ({"fund_code": "abcdef"}, "bad code"),
-                ({"shares": "0"}, "zero shares"),
-                ({"shares": "-5"}, "negative shares"),
-                ({"shares": "1.12345"}, "5dp shares"),
-                ({"shares": "abc"}, "nan shares"),
-                ({"cost_amount": "0"}, "zero cost"),
-                ({"cost_amount": "-100"}, "negative cost"),
-                ({"buy_date": "20/11/2026"}, "bad date"),
-                ({"note": "x" * 201}, "long note")]:
+                ({"market_value": "0"}, "zero amount"),
+                ({"market_value": "-100"}, "negative amount"),
+                ({"market_value": "abc"}, "nan amount"),
+                ({"profit": "abc"}, "nan profit"),
+                ({"market_value": "100", "profit": "100"}, "profit == amount"),
+                ({"market_value": "100", "profit": "150"}, "profit > amount"),
+                ({"holding_days": "-1"}, "negative days"),
+                ({"holding_days": "abc"}, "nan days"),
+                ({"holding_days": "1.5"}, "fractional days"),
+                ({"holding_days": "36501"}, "days too big"),
+                ({"dividend_mode": "foo"}, "bad dividend mode")]:
             with self.subTest(field=field):
                 r = self.ca.post("/api/holdings", json={**base, **bad})
                 self.assertEqual(r.status_code, 400, (field, r.text))
-        with frozen_time(cn(2026, 11, 30, 10, 0)):
-            r = self.ca.post("/api/holdings", json={**base, "buy_date": "2026-12-01"})
-            self.assertEqual(r.status_code, 400, r.text)
 
-    def test_post_defaults_buy_date_to_today(self):
-        with frozen_time(cn(2026, 11, 30, 10, 0)):
-            r = self.ca.post("/api/holdings", json={
-                "fund_code": CODE_A, "shares": "10", "cost_amount": "100"})
+    def test_post_dividend_mode_at_creation(self):
+        _seed_nav(CODE_A, 12.0, 11.5)
+        _seed_nav(CODE_B, 10.0, 9.5)
+        r = self.ca.post("/api/holdings", json={
+            "fund_code": CODE_A, "market_value": "1200",
+            "profit": "200", "holding_days": "5",
+            "dividend_mode": "reinvest"})
         self.assertEqual(r.status_code, 200, r.text)
-        rec = self.ca.get("/api/holdings").json()["funds"][0]["records"][0]
-        self.assertEqual(rec["buy_date"], "2026-11-30")
+        self.assertEqual(r.json()["dividend_mode"], "reinvest")
+        r = self.ca.post("/api/holdings", json={
+            "fund_code": CODE_B, "market_value": "1000",
+            "profit": "0", "holding_days": "3"})
+        self.assertEqual(r.status_code, 200, r.text)
+        funds = {f["fund_code"]: f for f in self.ca.get("/api/holdings").json()["funds"]}
+        self.assertEqual(funds[CODE_A]["dividend_mode"], "reinvest")
+        self.assertEqual(funds[CODE_B]["dividend_mode"], "cash")
 
-    def test_post_same_day_multiple_records_allowed(self):
-        for _ in range(2):
-            r = self.ca.post("/api/holdings", json={
-                "fund_code": CODE_A, "buy_date": "2026-11-20",
-                "shares": "10", "cost_amount": "100"})
-            self.assertEqual(r.status_code, 200, r.text)
-        recs = self.ca.get("/api/holdings").json()["funds"][0]["records"]
-        self.assertEqual(len(recs), 2)
+    def test_post_watchlist_fund_untouched(self):
+        _seed_watch(self.uid_a, [(CODE_A, "华夏成长", "")])
+        _seed_nav(CODE_A, 12.0, 11.5)
+        r = self.ca.post("/api/holdings", json={
+            "fund_code": CODE_A, "market_value": "1200",
+            "profit": "200", "holding_days": "5"})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(len(self.ca.get("/api/watchlist").json()["funds"]), 1)
 
-    def test_put_updates_fields_and_rejects_immutable(self):
+    def test_put_recomputes_from_amount_profit_days(self):
         hid = _seed_holding(self.uid_a, CODE_A, "2026-11-20", "100", "1000")
         _seed_watch(self.uid_a, [(CODE_A, "华夏成长", "")])
-        r = self.ca.put(f"/api/holdings/{hid}", json={
-            "shares": "120", "cost_amount": "1100",
-            "buy_date": "2026-11-21", "note": "加仓"})
+        _seed_nav(CODE_A, 12.0, 11.5)
+        with frozen_time(cn(2026, 11, 30, 10, 0)):
+            r = self.ca.put(f"/api/holdings/{hid}", json={
+                "market_value": "1875", "profit": "275",
+                "holding_days": "10"})
         self.assertEqual(r.status_code, 200, r.text)
         rec = self.ca.get("/api/holdings").json()["funds"][0]["records"][0]
-        self.assertEqual((rec["shares"], rec["cost_amount"],
-                          rec["buy_date"], rec["note"]),
-                         ("120", "1100", "2026-11-21", "加仓"))
+        self.assertEqual((rec["shares"], rec["cost_amount"], rec["buy_date"]),
+                         ("156.25", "1600", "2026-11-20"))
+        self.assertNotIn("note", rec)
+        # Days alone: only buy_date moves, no NAV needed.
+        with frozen_time(cn(2026, 11, 30, 10, 0)):
+            r = self.ca.put(f"/api/holdings/{hid}", json={"holding_days": "5"})
+        self.assertEqual(r.status_code, 200, r.text)
+        rec = self.ca.get("/api/holdings").json()["funds"][0]["records"][0]
+        self.assertEqual((rec["shares"], rec["cost_amount"], rec["buy_date"]),
+                         ("156.25", "1600", "2026-11-25"))
+        # Profit alone: amount stays (shares x NAV), cost moves.
+        r = self.ca.put(f"/api/holdings/{hid}", json={"profit": "100"})
+        self.assertEqual(r.status_code, 200, r.text)
+        rec = self.ca.get("/api/holdings").json()["funds"][0]["records"][0]
+        self.assertEqual((rec["shares"], rec["cost_amount"]),
+                         ("156.25", "1775"))
         for bad in ({"fund_code": CODE_B}, {"user_id": "2"},
-                    {"shares": "0"}, {"buy_date": "2026-12-01"}, {}):
+                    {"market_value": "0"}, {"profit": "abc"},
+                    {"holding_days": "-1"}, {}):
             with self.subTest(bad=bad):
                 with frozen_time(cn(2026, 11, 30, 10, 0)):
                     r = self.ca.put(f"/api/holdings/{hid}", json=bad)
                 self.assertEqual(r.status_code, 400, (bad, r.text))
-        r = self.ca.put("/api/holdings/99999", json={"shares": "5"})
+        r = self.ca.put("/api/holdings/99999",
+                        json={"market_value": "100", "profit": "0",
+                              "holding_days": "1"})
         self.assertEqual(r.status_code, 404)
+
+    def test_put_rejects_without_nav_when_recomputing(self):
+        hid = _seed_holding(self.uid_a, CODE_A, "2026-11-20", "100", "1000")
+        with frozen_time(cn(2026, 11, 30, 10, 0)):
+            r = self.ca.put(f"/api/holdings/{hid}",
+                            json={"market_value": "1200"})
+        self.assertEqual(r.status_code, 400, r.text)
+        # Days-only edit needs no NAV and still works.
+        with frozen_time(cn(2026, 11, 30, 10, 0)):
+            r = self.ca.put(f"/api/holdings/{hid}",
+                            json={"holding_days": "3"})
+        self.assertEqual(r.status_code, 200, r.text)
+        rec = self.ca.get("/api/holdings").json()["funds"][0]["records"][0]
+        self.assertEqual(rec["buy_date"], "2026-11-27")
 
     def test_delete_record_keeps_watchlist(self):
         hid = _seed_holding(self.uid_a, CODE_A, "2026-11-20", "100", "1000")
@@ -225,20 +301,18 @@ class HoldingsTestCase(unittest.TestCase):
         self.assertEqual(f["total_shares"], "0.0003")
         self.assertEqual(f["total_cost"], 0.03)
 
-    # -- watchlist linkage --------------------------------------------
-    def test_watchlist_delete_blocked_with_holdings(self):
+    # -- watchlist independence ----------------------------------------
+    def test_watchlist_delete_no_longer_blocked_with_holdings(self):
         _seed_watch(self.uid_a, [(CODE_A, "华夏成长", "")])
         _seed_holding(self.uid_a, CODE_A, "2026-11-20", "100", "1000")
         item_id = self.ca.get("/api/watchlist").json()["funds"][0]["id"]
         r = self.ca.delete(f"/api/watchlist/{item_id}")
-        self.assertEqual(r.status_code, 409, r.text)
-        self.assertIn("FUND_HAS_HOLDINGS", r.text)
-        self.assertEqual(len(self.ca.get("/api/watchlist").json()["funds"]), 1)
-        hid = self.ca.get("/api/holdings").json()["funds"][0]["records"][0]["id"]
-        self.assertEqual(self.ca.delete(f"/api/holdings/{hid}").status_code, 200)
-        r = self.ca.delete(f"/api/watchlist/{item_id}")
         self.assertEqual(r.status_code, 200, r.text)
         self.assertEqual(self.ca.get("/api/watchlist").json()["funds"], [])
+        # Holdings are untouched by the watchlist delete.
+        got = self.ca.get("/api/holdings").json()
+        self.assertEqual(got["summary"]["fund_count"], 1)
+        self.assertEqual(got["funds"][0]["group_name"], "未分组")
 
     def test_watchlist_delete_without_holdings_ok(self):
         _seed_watch(self.uid_a, [(CODE_A, "华夏成长", "")])
@@ -260,6 +334,14 @@ class HoldingsTestCase(unittest.TestCase):
         self.assertEqual(r.status_code, 200, r.text)
         f = self.ca.get("/api/holdings").json()["funds"][0]
         self.assertEqual((f["group_id"], f["group_name"]), ("", "未分组"))
+
+    def test_get_holding_without_watchlist_grouped_uncategorized(self):
+        # A holding whose fund is not watched: no category, name falls
+        # back to the code, group is 未分组.
+        _seed_holding(self.uid_a, CODE_A, "2026-11-20", "100", "1000")
+        f = self.ca.get("/api/holdings").json()["funds"][0]
+        self.assertEqual((f["group_id"], f["group_name"]), ("", "未分组"))
+        self.assertEqual(f["fund_name"], CODE_A)
 
     # -- math / NAV ----------------------------------------------------
     def _seed_two_records_a(self):
@@ -416,14 +498,15 @@ class HoldingsTestCase(unittest.TestCase):
         _seed_watch(self.uid_a, [(CODE_A, "华夏成长", "")])
         self.assertEqual(self.cb.get("/api/holdings").json()["funds"], [])
         self.assertEqual(self.cb.get("/api/holdings").json()["summary"]["fund_count"], 0)
-        self.assertEqual(self.cb.put(f"/api/holdings/{hid}", json={"shares": "5"}).status_code, 404)
+        self.assertEqual(self.cb.put(f"/api/holdings/{hid}", json={"profit": "5"}).status_code, 404)
         self.assertEqual(self.cb.delete(f"/api/holdings/{hid}").status_code, 404)
         item_id = self.ca.get("/api/watchlist").json()["funds"][0]["id"]
         self.assertEqual(self.cb.delete(f"/api/watchlist/{item_id}").status_code, 404)
         # B can hold the same fund independently; A's data is untouched.
+        _seed_nav(CODE_A, 12.0, 11.5)
         r = self.cb.post("/api/holdings", json={
-            "fund_code": CODE_A, "fund_name": "华夏成长",
-            "buy_date": "2026-11-20", "shares": "10", "cost_amount": "100"})
+            "fund_code": CODE_A, "market_value": "1200",
+            "profit": "200", "holding_days": "5"})
         self.assertEqual(r.status_code, 200, r.text)
         self.assertEqual(len(self.ca.get("/api/holdings").json()["funds"][0]["records"]), 1)
         self.assertEqual(len(self.cb.get("/api/holdings").json()["funds"][0]["records"]), 1)
@@ -432,8 +515,9 @@ class HoldingsTestCase(unittest.TestCase):
         c = TestClient(app.app)
         self.assertEqual(c.get("/api/holdings").status_code, 401)
         self.assertEqual(c.post("/api/holdings", json={
-            "fund_code": CODE_A, "shares": "1", "cost_amount": "1"}).status_code, 401)
-        self.assertEqual(c.put("/api/holdings/1", json={"shares": "1"}).status_code, 401)
+            "fund_code": CODE_A, "market_value": "1",
+            "profit": "0", "holding_days": "0"}).status_code, 401)
+        self.assertEqual(c.put("/api/holdings/1", json={"profit": "1"}).status_code, 401)
         self.assertEqual(c.delete("/api/holdings/1").status_code, 401)
 
 

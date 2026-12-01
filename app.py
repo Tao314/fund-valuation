@@ -26,7 +26,7 @@ from email.message import EmailMessage
 from contextlib import asynccontextmanager, contextmanager
 from typing import Optional
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from html.parser import HTMLParser
 from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo
@@ -352,17 +352,19 @@ def init_db():
             "INSERT OR IGNORE INTO user_categories(user_id, name, sort_order) VALUES(?,?,?)",
             (c_uid, c_name, nxt),
         )
-    # Holdings (Phase 1, 2026-11-30): one row per buy. shares /
-    # cost_amount stored as Decimal strings, never SQLite floats.
-    # No fund name / category / NAV columns: name comes from
-    # user_funds, category from the watchlist relation, NAV /
-    # market value / profit are computed from cached data.
+    # Holdings (Phase 1, 2026-11-30; entry model reworked 2026-12-01):
+    # one row per trade. shares / cost_amount stored as Decimal
+    # strings, never SQLite floats. No fund name / category / NAV /
+    # note columns: name comes from user_funds, category from the
+    # watchlist relation when the fund is watched (else 未分组), NAV /
+    # market value / profit are computed from cached data, note was
+    # dropped 2026-12-01 (unused). Entry converts amount/profit/days
+    # into shares/cost/buy_date at write time (see _holding_convert).
     conn.execute(
         "CREATE TABLE IF NOT EXISTS user_holdings("
         "id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, "
         "fund_code TEXT NOT NULL, buy_date TEXT NOT NULL, "
         "shares TEXT NOT NULL, cost_amount TEXT NOT NULL, "
-        "note TEXT NOT NULL DEFAULT '', "
         "created_at TEXT NOT NULL, updated_at TEXT NOT NULL)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_holdings_user_fund "
                  "ON user_holdings(user_id, fund_code)")
@@ -664,20 +666,19 @@ class AddFundBody(BaseModel):
 
 class AddHoldingBody(BaseModel):
     fund_code: str
-    fund_name: str = ""  # only used when the fund auto-joins the watchlist
-    buy_date: str = ""  # YYYY-MM-DD; empty means today
-    shares: str  # Decimal string, > 0, at most 4 decimal places
-    cost_amount: str  # Decimal string, > 0, amount paid incl. fees
-    note: str = ""
+    market_value: str  # Decimal string, > 0, 当前市值（持有金额）
+    profit: str  # Decimal string, 浮动盈亏（可负）
+    holding_days: str  # 持有天数，整数天，>= 0（parsed, not Pydantic int,
+    # so a bad value is a 400 like every other holdings input)
+    dividend_mode: str = "cash"  # 'cash' | 'reinvest'
 
 
 class UpdateHoldingBody(BaseModel):
     fund_code: Optional[str] = None  # rejected when present: immutable
     user_id: Optional[str] = None  # rejected when present: immutable
-    buy_date: Optional[str] = None
-    shares: Optional[str] = None
-    cost_amount: Optional[str] = None
-    note: Optional[str] = None
+    market_value: Optional[str] = None
+    profit: Optional[str] = None
+    holding_days: Optional[str] = None
 
 
 class DividendModeBody(BaseModel):
@@ -4678,14 +4679,8 @@ async def delete_watchlist(item_id: int, session: Optional[str] = Cookie(default
         ).fetchone()
         if row is None:
             raise HTTPException(404, "记录不存在")
-        # Holdings guard (Phase 1): a fund with holdings must stay in
-        # the watchlist; the holder clears the holdings first.
-        held = conn.execute(
-            "SELECT 1 FROM user_holdings WHERE user_id=? AND fund_code=? LIMIT 1",
-            (uid, row["fund_code"])).fetchone()
-        if held:
-            raise HTTPException(409, "FUND_HAS_HOLDINGS：该基金有持仓，无法删除自选。"
-                            "删除自选前，请先在持仓页面调整或清除该基金的持仓记录。")
+        # Holdings and watchlist are independent (2026-12-01): deleting
+        # a watched fund never touches holdings, and vice versa.
         cur = conn.execute("DELETE FROM user_funds WHERE id=? AND user_id=?", (item_id, uid))
     if cur.rowcount == 0:
         raise HTTPException(404, "记录不存在")
@@ -5162,17 +5157,62 @@ def _check_holding_cost(raw) -> str:
     return str(val)
 
 
-def _check_holding_date(raw, today: Optional[date] = None) -> str:
-    """YYYY-MM-DD, not in the future; empty means today."""
-    today = today or datetime.now(CN_TZ).date()
-    text = (raw or "").strip() or today.isoformat()
+def _check_holding_amount(raw) -> Decimal:
+    val = _parse_holding_decimal(raw, "持有金额")
+    if val <= 0:
+        raise HTTPException(400, "持有金额必须大于 0")
+    return val
+
+
+def _check_holding_profit(raw) -> Decimal:
+    return _parse_holding_decimal(raw, "持有收益")
+
+
+def _check_holding_days(raw) -> int:
     try:
-        d = date.fromisoformat(text)
-    except ValueError:
-        raise HTTPException(400, "买入日期格式错误，需 YYYY-MM-DD")
-    if d > today:
-        raise HTTPException(400, "买入日期不能是未来日期")
-    return d.isoformat()
+        days = int(str(raw).strip())
+    except (ValueError, AttributeError):
+        raise HTTPException(400, "持有时间需为整数天数")
+    if days < 0 or days > 36500:
+        raise HTTPException(400, "持有时间需为 0–36500 天")
+    return days
+
+
+def _holding_entry_nav(uid, code):
+    """(nav, nav_type) for amount/profit entry conversion, cache only.
+
+    Latest official NAV first; else today's TrueNAV estimate from the
+    user's cached estimates payload; else (None, None). Never touches
+    the network, so an entry can never trigger a cold TrueNAV compute.
+    """
+    with db() as conn:
+        row = conn.execute(
+            "SELECT dwjz FROM nav_cache WHERE fund_code=?", (code,)).fetchone()
+    if row and row["dwjz"]:
+        return Decimal(str(row["dwjz"])), "official"
+    hit = _est_cache.get(uid)
+    if hit is not None and datetime.fromtimestamp(hit[0], CN_TZ).date() == datetime.now(CN_TZ).date():
+        for f in (hit[1].get("funds") or []):
+            if f["fund_code"] == code and f.get("est_nav"):
+                return Decimal(str(f["est_nav"])), "estimate"
+    return None, None
+
+
+def _dec_str(d: Decimal) -> str:
+    """Plain decimal string without trailing zeros or exponent."""
+    s = format(d, "f")
+    return s.rstrip("0").rstrip(".") if "." in s else s
+
+
+def _holding_convert(amount, profit, days, nav, today):
+    """(shares, cost, buy_date) from amount/profit/days at a NAV.
+
+    shares = amount / NAV (4dp, half-up); cost = amount - profit;
+    buy_date = today - days, so holding days grow automatically.
+    """
+    shares = (amount / nav).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+    cost = amount - profit
+    return _dec_str(shares), _dec_str(cost), (today - timedelta(days=days)).isoformat()
 
 
 def _holding_nav_map(uid, codes, now: Optional[datetime] = None):
@@ -5227,7 +5267,7 @@ def _holdings_grouped(uid):
     """(rows grouped per fund, watchlist meta, category order)."""
     with db() as conn:
         rows = conn.execute(
-            "SELECT id, fund_code, buy_date, shares, cost_amount, note, created_at, updated_at "
+            "SELECT id, fund_code, buy_date, shares, cost_amount, created_at, updated_at "
             "FROM user_holdings WHERE user_id=? ORDER BY buy_date, id", (uid,)).fetchall()
         meta = {r["fund_code"]: r for r in conn.execute(
             "SELECT fund_code, fund_name, category FROM user_funds WHERE user_id=?", (uid,)).fetchall()}
@@ -5300,7 +5340,7 @@ def _aggregate_holdings(uid, now=None):
             "holding_days": (today - date.fromisoformat(agg["first_date"])).days,
             "records": [{
                 "id": r["id"], "buy_date": r["buy_date"], "shares": r["shares"],
-                "cost_amount": r["cost_amount"], "note": r["note"],
+                "cost_amount": r["cost_amount"],
                 "created_at": r["created_at"], "updated_at": r["updated_at"],
             } for r in agg["records"]],
         })
@@ -5334,75 +5374,108 @@ async def get_holdings(session: Optional[str] = Cookie(default=None)):
 
 @app.post("/api/holdings")
 async def add_holding(body: AddHoldingBody, session: Optional[str] = Cookie(default=None)):
+    """Opening entry for one fund (2026-12-01 model): the user enters
+    holding amount / profit / days, the backend converts them with the
+    fund's current NAV (latest official first, else today's TrueNAV
+    estimate) into shares / cost / buy_date and stores one opening buy
+    record. Holdings and watchlist are independent: no auto-join.
+    One opening record per fund per user in v1 (top-ups come later)."""
     uid = current_user_id(session)
     code = body.fund_code.strip()
     if not FUND_CODE_RE.fullmatch(code):
         raise HTTPException(400, "基金代码需为 6 位数字")
-    buy_date = _check_holding_date(body.buy_date)
-    shares = _check_holding_shares(body.shares)
-    cost = _check_holding_cost(body.cost_amount)
-    note = (body.note or "").strip()
-    if len(note) > 200:
-        raise HTTPException(400, "备注最多 200 个字符")
-    name = (body.fund_name or "").strip()[:60] or code
+    amount = _check_holding_amount(body.market_value)
+    profit = _check_holding_profit(body.profit)
+    days = _check_holding_days(body.holding_days)
+    mode = (body.dividend_mode or "cash").strip()
+    if mode not in ("cash", "reinvest"):
+        raise HTTPException(400, "分红方式需为 cash 或 reinvest")
+    cost = amount - profit
+    if cost <= 0:
+        raise HTTPException(400, "持有收益不能大于等于持有金额")
+    today = datetime.now(CN_TZ).date()
+    nav, nav_type = _holding_entry_nav(uid, code)
+    if nav is None:
+        raise HTTPException(400, "该基金暂无净值（官方与估值均无），请稍后再添加")
+    shares, cost_s, buy_date = _holding_convert(amount, profit, days, nav, today)
+    if Decimal(shares) <= 0:
+        raise HTTPException(400, "换算份额必须大于 0")
     with db() as conn:
-        row = conn.execute(
-            "SELECT id, fund_name FROM user_funds WHERE user_id=? AND fund_code=?", (uid, code)
-        ).fetchone()
-        new_watch = row is None
-        if new_watch:
-            # Hard rule: a held fund is always in the watchlist. Auto-join
-            # uncategorized, in the SAME transaction as the holding row.
-            cur = conn.execute(
-                "INSERT INTO user_funds(user_id, fund_code, fund_name, sort_order, category, created_at) "
-                "VALUES(?,?,?,(SELECT COALESCE(MAX(sort_order),-1)+1 FROM user_funds WHERE user_id=? AND category=''),'',?)",
-                (uid, code, name, uid, now_iso()))
-            watch_id = cur.lastrowid
+        dup = conn.execute(
+            "SELECT 1 FROM user_holdings WHERE user_id=? AND fund_code=? LIMIT 1",
+            (uid, code)).fetchone()
+        if dup:
+            raise HTTPException(400, "该基金已有持仓记录，请在持仓详情页编辑")
         cur = conn.execute(
-            "INSERT INTO user_holdings(user_id, fund_code, buy_date, shares, cost_amount, note, created_at, updated_at) "
-            "VALUES(?,?,?,?,?,?,?,?)",
-            (uid, code, buy_date, shares, cost, note, now_iso(), now_iso()))
+            "INSERT INTO user_holdings(user_id, fund_code, buy_date, shares, cost_amount, created_at, updated_at) "
+            "VALUES(?,?,?,?,?,?,?)",
+            (uid, code, buy_date, shares, cost_s, now_iso(), now_iso()))
         hid = cur.lastrowid
-    if new_watch:
-        if name == code:
-            asyncio.create_task(_resolve_fund_name(watch_id, code))
-        _schedule_user_refresh(uid, warm_code=code)
-        with db() as conn:
-            conn.execute(
-                "INSERT INTO prewarm_queue(fund_code, status, priority, attempts, updated_at) "
-                "VALUES(?,'pending',1,0,?) ON CONFLICT(fund_code) DO UPDATE SET priority=1",
-                (code, time.time()))
-        asyncio.create_task(_prewarm_one_guarded(code))
-        asyncio.create_task(_fetch_holders_bg(code))
-    return {"ok": True, "id": hid, "fund_code": code}
+        conn.execute(
+            "INSERT INTO user_holding_prefs(user_id, fund_code, dividend_mode, updated_at) "
+            "VALUES(?,?,?,?) ON CONFLICT(user_id, fund_code) DO UPDATE SET "
+            "dividend_mode=excluded.dividend_mode, updated_at=excluded.updated_at",
+            (uid, code, mode, now_iso()))
+        # Warm this fund's valuation caches (holdings may live outside
+        # the watchlist, so the prewarm pool would never pick it up).
+        conn.execute(
+            "INSERT INTO prewarm_queue(fund_code, status, priority, attempts, updated_at) "
+            "VALUES(?,'pending',1,0,?) ON CONFLICT(fund_code) DO UPDATE SET priority=1",
+            (code, time.time()))
+    asyncio.create_task(_prewarm_one_guarded(code))
+    return {"ok": True, "id": hid, "fund_code": code,
+            "shares": shares, "cost_amount": cost_s,
+            "buy_date": buy_date, "nav_type": nav_type, "dividend_mode": mode}
 
 
 @app.put("/api/holdings/{holding_id}")
 def update_holding(holding_id: int, body: UpdateHoldingBody, session: Optional[str] = Cookie(default=None)):
+    """Edit an opening record by amount / profit / days only: the same
+    conversion as POST re-derives shares / cost / buy_date. Amount or
+    profit alone recomputes against the current stored cost / shares;
+    days alone only moves buy_date and needs no NAV."""
     uid = current_user_id(session)
     if body.fund_code is not None or body.user_id is not None:
         raise HTTPException(400, "基金代码与用户不可修改")
-    updates = {}
-    if body.buy_date is not None:
-        updates["buy_date"] = _check_holding_date(body.buy_date)
-    if body.shares is not None:
-        updates["shares"] = _check_holding_shares(body.shares)
-    if body.cost_amount is not None:
-        updates["cost_amount"] = _check_holding_cost(body.cost_amount)
-    if body.note is not None:
-        note = body.note.strip()
-        if len(note) > 200:
-            raise HTTPException(400, "备注最多 200 个字符")
-        updates["note"] = note
-    if not updates:
+    amount = profit = days = None
+    if body.market_value is not None:
+        amount = _check_holding_amount(body.market_value)
+    if body.profit is not None:
+        profit = _check_holding_profit(body.profit)
+    if body.holding_days is not None:
+        days = _check_holding_days(body.holding_days)
+    if amount is None and profit is None and days is None:
         raise HTTPException(400, "没有可修改的字段")
-    updates["updated_at"] = now_iso()
+    today = datetime.now(CN_TZ).date()
     with db() as conn:
-        cur = conn.execute(
+        row = conn.execute(
+            "SELECT fund_code, buy_date, shares, cost_amount FROM user_holdings WHERE id=? AND user_id=?",
+            (holding_id, uid)).fetchone()
+        if row is None:
+            raise HTTPException(404, "记录不存在")
+        updates = {}
+        if amount is not None or profit is not None:
+            nav, _nav_type = _holding_entry_nav(uid, row["fund_code"])
+            if nav is None:
+                raise HTTPException(400, "该基金暂无净值（官方与估值均无），请稍后再改")
+            cur_shares = Decimal(row["shares"])
+            cur_cost = Decimal(row["cost_amount"])
+            amount = amount if amount is not None else cur_shares * nav
+            profit = profit if profit is not None else amount - cur_cost
+            cost = amount - profit
+            if cost <= 0:
+                raise HTTPException(400, "持有收益不能大于等于持有金额")
+            shares, cost_s, _bd = _holding_convert(amount, profit, 0, nav, today)
+            if Decimal(shares) <= 0:
+                raise HTTPException(400, "换算份额必须大于 0")
+            updates["shares"] = shares
+            updates["cost_amount"] = cost_s
+        if days is not None:
+            updates["buy_date"] = (today - timedelta(days=days)).isoformat()
+        updates["updated_at"] = now_iso()
+        conn.execute(
             "UPDATE user_holdings SET %s WHERE id=? AND user_id=?" % ", ".join(f"{k}=?" for k in updates),
             (*updates.values(), holding_id, uid))
-    if cur.rowcount == 0:
-        raise HTTPException(404, "记录不存在")
     return {"ok": True, "id": holding_id}
 
 

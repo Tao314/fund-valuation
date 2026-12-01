@@ -234,7 +234,6 @@
   .hold-rec { padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
   .hold-rec:last-child { border-bottom: 0; }
   .hold-rec .hold-rec-line { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
-  .hold-rec .hold-rec-note { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
   .hold-field { margin-top: 10px; }
   .hold-field .muted { display: block; margin-bottom: 4px; }
   /* fund detail page (v1.5.0) */
@@ -541,7 +540,7 @@
       </div>
       <div class="card">
         <div id="hold-groups"></div>
-        <div class="empty-state" id="hold-empty" style="display:none">还没有持仓，添加后自动加入估值页自选。<div style="margin-top:12px"><button class="btn-primary" id="hold-empty-add-btn">添加持仓</button></div></div>
+        <div class="empty-state" id="hold-empty" style="display:none">还没有持仓，添加后可在这里查看收益。<div style="margin-top:12px"><button class="btn-primary" id="hold-empty-add-btn">添加持仓</button></div></div>
         <button class="cat-add-btn" id="hold-add-btn">＋ 添加持仓</button>
         <div class="err" id="hold-err"></div>
       </div>
@@ -871,7 +870,7 @@
         <div class="admin-subtabs"><button class="tab-btn evo-tab" data-evo-tab="algo">TrueNAV算法演变</button><button class="tab-btn evo-tab active" data-evo-tab="soft">软件版本演变</button></div>
         <h3>软件版本演变</h3>
         <div class="evo-soft">
-                    <div class="es-row"><div class="es-ver">v3.0.0</div><div class="es-main"><div class="es-date">2026-12-01</div><div class="es-desc">持仓管理系统后端（新功能，持仓页面 UI 尚未做，后续版本再上）：新增 user_holdings 表，一笔买入一条记录（买入日期/份额/实际支付总金额含手续费/备注，份额与成本用 Decimal 字符串存）；新增 GET/POST/PUT/DELETE /api/holdings（后端聚合持有市值/总成本/浮动盈亏/收益率/当日盈亏/基金数，分类取自选关系，估值复用 TrueNAV 缓存不触发冷算）；新增持仓自动加入自选未分组（同一事务）；删自选有持仓后端拦截（409 FUND_HAS_HOLDINGS）；当日盈亏口径：当日官方净值未公布前按 TrueNAV 估值算并标估算，官方公布后切官方值；分红方式选择（新表 user_holding_prefs，每只基金可选红利再投/现金分红，默认现金分红；第一版只存选择，分红到账以后再做）；新增 tests/test_holdings.py、tests/test_version_prompt.py；客户端版本更新提示：前端每次刷新数据时比对版本号，部署新版本后页面底部弹出浮动条「已更新到 vX.X.X，点这里刷新」，带「立即刷新」与关闭，不强制刷新（与顶部通知栏区分开）；持仓页面 MVP：导航加「持仓」（估值→持仓→设置）、汇总卡（总资产/总浮动盈亏/当日盈亏/总成本/总收益率/基金数）、按估值分类分组列表（标题可折叠，带分类市值与盈亏）、添加持仓底部抽屉（搜索基金、买入日期/份额/成本/备注）、详情抽屉（买入记录增改删、每只基金分红方式选择器）；只读估值缓存不触发冷算，缓存缺失显示 -- 并标「估值暂不可用」，估算标「估算」；删自选拦截提示走后端 FUND_HAS_HOLDINGS 文案，全套 293 通过</div></div></div>
+                    <div class="es-row"><div class="es-ver">v3.0.0</div><div class="es-main"><div class="es-date">2026-12-01</div><div class="es-desc">持仓管理系统后端（新功能，持仓页面 UI 尚未做，后续版本再上）：新增 user_holdings 表，一笔买入一条记录（买入日期/份额/实际支付总金额含手续费/备注，份额与成本用 Decimal 字符串存）；新增 GET/POST/PUT/DELETE /api/holdings（后端聚合持有市值/总成本/浮动盈亏/收益率/当日盈亏/基金数，分类取自选关系，估值复用 TrueNAV 缓存不触发冷算）；新增持仓自动加入自选未分组（同一事务）；删自选有持仓后端拦截（409 FUND_HAS_HOLDINGS）；当日盈亏口径：当日官方净值未公布前按 TrueNAV 估值算并标估算，官方公布后切官方值；分红方式选择（新表 user_holding_prefs，每只基金可选红利再投/现金分红，默认现金分红；第一版只存选择，分红到账以后再做）；新增 tests/test_holdings.py、tests/test_version_prompt.py；客户端版本更新提示：前端每次刷新数据时比对版本号，部署新版本后页面底部弹出浮动条「已更新到 vX.X.X，点这里刷新」，带「立即刷新」与关闭，不强制刷新（与顶部通知栏区分开）；持仓页面 MVP：导航加「持仓」（估值→持仓→设置）、汇总卡（总资产/总浮动盈亏/当日盈亏/总成本/总收益率/基金数）、按估值分类分组列表（标题可折叠，带分类市值与盈亏）、添加持仓底部抽屉（搜索基金、买入日期/份额/成本/备注）、详情抽屉（买入记录增改删、每只基金分红方式选择器）；只读估值缓存不触发冷算，缓存缺失显示 -- 并标「估值暂不可用」，估算标「估算」；删自选拦截提示走后端 FUND_HAS_HOLDINGS 文案；创建持仓时可选分红方式（添加抽屉加分红方式选择器，已有持仓的基金显示当前方式，全新基金默认现金分红），全套 297 通过；持仓录入模型返工（2026-12-01）：改为金额/收益/天数录入（份额=金额/净值、成本=金额−收益、买入日期=今天−天数），换算净值优先最新官方、无则 TrueNAV 估值、再无则报错不加；持仓与自选彻底独立（不再自动加自选，删自选不再拦截，删持仓不删自选），不在自选里的持仓基金进「未分组」；去掉备注字段；第一版一只基金只一条期初记录，不做加仓/减仓/卖出；当日盈亏与分红口径不变</div></div></div>
 <div class="es-row"><div class="es-ver">v2.1.0</div><div class="es-main"><div class="es-date">2026-11-28</div><div class="es-desc">估值页分类子菜单：胶囊分类栏（全部/未分组/各分类，带只数）+编辑抽屉（新增/重命名/删除/排序；系统名“全部”“未分组”禁用，重命名移动基金，删除后基金回未分组，排序须全量）；每个分类列表底部加“添加自选”按钮，点开加基金卡片、加进当前分类（“全部”时进未分组）；新增 tests/test_category_submenu.py、tests/test_category_quick_add.py，全套 217 通过；2026-11-30 补记：首屏晨间预热（09:15–09:30 对 24 小时内活跃用户全量预热一次，每批 5 人、批间停 5 秒；09:30 后也先画昨日缓存，琥珀横幅“昨日缓存 · 更新中”，只画数字不画曲线）；设置页改版（账户卡片信息区+操作区+退出移入底部，修改进二级页面；自动刷新改 10/30/60/关闭胶囊选择器，点选即保存；总在线时长与上次登录复用现成数据）；QDII 空曲线文案兜底（美股未开盘显“美股未开盘 · 今晚更新”，其余空数据显“暂无曲线”）；全套 230 通过；设计规范 v1.0 落地（2026-11-30，不升版本）：:root Token、按钮三级+.btn/.selector/.icon-btn、裸 button 不再默认一级蓝、卡片 12px/12px、徽章浅底 6px、输入框 44px、.banner/.select/.empty-state、自定义 Modal/Toast 替换全部 8 处原生 confirm/alert/prompt、字号收敛 11/12/13/14/16/20px、规范全文进 docs/design-system.md；管理页改版（2026-11-30，不升版本）：6 子页重组为纵向控制台（状态摘要两行+详情折叠、用户管理两行展开式列表+搜索+注册顺序排序、系统备份唯一一级“立即备份”+下载最新+上传备份、通知紧凑卡片+历史折叠、操作日志折叠+类型/日期筛选、危险操作底部折叠），新增用户停用/恢复（停用保留数据、优先于删除）、操作日志表、上传备份校验、恢复备份输入 RESTORE 二次确认（恢复前自动备份保留），备份文案“每天 0 点”改“每天 01:00”，改密码 prompt 改站内 Modal，预热进度与备份时间各只留一处；新增 tests/test_admin_redesign.py（11 个测试），按钮系统测试按新规范重写；全套 246 通过（2026-11-30）；用户管理排序与编号（2026-11-30，不升版本）：在线在上、离线在下，各区按注册顺序排，各区显示人数；编号改为固定用户 id（#N），删号不重排，新注册排最后；tests/test_admin_redesign.py 新增 4 个测试，全套 250 通过；演变页切换按钮（2026-11-30，不升版本）：照搬估值页顶栏（白卡片+.toolbar-row1+.tab-btn），未选中灰底在白卡上可见，不加边框、不改规范；顶栏/排序/胶囊行间隙统一 8px（2026-11-30，不升版本）：排序行 gap 4px→8px，顶栏窄屏 gap 5px/4px 覆盖删掉，分类胶囊行本来就是 8px 不动；右侧用户名/齿轮是 flex 布局空隙不是间隙，不动；tests/test_button_system.py 新增 2 个测试，全套 252 通过；.chip-row 胶囊行间隙统一 8px（2026-11-30，不升版本）：.chip-row gap 6px→8px（详情窗口、排行榜看板/分类/周期/窗口、刷新胶囊 6 处共用），管理页子标签行 gap 6px→8px；tests/test_button_system.py 间隙测试补 2 个断言，全套 252 通过；按钮间隙改回 6px（2026-11-30，Tristan 纠正：按钮间的间隙都设为 6px）：顶栏/排序/分类胶囊行、.chip-row、管理页子标签行、详情页切换行 gap 8px→6px；卡片间隙统一 12px：管理页/设置页顶部空 .err 占位（min-height 18px）使主菜单与下方卡片间隙达 32px，改 .err:empty 隐藏后恢复 12px（截图里排序行与分类行之间的间隙实测 12px，以此为准）；全站样式以估值页为准统一（2026-11-30，不升版本）：排行榜说明框改中性横幅、资金流行序号/颜色与排行榜行对齐、设置页账户行颜色进 Token、管理页数据源徽章/分组并入 .badge/.card、用户分组改估值页 group-title、演变页版本名/徽章/图表字色按估值页标题色；演变页切换拆单独卡片、移入内容卡片顶部；设置页分子菜单（账户/偏好设置，切换在面板卡片顶部）；管理页分子菜单（用户管理/系统备份/通知/操作日志/系统状态/危险操作，顶部状态摘要不动，切换在面板卡片顶部）；系统状态子菜单做模块总览（行情数据/数据预热/排行榜预热检查/行情预热/分时预热/β每日重算/每日备份/估值接口/错误日志 9 个模块，正常绿/异常红+简短原因，全用现成状态数据）；规范 docs/design-system.md 按估值页实际修正冲突（选择器四套保留不合并、输入框 16px、横幅居中窄版保留、空状态两种、一级条件编辑器内可再有 1 个、徽章/分组并入 .badge/.card）；tests/test_button_system.py、tests/test_admin_redesign.py、tests/test_settings_redesign.py 更新，全套 259 通过</div></div></div>
 <div class="es-row"><div class="es-ver">v2.0.0</div><div class="es-main"><div class="es-date">2026-11-27</div><div class="es-desc">性能优化第一档（大升级，主号升 2.x）：SingleFlight 同请求合并、公共数据共享缓存、预热改增量、HTTP 连接池复用、后台任务错峰、上游超时/限流/熔断、分层 TTL；实测（云电脑 14 只基金小库，非生产 123 只）：估值冷算 p50 -35%/p95 -37%，曲线冷算 p50 -78%/p95 -72%；5 并发冷算估值 1.18→0.23 秒、曲线 2.17→0.27 秒；新增 tests/test_perf_tier1.py，全套 198 通过</div></div></div>
 <div class="es-row"><div class="es-ver">v1.6.9</div><div class="es-main"><div class="es-date">2026-11-27</div><div class="es-desc">美股/沪深节假日表：前后端同套 US/CN 节假日表，休市日显示休市、无估值；首屏卡片不再等曲线，曲线随后单独补；自动备份改到每天 1 点；债券按子类型选代理 ETF（可转债/短债/信用/城投/地方债各配其一，长债/混合/未知仍用 511260）；新增 tests/test_holidays.py、tests/test_series_batch.py</div></div></div>
@@ -926,10 +925,10 @@
       <div class="search-results" id="hold-add-results"><span class="muted">输入基金代码或名称搜索</span></div>
     </div>
     <div id="hold-add-picked" style="display:none"><span class="muted">已选基金：</span><b id="hold-add-picked-name"></b> <span class="muted" id="hold-add-picked-code"></span> <button class="btn-tertiary" id="hold-add-repick" type="button">换一只</button></div>
-    <div class="hold-field"><span class="muted">买入日期</span><input id="hold-add-date" type="date"></div>
-    <div class="hold-field"><span class="muted">买入份额</span><input id="hold-add-shares" type="number" inputmode="decimal" step="0.0001" min="0" placeholder="如 1000.5"></div>
-    <div class="hold-field"><span class="muted">实际成本（含手续费，元）</span><input id="hold-add-cost" type="number" inputmode="decimal" step="0.01" min="0" placeholder="实际支付总金额"></div>
-    <div class="hold-field"><span class="muted">备注（可选）</span><input id="hold-add-note" maxlength="200" placeholder="备注"></div>
+    <div class="hold-field"><span class="muted">持有金额（元）</span><input id="hold-add-amount" type="number" inputmode="decimal" step="0.01" min="0" placeholder="当前市值，如 10000"></div>
+    <div class="hold-field"><span class="muted">持有收益（元，可负）</span><input id="hold-add-profit" type="number" inputmode="decimal" step="0.01" placeholder="浮动盈亏，亏损填负数，如 -500"></div>
+    <div class="hold-field"><span class="muted">持有时间（天）</span><input id="hold-add-days" type="number" inputmode="numeric" step="1" min="0" placeholder="持有多少天，如 30"></div>
+    <div class="hold-field"><span class="muted">分红方式</span><select class="select" id="hold-add-div-sel"><option value="cash">现金分红</option><option value="reinvest">红利再投</option></select></div>
     <div class="err" id="hold-add-err"></div>
     <div class="row" style="margin-top:12px"><button class="btn-primary" id="hold-add-save">保存</button><button class="secondary" id="hold-add-cancel">取消</button></div>
   </div>
@@ -940,7 +939,6 @@
     <div class="muted" id="hold-detail-sub"></div>
     <div class="hold-field"><span class="muted">分红方式</span><select class="select" id="hold-div-sel"><option value="cash">现金分红</option><option value="reinvest">红利再投</option></select></div>
     <div id="hold-detail-records" style="margin-top:8px"></div>
-    <div class="row" style="margin-top:12px"><button class="btn-secondary" id="hold-detail-add">＋ 添加买入记录</button></div>
     <div class="err" id="hold-detail-err"></div>
   </div>
 </div>
@@ -2251,10 +2249,7 @@ async function removeFund(id, code) {
     await api("/api/watchlist/" + id, { method: "DELETE" });
     optimisticRemove(id);
   } catch (e) {
-    // Backend 409 FUND_HAS_HOLDINGS carries the full user-facing copy
-    // after the machine code prefix; show that sentence as-is.
-    const msg = String(e.message || "");
-    setErr(msg.includes("FUND_HAS_HOLDINGS") ? msg.replace(/^FUND_HAS_HOLDINGS：/, "") : "移除失败：" + msg);
+    setErr("移除失败：" + (e.message || ""));
   }
 }
 function fmtPct(v) { if (v == null) return "-"; const s = (v > 0 ? "+" : "") + v.toFixed(2) + "%"; return `<span class="${v > 0 ? "up" : v < 0 ? "down" : "flat"}">${s}</span>`; }
@@ -3080,7 +3075,7 @@ function openHoldDetail(code) {
 function closeHoldDetail() { $("hold-detail-overlay").style.display = "none"; holdDetailCode = null; }
 function renderHoldRecords(f) {
   $("hold-detail-records").innerHTML = f.records.length ? f.records.map(r =>
-    `<div class="hold-rec"><div class="hold-rec-line"><span>${r.buy_date} · ${r.shares} 份 · ${fmtYuan(Number(r.cost_amount))}</span><span><button class="btn-tertiary" onclick="openHoldAdd('edit', '${f.fund_code}', ${r.id})">编辑</button><button class="btn-tertiary" onclick="deleteHoldRecord(${r.id})">删除</button></span></div>${r.note ? `<div class="hold-rec-note">${esc(r.note)}</div>` : ""}</div>`).join("") : '<div class="muted" style="padding:8px 0">暂无买入记录。</div>';
+    `<div class="hold-rec"><div class="hold-rec-line"><span>${r.buy_date} · ${r.shares} 份 · ${fmtYuan(Number(r.cost_amount))}</span><span><button class="btn-tertiary" onclick="openHoldAdd('edit', '${f.fund_code}', ${r.id})">编辑</button><button class="btn-tertiary" onclick="deleteHoldRecord(${r.id})">删除</button></span></div></div>`).join("") : '<div class="muted" style="padding:8px 0">暂无买入记录。</div>';
 }
 $("hold-div-sel").onchange = async () => {
   const code = holdDetailCode; if (!code) return;
@@ -3101,17 +3096,19 @@ $("hold-div-sel").onchange = async () => {
 let holdAddMode = "add", holdAddFund = null, holdAddRecordId = null, holdAddReturnCode = null;
 function openHoldAdd(mode, code, recordId) {
   holdAddMode = mode; holdAddRecordId = recordId || null; holdAddReturnCode = null;
-  $("hold-add-title").textContent = mode === "edit" ? "编辑买入记录" : "添加持仓";
+  $("hold-add-title").textContent = mode === "edit" ? "编辑持仓" : "添加持仓";
   $("hold-add-err").textContent = "";
-  const today = todayStr();
-  const dateInp = $("hold-add-date"); dateInp.max = today;
   if (mode === "edit") {
+    // v1 has one opening record per fund, so the fund aggregate IS the
+    // record's current amount / profit / days; edit re-derives the record.
     const f = (holdingsData.funds || []).find(x => x.fund_code === code);
     const r = f && f.records.find(x => x.id === recordId);
     if (!f || !r) return;
     holdAddFund = { code: f.fund_code, name: f.fund_name };
     showHoldPicked();
-    dateInp.value = r.buy_date; $("hold-add-shares").value = r.shares; $("hold-add-cost").value = r.cost_amount; $("hold-add-note").value = r.note || "";
+    $("hold-add-amount").value = f.market_value != null ? f.market_value : "";
+    $("hold-add-profit").value = f.profit != null ? f.profit : "";
+    $("hold-add-days").value = f.holding_days != null ? f.holding_days : "";
   } else {
     holdAddFund = null;
     if (code && holdingsData) {
@@ -3120,8 +3117,9 @@ function openHoldAdd(mode, code, recordId) {
     }
     if (holdAddFund) showHoldPicked();
     else { $("hold-add-fund-pick").style.display = ""; $("hold-add-picked").style.display = "none"; $("hold-add-results").innerHTML = '<span class="muted">输入基金代码或名称搜索</span>'; $("hold-add-q").value = ""; }
-    dateInp.value = today; $("hold-add-shares").value = ""; $("hold-add-cost").value = ""; $("hold-add-note").value = "";
+    $("hold-add-amount").value = ""; $("hold-add-profit").value = ""; $("hold-add-days").value = "";
   }
+  syncHoldAddDivSel();
   $("hold-add-overlay").style.display = "";
 }
 function closeHoldAdd() { $("hold-add-overlay").style.display = "none"; }
@@ -3130,6 +3128,10 @@ function showHoldPicked() {
   $("hold-add-picked").style.display = "";
   $("hold-add-picked-name").textContent = holdAddFund.name;
   $("hold-add-picked-code").textContent = "（" + holdAddFund.code + "）";
+}
+function syncHoldAddDivSel() {
+  const f = holdAddFund && holdingsData && (holdingsData.funds || []).find(x => x.fund_code === holdAddFund.code);
+  $("hold-add-div-sel").value = (f && f.dividend_mode) || "cash";
 }
 async function runHoldAddSearch() {
   const q = $("hold-add-q").value.trim();
@@ -3145,10 +3147,11 @@ async function runHoldAddSearch() {
 function pickHoldFund(code, btn) {
   holdAddFund = { code, name: btn ? (btn.dataset.name || "") : "" };
   showHoldPicked();
+  syncHoldAddDivSel();
 }
 $("hold-add-search-btn").onclick = runHoldAddSearch;
 $("hold-add-q").addEventListener("keydown", e => { if (e.key === "Enter") runHoldAddSearch(); });
-$("hold-add-repick").onclick = () => { holdAddFund = null; $("hold-add-fund-pick").style.display = ""; $("hold-add-picked").style.display = "none"; $("hold-add-q").focus(); };
+$("hold-add-repick").onclick = () => { holdAddFund = null; $("hold-add-fund-pick").style.display = ""; $("hold-add-picked").style.display = "none"; syncHoldAddDivSel(); $("hold-add-q").focus(); };
 $("hold-add-close").onclick = closeHoldAdd;
 $("hold-add-cancel").onclick = closeHoldAdd;
 $("hold-add-overlay").addEventListener("click", e => { if (e.target === $("hold-add-overlay")) closeHoldAdd(); });
@@ -3156,23 +3159,27 @@ $("hold-detail-close").onclick = closeHoldDetail;
 $("hold-detail-overlay").addEventListener("click", e => { if (e.target === $("hold-detail-overlay")) closeHoldDetail(); });
 $("hold-add-btn").onclick = () => openHoldAdd("add");
 $("hold-empty-add-btn").onclick = () => openHoldAdd("add");
-$("hold-detail-add").onclick = () => { const code = holdDetailCode; closeHoldDetail(); openHoldAdd("add", code); };
 $("hold-add-save").onclick = saveHoldAdd;
 async function saveHoldAdd() {
   const err = $("hold-add-err"); err.textContent = "";
   if (!holdAddFund) { err.textContent = "请先搜索并选择一只基金"; return; }
-  const date = $("hold-add-date").value, shares = $("hold-add-shares").value.trim(), cost = $("hold-add-cost").value.trim(), note = $("hold-add-note").value.trim();
-  if (!date) { err.textContent = "请选择买入日期"; return; }
-  if (date > todayStr()) { err.textContent = "买入日期不能是未来日期"; return; }
-  if (!/^\d+(\.\d{1,4})?$/.test(shares) || Number(shares) <= 0) { err.textContent = "份额须大于 0，最多 4 位小数"; return; }
-  if (!/^\d+(\.\d{1,2})?$/.test(cost) || Number(cost) <= 0) { err.textContent = "成本须大于 0 的金额"; return; }
-  if (note.length > 200) { err.textContent = "备注最多 200 字"; return; }
+  const amount = $("hold-add-amount").value.trim(), profit = $("hold-add-profit").value.trim(), days = $("hold-add-days").value.trim();
+  if (!/^\d+(\.\d{1,2})?$/.test(amount) || Number(amount) <= 0) { err.textContent = "持有金额须大于 0 的金额"; return; }
+  if (!/^-?\d+(\.\d{1,2})?$/.test(profit)) { err.textContent = "持有收益须为金额（亏损填负数）"; return; }
+  if (!/^\d+$/.test(days) || Number(days) > 36500) { err.textContent = "持有时间须为 0–36500 天的整数"; return; }
+  const divMode = $("hold-add-div-sel").value;
+  const curFund = holdingsData && (holdingsData.funds || []).find(x => x.fund_code === holdAddFund.code);
+  const curMode = (curFund && curFund.dividend_mode) || "cash";
+  if (holdAddMode === "add" && curFund) { err.textContent = "该基金已有持仓，请在详情页编辑"; return; }
   const btn = $("hold-add-save"); btn.disabled = true;
   try {
     if (holdAddMode === "edit") {
-      await api("/api/holdings/" + holdAddRecordId, { method: "PUT", body: JSON.stringify({ buy_date: date, shares, cost_amount: cost, note }) });
+      await api("/api/holdings/" + holdAddRecordId, { method: "PUT", body: JSON.stringify({ market_value: amount, profit, holding_days: days }) });
+      if (divMode !== curMode) {
+        await api("/api/holdings/" + holdAddFund.code + "/dividend-mode", { method: "PUT", body: JSON.stringify({ dividend_mode: divMode }) });
+      }
     } else {
-      await api("/api/holdings", { method: "POST", body: JSON.stringify({ fund_code: holdAddFund.code, fund_name: holdAddFund.name, buy_date: date, shares, cost_amount: cost, note }) });
+      await api("/api/holdings", { method: "POST", body: JSON.stringify({ fund_code: holdAddFund.code, market_value: amount, profit, holding_days: days, dividend_mode: divMode }) });
     }
     closeHoldAdd();
     showToast("已保存");
