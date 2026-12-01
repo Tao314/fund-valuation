@@ -916,9 +916,10 @@
       <div class="row"><input id="hold-add-q" placeholder="搜索基金代码或名称，如 005827"><button class="secondary" id="hold-add-search-btn" style="flex:none">搜索</button></div>
       <div class="search-results" id="hold-add-results"><span class="muted">输入基金代码或名称搜索</span></div>
     </div>
-    <div id="hold-add-picked" style="display:none"><span class="muted">已选基金：</span><b id="hold-add-picked-name"></b> <span class="muted" id="hold-add-picked-code"></span> <button class="btn-tertiary" id="hold-add-repick" type="button">换一只</button></div>
-    <div class="hold-field"><span class="muted">持有金额（元）</span><input id="hold-add-amount" type="number" inputmode="decimal" step="0.01" min="0" placeholder="当前市值，如 10000"></div>
-    <div class="hold-field"><span class="muted">持有收益（元，可负）</span><input id="hold-add-profit" type="number" inputmode="decimal" step="0.01" placeholder="浮动盈亏，亏损填负数，如 -500"></div>
+    <div id="hold-add-picked" style="display:none"><span class="muted">已选基金：</span><b id="hold-add-picked-name"></b> <span class="muted" id="hold-add-picked-code"></span></div>
+    <div class="muted" id="hold-add-nav-note" style="display:none"></div>
+    <div class="hold-field"><span class="muted">持有金额（元）</span><input id="hold-add-amount" type="number" inputmode="decimal" step="0.01" min="0" placeholder="按确认净值的市值，如 10000"></div>
+    <div class="hold-field"><span class="muted">持有收益（元，可负）</span><input id="hold-add-profit" type="number" inputmode="decimal" step="0.01" placeholder="按确认净值的浮动盈亏，亏损填负数，如 -500"></div>
     <div class="hold-field"><span class="muted">持有时间（天）</span><input id="hold-add-days" type="number" inputmode="numeric" step="1" min="0" placeholder="持有多少天，如 30"></div>
     <div class="hold-field"><span class="muted">分红方式</span><select class="select" id="hold-add-div-sel"><option value="cash">现金分红</option><option value="reinvest">红利再投</option></select></div>
     <div class="err" id="hold-add-err"></div>
@@ -3174,8 +3175,11 @@ function openHoldAdd(mode, code, recordId) {
     if (!f || !r) return;
     holdAddFund = { code: f.fund_code, name: f.fund_name };
     showHoldPicked();
-    $("hold-add-amount").value = f.market_value != null ? f.market_value : "";
-    $("hold-add-profit").value = f.profit != null ? f.profit : "";
+    // Prefill from the confirmed-NAV figures, never today's estimate:
+    // the editable profit is anchored to the confirmed NAV, so an
+    // edit can never bake the day's estimated move into shares/cost.
+    $("hold-add-amount").value = f.confirmed_amount != null ? f.confirmed_amount : "";
+    $("hold-add-profit").value = f.confirmed_profit != null ? f.confirmed_profit : "";
     $("hold-add-days").value = f.holding_days != null ? f.holding_days : "";
   } else {
     holdAddFund = null;
@@ -3188,6 +3192,7 @@ function openHoldAdd(mode, code, recordId) {
     $("hold-add-amount").value = ""; $("hold-add-profit").value = ""; $("hold-add-days").value = "";
   }
   syncHoldAddDivSel();
+  syncHoldAddNavNote();
   // Edit opens from the detail drawer: close it first so only one
   // drawer is ever on screen (both share .cat-overlay z-index 60 and
   // the detail overlay is later in the DOM, so it would cover this one).
@@ -3197,6 +3202,24 @@ function openHoldAdd(mode, code, recordId) {
   $("hold-add-overlay").style.display = "";
 }
 function closeHoldAdd() { $("hold-add-overlay").style.display = "none"; }
+function fmtNavDate(iso) {
+  const p = (iso || "").split("-");
+  return p.length === 3 ? Number(p[1]) + "月" + Number(p[2]) + "日" : iso;
+}
+function syncHoldAddNavNote() {
+  const note = $("hold-add-nav-note");
+  if (holdAddMode === "edit") {
+    const f = holdAddFund && holdingsData && (holdingsData.funds || []).find(x => x.fund_code === holdAddFund.code);
+    if (f && f.confirmed_nav_date) {
+      note.textContent = "按 " + fmtNavDate(f.confirmed_nav_date) + "确认净值填写；当日预估收益由系统计算，不可修改";
+    } else {
+      note.textContent = "该基金暂无确认净值，暂无法修改持仓金额/收益";
+    }
+  } else {
+    note.textContent = "持有金额/收益按最新确认净值换算；当日预估收益由系统计算，不可修改";
+  }
+  note.style.display = "";
+}
 function showHoldPicked() {
   $("hold-add-fund-pick").style.display = "none";
   $("hold-add-picked").style.display = "";
@@ -3225,7 +3248,6 @@ function pickHoldFund(code, btn) {
 }
 $("hold-add-search-btn").onclick = runHoldAddSearch;
 $("hold-add-q").addEventListener("keydown", e => { if (e.key === "Enter") runHoldAddSearch(); });
-$("hold-add-repick").onclick = () => { holdAddFund = null; $("hold-add-fund-pick").style.display = ""; $("hold-add-picked").style.display = "none"; syncHoldAddDivSel(); $("hold-add-q").focus(); };
 $("hold-add-close").onclick = closeHoldAdd;
 $("hold-add-cancel").onclick = closeHoldAdd;
 $("hold-add-overlay").addEventListener("click", e => { if (e.target === $("hold-add-overlay")) closeHoldAdd(); });

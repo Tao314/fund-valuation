@@ -5178,24 +5178,41 @@ def _check_holding_days(raw) -> int:
     return days
 
 
-def _holding_entry_nav(uid, code):
+def _holding_entry_nav(code):
     """(nav, nav_type) for amount/profit entry conversion, cache only.
 
-    Latest official NAV first; else today's TrueNAV estimate from the
-    user's cached estimates payload; else (None, None). Never touches
-    the network, so an entry can never trigger a cold TrueNAV compute.
+    Only the latest official (confirmed) NAV from nav_cache. The
+    editable holding profit is anchored to the confirmed NAV: today's
+    TrueNAV estimate is never used here, so an edit can never bake
+    the day's estimated move into shares / cost. Returns (None, None)
+    when the fund has no confirmed NAV yet. Never touches the network,
+    so an entry can never trigger a cold TrueNAV compute.
     """
     with db() as conn:
         row = conn.execute(
             "SELECT dwjz FROM nav_cache WHERE fund_code=?", (code,)).fetchone()
     if row and row["dwjz"]:
         return Decimal(str(row["dwjz"])), "official"
-    hit = _est_cache.get(uid)
-    if hit is not None and datetime.fromtimestamp(hit[0], CN_TZ).date() == datetime.now(CN_TZ).date():
-        for f in (hit[1].get("funds") or []):
-            if f["fund_code"] == code and f.get("est_nav"):
-                return Decimal(str(f["est_nav"])), "estimate"
     return None, None
+
+
+def _holding_official_nav_map(codes):
+    """{code: (nav, nav_date)} latest official NAV from nav_cache only.
+
+    The confirmed-NAV view of a holding (edit prefill): confirmed
+    amount = shares x official NAV, confirmed profit = confirmed
+    amount - cost. Never touches the network.
+    """
+    out = {}
+    if not codes:
+        return out
+    with db() as conn:
+        q = ("SELECT fund_code, nav_date, dwjz FROM nav_cache "
+             "WHERE fund_code IN (%s)" % ",".join("?" * len(codes)))
+        for r in conn.execute(q, tuple(codes)).fetchall():
+            if r["dwjz"]:
+                out[r["fund_code"]] = (Decimal(str(r["dwjz"])), r["nav_date"])
+    return out
 
 
 def _dec_str(d: Decimal) -> str:
@@ -5301,6 +5318,7 @@ def _aggregate_holdings(uid, now=None):
                 (uid,)).fetchall():
             prefs[r["fund_code"]] = r["dividend_mode"]
     nav_map = _holding_nav_map(uid, list(by_code), now)
+    official_map = _holding_official_nav_map(list(by_code))
     cat_idx = {name: i for i, name in enumerate(cats)}
     funds, total_cost = [], Decimal("0")
     valued_mv, valued_cost, valued_day = Decimal("0"), Decimal("0"), Decimal("0")
@@ -5321,6 +5339,9 @@ def _aggregate_holdings(uid, now=None):
         if day is not None:
             valued_day += day
             n_day += 1
+        onav, onav_date = official_map.get(code, (None, None))
+        cmv = q * onav if onav is not None else None
+        cprofit = cmv - c if cmv is not None else None
         funds.append({
             "fund_code": code,
             "fund_name": m["fund_name"] if m else code,
@@ -5329,6 +5350,10 @@ def _aggregate_holdings(uid, now=None):
             "nav": float(nav) if nav is not None else None,
             "nav_type": nav_type,
             "nav_date": nav_date,
+            "confirmed_nav": float(onav) if onav is not None else None,
+            "confirmed_nav_date": onav_date,
+            "confirmed_amount": _holding_money(cmv),
+            "confirmed_profit": _holding_money(cprofit),
             "dividend_mode": prefs.get(code, "cash"),
             "total_shares": str(q),
             "total_cost": _holding_money(c),
@@ -5376,8 +5401,9 @@ async def get_holdings(session: Optional[str] = Cookie(default=None)):
 async def add_holding(body: AddHoldingBody, session: Optional[str] = Cookie(default=None)):
     """Opening entry for one fund (2026-12-01 model): the user enters
     holding amount / profit / days, the backend converts them with the
-    fund's current NAV (latest official first, else today's TrueNAV
-    estimate) into shares / cost / buy_date and stores one opening buy
+    fund's latest official confirmed NAV only (today's TrueNAV estimate
+    is never used, so the editable profit stays anchored to the
+    confirmed NAV) into shares / cost / buy_date and stores one opening buy
     record. Holdings and watchlist are independent: no auto-join.
     One opening record per fund per user in v1 (top-ups come later)."""
     uid = current_user_id(session)
@@ -5394,9 +5420,9 @@ async def add_holding(body: AddHoldingBody, session: Optional[str] = Cookie(defa
     if cost <= 0:
         raise HTTPException(400, "持有收益不能大于等于持有金额")
     today = datetime.now(CN_TZ).date()
-    nav, nav_type = _holding_entry_nav(uid, code)
+    nav, nav_type = _holding_entry_nav(code)
     if nav is None:
-        raise HTTPException(400, "该基金暂无净值（官方与估值均无），请稍后再添加")
+        raise HTTPException(400, "该基金暂无确认净值，无法录入持仓")
     shares, cost_s, buy_date = _holding_convert(amount, profit, days, nav, today)
     if Decimal(shares) <= 0:
         raise HTTPException(400, "换算份额必须大于 0")
@@ -5431,9 +5457,10 @@ async def add_holding(body: AddHoldingBody, session: Optional[str] = Cookie(defa
 @app.put("/api/holdings/{holding_id}")
 def update_holding(holding_id: int, body: UpdateHoldingBody, session: Optional[str] = Cookie(default=None)):
     """Edit an opening record by amount / profit / days only: the same
-    conversion as POST re-derives shares / cost / buy_date. Amount or
-    profit alone recomputes against the current stored cost / shares;
-    days alone only moves buy_date and needs no NAV."""
+    conversion as POST (latest official confirmed NAV only) re-derives
+    shares / cost / buy_date. Amount or profit alone recomputes against
+    the current stored cost / shares; days alone only moves buy_date
+    and needs no NAV."""
     uid = current_user_id(session)
     if body.fund_code is not None or body.user_id is not None:
         raise HTTPException(400, "基金代码与用户不可修改")
@@ -5455,9 +5482,9 @@ def update_holding(holding_id: int, body: UpdateHoldingBody, session: Optional[s
             raise HTTPException(404, "记录不存在")
         updates = {}
         if amount is not None or profit is not None:
-            nav, _nav_type = _holding_entry_nav(uid, row["fund_code"])
+            nav, _nav_type = _holding_entry_nav(row["fund_code"])
             if nav is None:
-                raise HTTPException(400, "该基金暂无净值（官方与估值均无），请稍后再改")
+                raise HTTPException(400, "该基金暂无确认净值，无法修改持仓")
             cur_shares = Decimal(row["shares"])
             cur_cost = Decimal(row["cost_amount"])
             amount = amount if amount is not None else cur_shares * nav

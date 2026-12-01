@@ -1,10 +1,11 @@
 """Fund holdings after the 2026-12-01 rework: amount/profit/days entry,
 holdings independent of the watchlist, no note field.
 
-Entry model: POST takes holding amount (current market value), profit
-(floating P&L, may be negative) and holding days; the backend converts
-them with the fund's current NAV (latest official first, else today's
-TrueNAV estimate; error when neither exists) into shares / cost /
+Entry model: POST takes holding amount (market value at the
+confirmed NAV), profit (floating P&L vs the confirmed NAV, may be
+negative) and holding days; the backend converts them with the fund's
+latest official confirmed NAV only (today's TrueNAV estimate is never
+used for entry; error when no confirmed NAV) into shares / cost /
 buy_date and stores one opening buy record per fund per user in v1.
 PUT edits the same three inputs and re-derives the record. All DB
 writes go to a temp file (app.DB_PATH patched in setUp); the real
@@ -147,8 +148,25 @@ class HoldingsTestCase(unittest.TestCase):
         self.assertNotIn("note", rec)
         self.assertEqual(got["funds"][0]["group_name"], "未分组")
 
-    def test_post_uses_estimate_nav_when_no_official(self):
-        # No official NAV at all: fall back to today's TrueNAV estimate.
+    def test_post_rejects_estimate_only_nav(self):
+        # Confirmed NAV only: today's TrueNAV estimate alone is not
+        # enough to convert an entry any more (2026-12-01: the editable
+        # profit is anchored to the confirmed NAV).
+        _seed_est(self.uid_a, [{"fund_code": CODE_A, "est_nav": 12.5,
+                                "nav_date": "2026-11-27", "prev_dwjz": 11.5}],
+                  ts=cn(2026, 11, 30, 10, 0).timestamp())
+        with frozen_time(cn(2026, 11, 30, 10, 0)):
+            r = self.ca.post("/api/holdings", json={
+                "fund_code": CODE_A, "market_value": "1875",
+                "profit": "275", "holding_days": "10"})
+        self.assertEqual(r.status_code, 400, r.text)
+        self.assertIn("暂无确认净值", r.text)
+        self.assertEqual(self.ca.get("/api/holdings").json()["funds"], [])
+
+    def test_post_prefers_official_over_estimate(self):
+        # Both exist: conversion uses the official NAV (12.0), never
+        # today's estimate (12.5). shares = 1875 / 12 = 156.25.
+        _seed_nav(CODE_A, 12.0, 11.5)
         _seed_est(self.uid_a, [{"fund_code": CODE_A, "est_nav": 12.5,
                                 "nav_date": "2026-11-27", "prev_dwjz": 11.5}],
                   ts=cn(2026, 11, 30, 10, 0).timestamp())
@@ -157,8 +175,8 @@ class HoldingsTestCase(unittest.TestCase):
                 "fund_code": CODE_A, "market_value": "1875",
                 "profit": "275", "holding_days": "10"})
         self.assertEqual(r.status_code, 200, r.text)
-        self.assertEqual((r.json()["shares"], r.json()["cost_amount"],
-                          r.json()["nav_type"]), ("150", "1600", "estimate"))
+        self.assertEqual((r.json()["shares"], r.json()["nav_type"]),
+                         ("156.25", "official"))
 
     def test_post_rejects_without_any_nav(self):
         with frozen_time(cn(2026, 11, 30, 10, 0)):
@@ -265,6 +283,36 @@ class HoldingsTestCase(unittest.TestCase):
                         json={"market_value": "100", "profit": "0",
                               "holding_days": "1"})
         self.assertEqual(r.status_code, 404)
+
+    def test_put_rejects_estimate_only_nav(self):
+        # Same rule on edit: estimate alone cannot recompute shares /
+        # cost; only a confirmed NAV can.
+        hid = _seed_holding(self.uid_a, CODE_A, "2026-11-20", "100", "1000")
+        _seed_est(self.uid_a, [{"fund_code": CODE_A, "est_nav": 12.5,
+                                "nav_date": "2026-11-27", "prev_dwjz": 11.5}],
+                  ts=cn(2026, 11, 30, 10, 0).timestamp())
+        with frozen_time(cn(2026, 11, 30, 10, 0)):
+            r = self.ca.put(f"/api/holdings/{hid}",
+                            json={"market_value": "1200"})
+        self.assertEqual(r.status_code, 400, r.text)
+        self.assertIn("暂无确认净值", r.text)
+
+    def test_get_confirmed_nav_fields(self):
+        # Card figures stay estimate-based (market_value 150 x 12.5),
+        # while the confirmed-NAV figures anchor the edit prefill:
+        # confirmed_amount = 150 x 12.0 = 1800, confirmed_profit =
+        # 1800 - 1600 = 200, dated 2026-11-27.
+        self._seed_two_records_a()
+        _seed_est(self.uid_a, [{"fund_code": CODE_A, "est_nav": 12.5,
+                                "nav_date": "2026-11-27", "prev_dwjz": 11.5}],
+                  ts=cn(2026, 11, 30, 10, 0).timestamp())
+        with frozen_time(cn(2026, 11, 30, 10, 0)):
+            f = self.ca.get("/api/holdings").json()["funds"][0]
+        self.assertEqual((f["market_value"], f["profit"]), (1875.0, 275.0))
+        self.assertEqual((f["confirmed_nav"], f["confirmed_nav_date"]),
+                         (12.0, "2026-11-27"))
+        self.assertEqual((f["confirmed_amount"], f["confirmed_profit"]),
+                         (1800.0, 200.0))
 
     def test_put_rejects_without_nav_when_recomputing(self):
         hid = _seed_holding(self.uid_a, CODE_A, "2026-11-20", "100", "1000")

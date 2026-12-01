@@ -68,6 +68,26 @@ class HoldingsPageTestCase(unittest.TestCase):
         self.assertIn('method: "PUT"', self.js)
         self.assertIn("dividend_mode: divMode", self.js)
 
+    def test_edit_prefills_confirmed_nav_figures(self):
+        # The edit drawer must prefill from the confirmed-NAV figures,
+        # never the estimate-based card figures: the editable profit
+        # is anchored to the confirmed NAV, and the drawer says so.
+        start = self.js.index("function openHoldAdd")
+        body = self.js[start:self.js.index("function closeHoldAdd", start)]
+        self.assertIn("f.confirmed_amount", body)
+        self.assertIn("f.confirmed_profit", body)
+        self.assertNotIn("f.market_value", body)
+        self.assertNotIn("f.profit", body)
+        self.assertIn('id="hold-add-nav-note"', self.page)
+        self.assertIn("确认净值填写", self.js)
+        self.assertIn("当日预估收益由系统计算，不可修改", self.js)
+
+    def test_edit_repick_removed(self):
+        # Edit fixes the fund: no 换一只 button or repick handler
+        # anywhere on the page (add flow still picks via search).
+        self.assertNotIn("换一只", self.page)
+        self.assertNotIn("hold-add-repick", self.page)
+
     def test_edit_opens_alone_detail_closed(self):
         # The edit drawer opens from the detail drawer; both share
         # .cat-overlay z-index 60 and the detail overlay is later in
