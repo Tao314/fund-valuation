@@ -257,8 +257,8 @@ class TestButtonSystem(unittest.TestCase):
     def test_row_gaps_unified_6px(self):
         # Nav row, sort row, category capsule row, chip rows, detail tabs
         # and admin subtabs all use 6px between buttons (2026-11-30
-        # Tristan: all button gaps 6px); the right-side username / gear
-        # are flex layout, not gaps, and are left alone.
+        # Tristan: all button gaps 6px); the header username / gear row
+        # (.header-user) is also 6px (2026-12-01 header change).
         st = _style(self.html)
         self.assertIn(".toolbar-row1 { display: flex; align-items: center; gap: 6px;", st)
         self.assertIn(".toolbar-row2 { display: flex; align-items: center; gap: 6px;", st)
@@ -271,6 +271,27 @@ class TestButtonSystem(unittest.TestCase):
         self.assertNotIn(".toolbar-row1 { gap: 5px;", st)
         self.assertNotIn(".toolbar-row1 { gap: 4px;", st)
         self.assertNotIn(".toolbar-row1 { display: flex; align-items: center; gap: 8px;", st)
+
+    def test_header_username_and_settings_button(self):
+        # 2026-12-01: username moved out of the nav card into the shared
+        # sticky header, right side, followed by a settings gear button;
+        # title, username and gear share the header row and are vertically
+        # centered. Username appears exactly once in the whole page.
+        h = self.html
+        st = _style(h)
+        header = h[h.index("<header>"):h.index("</header>")]
+        self.assertIn('<span id="userbox"></span>', header)
+        self.assertIn('class="icon-btn" id="header-settings-btn"', header)
+        self.assertIn("<svg", header[header.index("header-settings-btn"):])
+        self.assertIn('$("header-settings-btn").onclick = () => showView("settings");', h)
+        self.assertIn(".header-user { display: inline-flex; align-items: center; gap: 6px;", st)
+        # username style unchanged: blue, 600, 13px, ellipsis
+        self.assertIn("#userbox { flex: none; max-width: 35vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--primary); font-weight: 600; font-size: 13px;", st)
+        self.assertEqual(h.count('id="userbox"'), 1)
+        # toolbar card no longer carries the username
+        toolbar = h[h.index('class="card toolbar-card"'):h.index('id="view-main"')]
+        self.assertNotIn("userbox", toolbar)
+        self.assertNotIn("user-wrap", h)
 
     def test_card_gap_unified_12px(self):
         # Card-to-card gap is 12px everywhere (.card/.fund-card
