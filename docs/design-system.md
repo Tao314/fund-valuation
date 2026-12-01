@@ -62,7 +62,7 @@
 - 三级：透明底，默认灰字 #6B7280（链接类才蓝字 #1D4ED8），13px/500，高 32px，圆角 8px，水平 padding 12px。轻量操作（移除、取消、展开、查看详情）。
 - 危险：实心红 #DC2626 白字，14px/600，高 32px（弹窗内 44px），圆角 8px。**只给真正不可逆的删除**；恢复备份不算不可逆（恢复前自动备份），用普通确认。
 - 选择器：三套同值，按场景分名，不合并（2026-11-30 以估值页为准）：.tab-btn（导航/详情/演变切换）、.chip（排行榜/详情窗口/刷新胶囊）、.cat-pill（分类）；全部高 32px，13px，圆角 8px；选中浅蓝底 #DBEAFE 蓝字 #1D4ED8，未选中浅灰底深字。≤359px 时横向滚动或折行，不许只缩 .tab-btn。（2026-12-01 排序切换「默认顺序 / 按涨跌幅」已删，.selector 与 .sort-toggle 随之删除，估值只留默认顺序。）
-- 图标按钮：40×40px，圆角 8px，图标 18px 灰色 #667085（密码眼睛 .pwd-toggle 从 30×30 改 40×40）；胶囊行里的分类编辑按钮例外：40×32px，与胶囊同高 32px（见十九）。
+- 图标按钮：统一 32×32px，圆角 8px，图标 18px 灰色 #667085；密码眼睛 .pwd-toggle 例外 40×40，贴合 44px 输入框（见十九）。
 - Mini：28px 淘汰，统一 32px 高、12px 字（.btn-secondary.btn-sm 或 .btn-tertiary）。
 - **裸 button 禁令**：所有业务按钮必须显式声明 class（.btn-primary/.btn-secondary/.btn-tertiary/.btn-danger/.icon-btn/.tab-btn/.chip/.cat-pill），基础 button 只负责结构，不再默认一级蓝。
 
@@ -107,7 +107,7 @@
 ## 十二、响应式（小屏）
 
 - 手机优先；不靠缩小字号和触控面积解决拥挤。
-- 图标按钮始终 40×40（胶囊行分类编辑按钮 40×32，见十九），普通按钮 44px，三级/选择器 32px，不因窄屏降低触控高度。
+- 图标按钮统一 32×32（密码眼睛 .pwd-toggle 40×40 例外，见十九），普通按钮 44px，三级/选择器 32px，不因窄屏降低触控高度。
 - 选择器 ≤359px 横向滚动或折行；卡片 360px 以下页面边距可 8px，卡片内 padding 仍 12px；表格优先列表化，必要时横向滚动；重要数字不压到 11px 以下。
 
 ## 十三、22 项审计问题逐条定稿
@@ -144,7 +144,7 @@
 3. **卡片、徽章、选择器**：.card 统一；.cat-drawer 改 12px；.badge 浅底 6px；.ds-badge/.ds-role/.admin-badge 已并入 .badge、.ds-group 已并入 .card（2026-11-30）；999px 逐一检查；四套选择器保留不合并（值同）。
 4. **输入框、横幅、弹窗、空状态**：输入框 44px；新增 .select；统一 .banner；建 Modal/Toast 替换 6 处原生调用；建 .empty-state；统一分隔线与行 padding。
 5. **字号、间距、层级**：搜 10.5/11.5/12.5px 归档；正文颜色、卡片标题、大数字 13/16/20px；行 padding 与模块间距统一 12px。
-6. **全站验收**：无裸 button；常驻页面一级 ≤1 个（条件展开的编辑器内可再有 1 个）；排行榜/搜索添加不再一级蓝；图标按钮全 40×40；四套选择器值全同（按场景分名）；无普通组件 999px；卡片 12px/12px；徽章浅底；报错全 --danger；涨跌仍红涨绿跌；原生 confirm/alert 清零；空状态 .empty-state（列表）/.muted（行内）；颜色全进 Token；≤359px、360px、390px、430px 宽度正常。
+6. **全站验收**：无裸 button；常驻页面一级 ≤1 个（条件展开的编辑器内可再有 1 个）；排行榜/搜索添加不再一级蓝；图标按钮全 32×32（密码眼睛 .pwd-toggle 40×40 例外）；四套选择器值全同（按场景分名）；无普通组件 999px；卡片 12px/12px；徽章浅底；报错全 --danger；涨跌仍红涨绿跌；原生 confirm/alert 清零；空状态 .empty-state（列表）/.muted（行内）；颜色全进 Token；≤359px、360px、390px、430px 宽度正常。
 
 ## 十五、CSS 变量块（可直接抄进 `<style>` 最顶部）
 
@@ -168,7 +168,7 @@
   --space-1: 4px; --space-2: 8px; --space-3: 12px;
   --space-4: 16px; --space-5: 20px; --space-6: 24px;
   --radius-sm: 6px; --radius-md: 8px; --radius-card: 12px; --radius-lg: 16px;
-  --btn-height: 44px; --btn-compact-height: 32px; --icon-btn-size: 40px;
+  --btn-height: 44px; --btn-compact-height: 32px; --icon-btn-size: 32px;
   --selector-height: 32px; --input-height: 44px;
   --page-padding: 12px; --card-padding: 12px; --card-gap: 12px;
   --row-padding-y: 8px; --row-padding-x: 12px;
@@ -199,5 +199,5 @@
 ## 十九、2026-12-01 新增规则（Tristan 定）
 
 1. 设置入口统一用滑块图标（sliders），不用齿轮：页头设置按钮、持仓卡片设置按钮、分类编辑按钮都用同一滑块图标。
-2. 与胶囊同行的图标按钮高度与胶囊一致，都是 32px（分类编辑按钮 40×32）；独立图标按钮仍 40×40。
+2. 图标按钮统一 32×32 正方形、图标 18px：页头设置、分类编辑、持仓卡片、刷新共用同一尺寸；密码眼睛 .pwd-toggle 例外 40×40，贴合 44px 输入框。
 3. 同一行里的文字、图标、按钮、数字垂直居中对齐，不上下错落；同行只有文字时按基线对齐（不同字号的文字共用一条基线才算对齐）。

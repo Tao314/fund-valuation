@@ -13,7 +13,7 @@ Static contract of the served page, no backend change:
   capsules, .cat-pill for categories; all 32px/13px, 8px
   rounded-square, unselected gray, selected light-blue
   var(--primary-bg) + blue var(--primary-text);
-- icon buttons 40x40, 8px; pwd-toggle 40x40;
+- icon buttons 32x32, 8px; pwd-toggle 40x40 (44px input exception);
 - .rk-add is secondary small (no per-row primary); .fc-remove is
   tertiary 13px/32px; inputs 44px; .badge light 12px/6px;
 - no native confirm()/alert()/prompt() anywhere in the served page
@@ -147,10 +147,12 @@ class TestButtonSystem(unittest.TestCase):
 
     def test_icon_buttons_square_gray(self):
         h = self.html
-        self.assertIn("#refresh-btn { width: 40px; height: 40px;", h)
-        # 2026-12-01: capsule-row sliders button is 40x32 to match
-        # .cat-pill (32px); only header/refresh .icon-btn stays 40x40
-        self.assertIn(".cat-edit-btn { flex: none; width: 40px; height: 32px; min-height: 32px;", h)
+        self.assertIn("#refresh-btn { width: 32px; height: 32px;", h)
+        # .hold-gear / header settings inherit plain .icon-btn: 32x32 too
+        self.assertIn(".icon-btn { width: 32px; height: 32px; min-height: 32px;", h)
+        # 2026-12-01: all icon buttons unified 32x32 (sliders/settings/
+        # refresh); only .pwd-toggle stays 40x40 (44px input field)
+        self.assertIn(".cat-edit-btn { flex: none; width: 32px; height: 32px; min-height: 32px;", h)
         # round icon button is gone (50% radius survives only on status dots)
         start = h.index(".cat-edit-btn {")
         self.assertIn("border-radius: 8px;", h[start:start + 300])
@@ -161,7 +163,7 @@ class TestButtonSystem(unittest.TestCase):
         # level with the pills; .cat-pill is 32px tall in code.
         h = self.html
         self.assertIn(".cat-pill { flex: none; min-height: 32px; height: 32px;", h)
-        self.assertIn(".cat-edit-btn { flex: none; width: 40px; height: 32px; min-height: 32px;", h)
+        self.assertIn(".cat-edit-btn { flex: none; width: 32px; height: 32px; min-height: 32px;", h)
 
     def test_rank_add_is_secondary_small(self):
         h = self.html
@@ -332,7 +334,7 @@ class TestButtonSystem(unittest.TestCase):
         # 2026-12-01: every same-row mix of text / icon / button / number
         # is vertically centered (align-items: center), no staggering.
         # Card head (fund name + 20px change + 32px remove; holdings name +
-        # 40px sliders button) was flex-start; module head and evolution
+        # 32px sliders button) was flex-start; module head and evolution
         # version head (heading + 24px badge) were baseline.
         st = _style(self.html)
         self.assertIn(".fund-card .fc-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }", st)
@@ -360,7 +362,9 @@ class TestButtonSystem(unittest.TestCase):
         # the three new rules are in the design spec (section 19)
         spec = (Path(__file__).resolve().parent.parent / "docs" / "design-system.md").read_text(encoding="utf-8")
         self.assertIn("设置入口统一用滑块图标", spec)
-        self.assertIn("与胶囊同行的图标按钮高度与胶囊一致", spec)
+        # 2026-12-01: icon buttons unified 32x32 square (was: capsule-row
+        # button 40x32 to match pill height); pwd-toggle stays 40x40
+        self.assertIn("图标按钮统一 32×32 正方形", spec)
         self.assertIn("垂直居中对齐，不上下错落", spec)
 
 
