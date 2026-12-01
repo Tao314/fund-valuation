@@ -537,6 +537,38 @@ class HoldingsOcrImportTestCase(unittest.TestCase):
             self.assertIn(key, body)
         self.assertIn("失败行已保留", body)
 
+    def test_ocr_import_goes_to_active_category(self):
+        # 2026-12-01: confirming a holdings screenshot import puts
+        # the funds into the category currently selected on the
+        # holdings page (same rule as the watchlist import); 全部 /
+        # 未分组 means ungrouped, so no category call then.
+        start = self.js.index("async function confirmHoldOcr")
+        body = self.js[start:self.js.index("async function deleteHoldRecord", start)]
+        self.assertIn('const targetCat = holdActiveCat ? holdActiveCat : "";', body)
+        self.assertIn('"/api/holdings/" + r.code + "/category"', body)
+        self.assertIn("JSON.stringify({ category: targetCat })", body)
+        self.assertIn("if (targetCat)", body)
+
+    def test_ocr_import_shows_target_category(self):
+        # The review step says which category the batch will land in.
+        self.assertIn('id="hold-ocr-target"', self.page)
+        self.assertIn("将导入到「", self.js)
+        self.assertIn("」分类", self.js)
+        self.assertIn("将导入到「未分组」", self.js)
+
+    def test_ocr_import_category_set_after_create(self):
+        # The category PUT runs after the create POST and before the
+        # row is marked done, so overwrites (already-held funds) get
+        # moved into the target category too; a failed PUT keeps the
+        # row for retry instead of marking it done.
+        start = self.js.index("async function confirmHoldOcr")
+        body = self.js[start:self.js.index("async function deleteHoldRecord", start)]
+        post = body.index('"/api/holdings"')
+        put = body.index("/category")
+        done = body.index("r.done = true")
+        self.assertLess(post, put)
+        self.assertLess(put, done)
+
     def test_ocr_entry_recorded_in_version_notes(self):
         self.assertIn("截图导入", self.page)
         v3 = self.readme[self.readme.index("### v3.0.0"):self.readme.index("### v2.1.0")]

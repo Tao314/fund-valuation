@@ -978,6 +978,7 @@
         </table>
       </div>
       <div class="muted" id="hold-ocr-count" style="margin-top:8px"></div>
+      <div class="muted" id="hold-ocr-target" style="margin-top:4px"></div>
       <div class="row" style="margin-top:12px"><button class="btn-primary" id="hold-ocr-confirm">确认导入</button><button class="secondary" id="hold-ocr-cancel2">取消</button></div>
     </div>
     <div class="err" id="hold-ocr-err"></div>
@@ -3453,9 +3454,17 @@ async function saveHoldAdd() {
 /* ---- holdings screenshot import (v3.0.0): upload -> OCR.space via
    POST /api/holdings/ocr -> review table -> batch create with the same
    POST /api/holdings as the manual add drawer. Nothing is created
-   until the user confirms in the review table. ---- */
+   until the user confirms in the review table. Confirmed rows go
+   into the category currently selected on the holdings page
+   (全部/未分组 = ungrouped). ---- */
 let holdOcrRows = [];
 let holdOcrBusy = false;
+function updateHoldOcrTarget() {
+  // The batch goes into the category currently selected on the
+  // holdings page (same rule as the watchlist import); 全部/未分组
+  // means ungrouped, the same default as a manual add.
+  $("hold-ocr-target").textContent = holdActiveCat ? "将导入到「" + holdActiveCat + "」分类" : "将导入到「未分组」";
+}
 function openHoldOcr() {
   closeHoldDetail();
   holdOcrRows = [];
@@ -3463,6 +3472,7 @@ function openHoldOcr() {
   $("hold-ocr-filename").textContent = "未选择图片";
   $("hold-ocr-err").textContent = "";
   $("hold-ocr-result").textContent = "";
+  updateHoldOcrTarget();
   $("hold-ocr-step1").style.display = "";
   $("hold-ocr-review").style.display = "none";
   $("hold-ocr-overlay").style.display = "";
@@ -3533,6 +3543,7 @@ async function runHoldOcr() {
     $("hold-ocr-step1").style.display = "none";
     $("hold-ocr-review").style.display = "";
     $("hold-ocr-result").textContent = "共识别出 " + funds.length + " 只基金，请逐行核对。";
+    updateHoldOcrTarget();
   } catch (e) { err.textContent = e.message; }
   finally { holdOcrBusy = false; btn.disabled = false; btn.textContent = "开始识别"; }
 }
@@ -3577,11 +3588,15 @@ async function confirmHoldOcr() {
   }
   if (holdOcrBusy) return; holdOcrBusy = true;
   const btn = $("hold-ocr-confirm"); btn.disabled = true; btn.textContent = "导入中…";
+  const targetCat = holdActiveCat ? holdActiveCat : "";
   let okN = 0, failN = 0;
   try {
     for (const r of rows) {
       try {
         await api("/api/holdings", { method: "POST", body: JSON.stringify({ fund_code: r.code, market_value: r.amount, profit: r.profit, holding_days: r.days, dividend_mode: r.div, overwrite: r.has_holdings }) });
+        if (targetCat) {
+          await api("/api/holdings/" + r.code + "/category", { method: "PUT", body: JSON.stringify({ category: targetCat }) });
+        }
         r.done = true; r.checked = false; r.error = ""; okN++;
       } catch (e) { r.error = e.message; failN++; }
     }
