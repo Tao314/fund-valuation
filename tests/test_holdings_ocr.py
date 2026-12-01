@@ -5,9 +5,11 @@ it to OCR.space (key from OCRSPACE_API_KEY env only, never in code),
 and returns the funds found for the frontend review table — nothing
 is created here. The OCR.space call is mocked at the _http_client
 boundary (no network in tests); the parse function is unit-tested
-directly against four layout fixtures (Alipay-style, broker-style,
-plain code+amount list, name-only Alipay list). Name-only
-candidates are resolved by exact-name lookup, mocked here.
+directly against five layout fixtures (Alipay-style, broker-style,
+plain code+amount list, name-only Alipay list, QDII name-only
+Alipay list). Name-only candidates are resolved by name lookup
+(canonical-form match, mocked here; lookup unit tests mock the
+upstream instead).
 """
 import asyncio
 import sqlite3
@@ -94,6 +96,55 @@ ALIPAY_NAME_ONLY_TEXT = """13:00
 占比 14.12%
 +5.38%
 -9,896.87 -12,964.19
+管理组合
+添加资产
+"""
+
+
+# Tristan's real Alipay 全球 screenshot (IMG_5892.png,
+# OCR.space helloworld key, original file uncompressed):
+# 5 QDII funds, names only, no codes. Two of them never
+# anchored before the fix -- 摩根…累计 ends with no class
+# letter, 华夏…（QDII) ends with a paren, not a letter.
+ALIPAY_QDII_TEXT = """15:091
+<
+:!!! 5G 812•
+全球
+全部产品、
+累计收益排序←1←
+占比、
+资产（元）
+日收益
+持有收益
+累计收益
+易方达全球成长精选混合（QDIl）C
+5,294.25
++105.86
+占比3.45%
++2.04%
+-75.75
++574.99
+摩根太平洋科技人民币对冲累计
+7,858.69
+Ett 5.12%
+0.00
+0.00%
+-2,641.31 -2,641.31
+天弘全球高端制造混合（QDIl）C
+14,956.84
++1,094.38 - 7,743.16 - 7,743.16
+Ett 9.75%
++7.89%
+富国全球科技互联网股票（QDIl）C
+12,723.09
++456.92 -7,847.01 -7,847.01
+Ett 8.29%
++3.73%
+华夏移动互联灵活配置混合（QDII）
+19,913.59
++800.33 -8,092.94 -8,092.94
+占比 12.98%
++4.19%
 管理组合
 添加资产
 """
@@ -278,6 +329,28 @@ class OcrHoldingsTestCase(unittest.TestCase):
             {"name": "财通品质甄选混合C", "amount": "21610.67", "profit": "-9896.87"},
         ])
 
+    def test_parse_alipay_qdii_name_only(self):
+        # Tristan's real Alipay 全球 screenshot: all 5 funds have
+        # names but no codes. Before the fix only 3 anchored (and
+        # two of those stole the neighbour's amount: 易方达 read
+        # 摩根's 7,858.69, 富国 read 华夏's 19,913.59); 摩根 and
+        # 华夏 never anchored at all and were silently dropped.
+        funds, ignored, named = app._parse_ocr_holdings(ALIPAY_QDII_TEXT)
+        self.assertEqual(funds, [])
+        self.assertEqual(ignored, 0)
+        self.assertEqual(named, [
+            {"name": "易方达全球成长精选混合（QDIl）C", "amount": "5294.25",
+             "profit": "-75.75"},
+            {"name": "摩根太平洋科技人民币对冲累计", "amount": "7858.69",
+             "profit": "-2641.31"},
+            {"name": "天弘全球高端制造混合（QDIl）C", "amount": "14956.84",
+             "profit": "-7743.16"},
+            {"name": "富国全球科技互联网股票（QDIl）C", "amount": "12723.09",
+             "profit": "-7847.01"},
+            {"name": "华夏移动互联灵活配置混合（QDII）", "amount": "19913.59",
+             "profit": "-8092.94"},
+        ])
+
     def test_parse_zero_amount_cleared(self):
         funds, ignored, named = app._parse_ocr_holdings(
             "浦银周期优选混合C\n0.00\n清仓\n0.00\n0.00-2,593.80\n")
@@ -375,6 +448,57 @@ class OcrHoldingsTestCase(unittest.TestCase):
             "中信保诚稳悦债券C", "泰康香港银行指数C",
             "易方达科益混合C", "财通品质甄选混合C"])
 
+    def test_ocr_qdii_names_resolve_end_to_end(self):
+        # The full QDII screenshot through the real parse + lookup
+        # path (upstream mocked with realistic Eastmoney rows):
+        # all 5 resolve, nothing lands in ignored_names.
+        async def _qdii_upstream(url, *a, **k):
+            return _FakeUpstreamResp({"Datas": [
+                {"CODE": "012922",
+                 "NAME": "易方达全球成长精选混合(QDII)人民币C",
+                 "CATEGORY": 700},
+                {"CODE": "012923",
+                 "NAME": "易方达全球成长精选混合(QDII)美元现汇C",
+                 "CATEGORY": 700},
+                {"CODE": "968061", "NAME": "摩根太平洋科技人民币对冲",
+                 "CATEGORY": 780},
+                {"CODE": "016665", "NAME": "天弘全球高端制造混合(QDII)C",
+                 "CATEGORY": 700},
+                {"CODE": "022184", "NAME": "富国全球科技互联网股票(QDII)C",
+                 "CATEGORY": 700},
+                {"CODE": "002891", "NAME": "华夏移动互联混合人民币",
+                 "CATEGORY": 700},
+                {"CODE": "002892", "NAME": "华夏移动互联混合美元现汇",
+                 "CATEGORY": 700},
+            ]})
+        fake = _FakeOcrClient(resp=_ocr_ok(ALIPAY_QDII_TEXT))
+        with self._mock_ocr(fake), patch.object(
+                app, "upstream_get", _qdii_upstream):
+            r = self._post_ocr()
+        self.assertEqual(r.status_code, 200, r.text)
+        body = r.json()
+        self.assertEqual(body["ignored"], 0)
+        self.assertEqual(body["ignored_names"], [])
+        self.assertEqual(body["funds"], [
+            {"fund_code": "012922",
+             "name": "易方达全球成长精选混合（QDIl）C",
+             "amount": "5294.25", "profit": "-75.75", "has_holdings": False},
+            {"fund_code": "968061", "name": "摩根太平洋科技人民币对冲累计",
+             "amount": "7858.69", "profit": "-2641.31", "has_holdings": False},
+            {"fund_code": "016665",
+             "name": "天弘全球高端制造混合（QDIl）C",
+             "amount": "14956.84", "profit": "-7743.16",
+             "has_holdings": False},
+            {"fund_code": "022184",
+             "name": "富国全球科技互联网股票（QDIl）C",
+             "amount": "12723.09", "profit": "-7847.01",
+             "has_holdings": False},
+            {"fund_code": "002891",
+             "name": "华夏移动互联灵活配置混合（QDII）",
+             "amount": "19913.59", "profit": "-8092.94",
+             "has_holdings": False},
+        ])
+
     # -- name lookup ---------------------------------------------------
     def test_lookup_code_by_name_exact_match(self):
         async def _fake_upstream(url, *a, **k):
@@ -398,6 +522,73 @@ class OcrHoldingsTestCase(unittest.TestCase):
         with patch.object(app, "upstream_get", _boom):
             self.assertIsNone(asyncio.run(
                 app._ocr_lookup_code_by_name("中信保诚稳悦债券C")))
+
+    def test_lookup_normalizes_fullwidth_and_qdil(self):
+        # OCR reads （QDII) as （QDIl) (lowercase L) with full-width
+        # brackets; Eastmoney spells it (QDII). Strict pass must
+        # still match.
+        async def _fake_upstream(url, *a, **k):
+            return _FakeUpstreamResp({"Datas": [
+                {"CODE": "016665", "NAME": "天弘全球高端制造混合(QDII)C",
+                 "CATEGORY": 700},
+            ]})
+        with patch.object(app, "upstream_get", _fake_upstream):
+            self.assertEqual(asyncio.run(app._ocr_lookup_code_by_name(
+                "天弘全球高端制造混合（QDIl）C")), "016665")
+
+    def test_lookup_strips_trailing_leiji(self):
+        # Alipay appends 累计 to the Morgan fund's display name;
+        # the official name has none.
+        async def _fake_upstream(url, *a, **k):
+            return _FakeUpstreamResp({"Datas": [
+                {"CODE": "968061", "NAME": "摩根太平洋科技人民币对冲",
+                 "CATEGORY": 780},
+            ]})
+        with patch.object(app, "upstream_get", _fake_upstream):
+            self.assertEqual(asyncio.run(app._ocr_lookup_code_by_name(
+                "摩根太平洋科技人民币对冲累计")), "968061")
+
+    def test_lookup_loose_prefers_rmb_share(self):
+        # Display names omit the currency: 易方达…(QDII)C matches
+        # both 人民币C and 美元现汇C loosely; RMB wins.
+        async def _fake_upstream(url, *a, **k):
+            return _FakeUpstreamResp({"Datas": [
+                {"CODE": "012923",
+                 "NAME": "易方达全球成长精选混合(QDII)美元现汇C",
+                 "CATEGORY": 700},
+                {"CODE": "012922",
+                 "NAME": "易方达全球成长精选混合(QDII)人民币C",
+                 "CATEGORY": 700},
+            ]})
+        with patch.object(app, "upstream_get", _fake_upstream):
+            self.assertEqual(asyncio.run(app._ocr_lookup_code_by_name(
+                "易方达全球成长精选混合（QDII）C")), "012922")
+
+    def test_lookup_loose_drops_type_word(self):
+        # 华夏's display name inserts 灵活配置 and (QDII), neither
+        # in the official name 华夏移动互联混合人民币.
+        async def _fake_upstream(url, *a, **k):
+            return _FakeUpstreamResp({"Datas": [
+                {"CODE": "002892", "NAME": "华夏移动互联混合美元现汇",
+                 "CATEGORY": 700},
+                {"CODE": "002891", "NAME": "华夏移动互联混合人民币",
+                 "CATEGORY": 700},
+            ]})
+        with patch.object(app, "upstream_get", _fake_upstream):
+            self.assertEqual(asyncio.run(app._ocr_lookup_code_by_name(
+                "华夏移动互联灵活配置混合（QDII）")), "002891")
+
+    def test_ocr_norm_name(self):
+        self.assertEqual(app._ocr_norm_name("天弘全球高端制造混合（QDIl）C"),
+                         "天弘全球高端制造混合(QDII)C")
+        self.assertEqual(app._ocr_norm_name("摩根太平洋科技人民币对冲累计"),
+                         "摩根太平洋科技人民币对冲")
+        self.assertEqual(app._ocr_norm_name(
+            "易方达全球成长精选混合（QDII）C", loose=True),
+            "易方达全球成长精选混合C")
+        self.assertEqual(app._ocr_norm_name(
+            "华夏移动互联灵活配置混合（QDII）", loose=True),
+            "华夏移动互联混合")
 
     # -- endpoint: errors --------------------------------------------
     def test_ocr_missing_key_503(self):

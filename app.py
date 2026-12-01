@@ -22,6 +22,7 @@ import shutil
 import smtplib
 import sqlite3
 import time
+import unicodedata
 from email.message import EmailMessage
 from contextlib import asynccontextmanager, contextmanager
 from typing import Optional
@@ -5609,16 +5610,25 @@ def _ocr_name_line(line: str) -> str:
     fund-name line: the cleaned name must end in a share-class
     letter (A/C/...) and hold at least 3 CJK chars, so header lines
     (资产 / 占比 / 管理组合 / ...) and stray tokens (5G) never
-    match. Used for screenshots that show names but no codes
-    (Alipay holdings lists); the code is resolved later by
-    exact-name lookup.
+    match. Two bare-name shapes are also accepted, because Alipay
+    shows some funds without a class letter: a name ending in a
+    close paren (华夏移动互联灵活配置混合（QDII）, >= 6 CJK, no
+    digits, so 资产（元） never matches) and a long pure-CJK line
+    (摩根太平洋科技人民币对冲累计, >= 8 CJK). Used for screenshots
+    that show names but no codes (Alipay holdings lists); the code
+    is resolved later by name lookup.
     """
     name = _ocr_name(line.replace("清仓", " "))
-    if not name or not re.search(r"[A-Za-z]$", name):
+    if not name:
         return ""
-    if len(re.findall(r"[\u4e00-\u9fff]", name)) < 3:
-        return ""
-    return name
+    cjk = len(re.findall(r"[\u4e00-\u9fff]", name))
+    if re.search(r"[A-Za-z]$", name):
+        return name if cjk >= 3 else ""
+    if name.endswith(("）", ")")) and cjk >= 6 and not re.search(r"\d", name):
+        return name
+    if re.fullmatch(r"[\u4e00-\u9fff]{8,}", name):
+        return name
+    return ""
 
 
 def _parse_ocr_holdings(text: str):
@@ -5636,7 +5646,7 @@ def _parse_ocr_holdings(text: str):
     block (or on the line directly above it) and duplicate codes /
     names are dropped and counted in ``ignored``. ``named`` holds
     name-only candidates (name / amount / profit, no code yet) for
-    the caller to resolve by exact-name lookup. Names come from the
+    the caller to resolve by name lookup. Names come from the
     code line with numbers stripped.
     """
     lines = (text or "").translate(_OCR_FULLWIDTH).splitlines()
@@ -5684,12 +5694,36 @@ def _parse_ocr_holdings(text: str):
     return funds, ignored, named
 
 
+def _ocr_norm_name(name: str, loose: bool = False) -> str:
+    """Canonical form for comparing an OCR fund name with an
+    Eastmoney NAME. NFKC folds full-width brackets/letters to
+    half-width, spaces go, OCR's 'QDIl' (lowercase L for capital
+    I) becomes 'QDII', and a trailing '累计' (Alipay's
+    accumulation-share suffix, not part of the official name) is
+    dropped. The loose form additionally drops currency and
+    fund-type qualifiers (人民币 / 美元… / 灵活配置 / (QDII))
+    that Alipay's display names sometimes omit or add, so a
+    display name can still resolve to its official name."""
+    s = unicodedata.normalize("NFKC", name or "")
+    s = re.sub(r"\s+", "", s)
+    s = s.replace("QDIl", "QDII")
+    if s.endswith("累计"):
+        s = s[:-2]
+    if loose:
+        for tok in ("美元现汇", "美元现钞", "人民币", "美元", "灵活配置", "(QDII)"):
+            s = s.replace(tok, "")
+    return s
+
+
 async def _ocr_lookup_code_by_name(name: str):
-    """Fund code for an exact fund NAME via Eastmoney FundSearchAPI,
-    or None when no exact match is a fund (or the service errors).
-    Used by the OCR import for screenshots that show names but no
-    codes: the name is resolved here, in the endpoint, never inside
-    the sync parser."""
+    """Fund code for a fund NAME via Eastmoney FundSearchAPI, or
+    None when no match is a fund (or the service errors). The OCR
+    name is compared in canonical form (see _ocr_norm_name), first
+    strictly, then loosely with currency/type qualifiers dropped;
+    when the loose pass matches several share classes, the RMB
+    one wins (the usual Alipay holding). Used by the OCR import
+    for screenshots that show names but no codes: the name is
+    resolved here, in the endpoint, never inside the sync parser."""
     from urllib.parse import quote
     try:
         resp = await upstream_get(
@@ -5698,10 +5732,21 @@ async def _ocr_lookup_code_by_name(name: str):
         data = resp.json()
     except Exception:
         return None
-    for d in data.get("Datas", []):
-        if d.get("NAME") == name and d.get("CODE") and _is_fund_entry(d):
+    cands = [d for d in data.get("Datas", [])
+             if d.get("CODE") and _is_fund_entry(d)]
+    want = _ocr_norm_name(name)
+    for d in cands:
+        if _ocr_norm_name(d.get("NAME")) == want:
             return d["CODE"]
-    return None
+    want_loose = _ocr_norm_name(name, loose=True)
+    loose = [d for d in cands
+             if _ocr_norm_name(d.get("NAME"), loose=True) == want_loose]
+    if not loose:
+        return None
+    for d in loose:
+        if "人民币" in (d.get("NAME") or ""):
+            return d["CODE"]
+    return loose[0]["CODE"]
 
 
 async def _ocrspace_text(raw: bytes, filename: str, content_type: str) -> str:
