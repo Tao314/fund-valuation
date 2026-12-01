@@ -185,8 +185,8 @@
   .group-title .gt-name { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; color: var(--text-primary); line-height: 22px; letter-spacing: .5px; word-break: normal; overflow-wrap: break-word; }
   .group-title .gt-stats { font-size: 12px; font-weight: 500; color: var(--text-secondary); white-space: nowrap; flex: none; font-variant-numeric: tabular-nums; }
   .group-title .gt-stats .up, .group-title .gt-stats .down, .group-title .gt-stats .flat { font-weight: 500; font-size: 12px; }
-  .fund-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 1px 2px rgba(16,24,40,.04); padding: 12px; margin-bottom: 12px; transition: box-shadow 1s; overflow: hidden; }
-  .fund-card.changed { box-shadow: inset 3px 0 0 var(--warning), 0 1px 2px rgba(16,24,40,.04); }
+  .fund-card { background: var(--bg-card); border: 1px solid #D0D5DD; border-radius: 12px; box-shadow: 0 1px 3px rgba(52,64,80,0.06); padding: 12px; margin-bottom: 12px; transition: box-shadow 1s; overflow: hidden; }
+  .fund-card.changed { box-shadow: inset 3px 0 0 var(--warning), 0 1px 3px rgba(52,64,80,0.06); }
   .fund-card .fc-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
   .fund-card .fc-name { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; line-height: 1.35; word-break: normal; overflow-wrap: break-word; }
   .fund-card .fc-chg { font-size: 20px; font-weight: 700; white-space: nowrap; flex-shrink: 0; }
@@ -204,9 +204,9 @@
   .fund-card .fc-row .up, .fund-card .fc-row .down, .fund-card .fc-row .flat { font-size: 13px; font-weight: 500; }
   .fund-card .fc-row-prev .fc-val { font-size: 13px; font-weight: 400; color: #344054; }
   .fund-card .fc-row-diff { border-top: 1px solid var(--border); padding-top: 6px; font-size: 12px; }
-  .fund-card .fc-row-today { background: var(--primary-bg); border-radius: 8px; padding: 6px 8px; margin-left: -8px; margin-right: -8px; }
-  .fund-card .fc-row-today .fc-label { font-weight: 600; color: #344054; }
-  .fund-card .fc-row-today .fc-val b { font-size: 16px; font-weight: 700; }
+  #fund-cards .fund-card .fc-meta { margin-top: 6px; }
+  #fund-cards .fund-card .fc-meta + .fc-row { margin-top: 10px; }
+  #fund-cards .fund-card .fc-meta + .fc-row .fc-val b { font-weight: 700; }
   .fund-card .fc-row-diff .fc-diff { font-size: 12px; font-weight: 500; color: #344054; }
   .fund-card .fc-status { font-size: 11px; color: var(--text-muted); font-weight: 400; margin-left: 6px; white-space: nowrap; }
   .fund-card .fc-remove { font-size: 13px; font-weight: 500; color: var(--text-secondary); background: transparent; border: none; padding: 0 12px; margin-left: 4px; cursor: pointer; white-space: nowrap; flex-shrink: 0; min-height: 32px; height: 32px; border-radius: 8px; }
@@ -214,7 +214,7 @@
   .fund-card .fc-code { font-size: 11px; color: var(--text-muted); font-weight: 400; margin-left: 6px; white-space: nowrap; }
   .fund-card .fc-code-status { white-space: nowrap; }
   .fund-card .fc-state { font-size: 11px; color: var(--text-muted); font-weight: 400; margin-left: 4px; white-space: nowrap; }
-  .fund-card .fc-pub { font-size: 11px; color: var(--text-muted); font-weight: 400; margin-left: 4px; white-space: nowrap; }
+  .fund-card .fc-pub { display: inline-block; font-size: 12px; color: var(--primary); background: var(--primary-bg); font-weight: 600; line-height: 1.5; padding: 2px 6px; border-radius: 8px; margin-left: 4px; white-space: nowrap; }
   .fund-card .fc-diff { font-size: 11px; color: var(--text-muted); }
   .fund-card .fc-spark { position: relative; margin-top: 8px; }
   .fund-card .fc-spark svg { display: block; width: 100%; height: 80px; }
@@ -3917,23 +3917,23 @@ function renderFunds(data) {
         ? `<div class="fc-row"><span class="fc-label fc-note">${noStockNote(f)}</span></div>`
         : f.no_stock_holdings
         // Bond/money funds: NAV rows only, no estimate, no curve.
-        ? `<div class="fc-row fc-row-today"><span class="fc-label">${navLabel}</span><span class="fc-val"><b>${f.dwjz ?? "-"}</b>${published ? ` ${fmtPct(f.jzzzl)}<span class="fc-pub">已确认</span>` : ""}</span></div>
+        ? `<div class="fc-row"><span class="fc-label">${navLabel}</span><span class="fc-val"><b>${f.dwjz ?? "-"}</b>${published ? ` ${fmtPct(f.jzzzl)}<span class="fc-pub">已确认</span>` : ""}</span></div>
         ${prevRow}
         <div class="fc-row"><span class="fc-label fc-note">${noStockNote(f)}</span></div>`
         : f.cn_preopen
         // Pre-open (CN trading morning, no US holdings): the backend sends
         // no estimate — yesterday's NAV only, never a beta-shifted 0.00%.
-        ? `<div class="fc-row fc-row-today"><span class="fc-label">${navLabel}</span><span class="fc-val"><b>${f.dwjz ?? "-"}</b>${published ? ` ${fmtPct(f.jzzzl)}<span class="fc-pub">已确认</span>` : ""}</span></div>
+        ? `<div class="fc-row"><span class="fc-label">${navLabel}</span><span class="fc-val"><b>${f.dwjz ?? "-"}</b>${published ? ` ${fmtPct(f.jzzzl)}<span class="fc-pub">已确认</span>` : ""}</span></div>
         ${prevRow}
         <div class="fc-row"><span class="fc-label fc-note">未开盘·暂无估值</span></div>`
         : (published && !live)
-        ? `<div class="fc-row fc-row-today"><span class="fc-label">${navLabel}</span><span class="fc-val"><b>${f.dwjz ?? "-"}</b> ${fmtPct(f.jzzzl)}<span class="fc-pub">已确认</span></span></div>
+        ? `<div class="fc-row"><span class="fc-label">${navLabel}</span><span class="fc-val"><b>${f.dwjz ?? "-"}</b> ${fmtPct(f.jzzzl)}<span class="fc-pub">已确认</span></span></div>
         ${prevRow}
         <div class="fc-row"><span class="fc-label">${estLabel}</span><span class="fc-val"><b>${estNavFromPrev(f)}</b> ${fmtPct(f.est_change_pct)}<span class="fc-state">预估</span></span></div>
         ${extRow(f, true)}
         ${(() => { const t = todayStr(); const showDiff = f.jzzzl != null && (f.nav_date === t || f.nav_date === prevTradingDay(t)); return showDiff ? `<div class="fc-row fc-row-diff"><span class="fc-label">估值偏差</span><span class="fc-val fc-diff">${fmtDiff(estDiff(f))}</span></div>` : ""; })()}`
         : published
-        ? `<div class="fc-row fc-row-today"><span class="fc-label">${navLabel}</span><span class="fc-val"><b>${f.dwjz ?? "-"}</b> ${fmtPct(f.jzzzl)}<span class="fc-pub">已确认</span></span></div>
+        ? `<div class="fc-row"><span class="fc-label">${navLabel}</span><span class="fc-val"><b>${f.dwjz ?? "-"}</b> ${fmtPct(f.jzzzl)}<span class="fc-pub">已确认</span></span></div>
         ${prevRow}
         <div class="fc-row"><span class="fc-label">${estLabel}</span><span class="fc-val"><b>${f.est_nav ?? "-"}</b> ${fmtPct(f.est_change_pct)}<span class="fc-state" data-code="${f.fund_code}">${st.state}</span></span></div>
         ${extRow(f, false)}`
