@@ -935,7 +935,7 @@
 <div class="cat-overlay" id="cat-overlay" style="display:none">
   <div class="cat-drawer" role="dialog" aria-label="编辑分类">
     <div class="cat-drawer-head"><h3 style="margin:0">编辑分类</h3><button class="tertiary" id="cat-drawer-close" aria-label="关闭">✕</button></div>
-    <div class="muted" style="margin:6px 0 4px">拖动 ⋮⋮ 或点 ↑ ↓ 调整顺序，点名字改名；「全部」固定在最前，不可编辑。</div>
+    <div class="muted" id="cat-drawer-hint" style="margin:6px 0 4px">拖动 ⋮⋮ 或点 ↑ ↓ 调整顺序，点名字改名；「全部」固定在最前，不可编辑。</div>
     <div class="cat-draft-row"><span class="cat-drag" aria-hidden="true">⋮⋮</span><span class="cat-fixed-name">全部</span><span class="muted" id="cat-all-count"></span><span class="muted" style="margin-left:auto">固定</span></div>
     <div id="cat-draft-list"></div>
     <div class="row" style="margin-top:10px"><input id="cat-new-name" placeholder="新分类名（最多 20 字）" maxlength="20"><button class="secondary" id="cat-add-btn" style="flex:none">＋ 新增分类</button></div>
@@ -3102,10 +3102,10 @@ $("hold-cat-pills").addEventListener("click", e => {
   saveHoldActiveCat();
   if (holdingsData) renderHoldings(holdingsData);  // local re-render only, no refetch
 });
-$("hold-cat-edit-btn").onclick = openCatDrawer;  // same shared category editor drawer as the valuation page
+$("hold-cat-edit-btn").onclick = () => openCatDrawer("holdings");  // same shared drawer, holdings-scoped list + counts
 
 function fmtYuan(v) { if (v == null) return "--"; return "¥" + Number(v).toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
-function fmtYuanSigned(v) { if (v == null) return "--"; const s = (v > 0 ? "+" : "") + "¥" + Math.abs(v).toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); return `<span class="${v > 0 ? "up" : v < 0 ? "down" : "flat"}">${s}</span>`; }
+function fmtYuanSigned(v) { if (v == null) return "--"; const s = (v > 0 ? "+" : v < 0 ? "-" : "") + "¥" + Math.abs(v).toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); return `<span class="${v > 0 ? "up" : v < 0 ? "down" : "flat"}">${s}</span>`; }
 function fmtPctPlain(v) { if (v == null) return "--"; const s = (v > 0 ? "+" : "") + v.toFixed(2) + "%"; return `<span class="${v > 0 ? "up" : v < 0 ? "down" : "flat"}">${s}</span>`; }
 async function loadHoldings() {
   if (holdLoading) return; holdLoading = true;
@@ -3711,6 +3711,15 @@ if (window.visualViewport) {
 
 /* ---- category editor drawer (draft + save; same /api/categories APIs) ---- */
 let catDraft = [], catDraftOrig = [];
+let catDrawerSource = "valuation";  // "valuation" | "holdings": same shared
+// drawer + same category data, only the listed rows and the counts differ
+let catDrawerVisible = null;  // null = all draft rows; else Set of draft keys shown
+function holdCatCounts() {
+  // holdings-scoped counts: only categories that actually hold funds
+  const counts = {}; let total = 0, uncat = 0;
+  (holdingsData ? holdingsData.funds || [] : []).forEach(f => { total++; const c = f.group_id || ""; if (c) counts[c] = (counts[c] || 0) + 1; else uncat++; });
+  return { counts, total, uncat };
+}
 function validateCatName(name, others) {
   if (!name) return "分类名不能为空";
   if (name.length > 20) return "分类名最多 20 个字符";
@@ -3718,12 +3727,27 @@ function validateCatName(name, others) {
   if (others.includes(name)) return "分类「" + name + "」已存在";
   return "";
 }
-function openCatDrawer() {
+function openCatDrawer(source) {
+  catDrawerSource = source === "holdings" ? "holdings" : "valuation";
   const d = window.estimateData || { funds: [], categories: [] };
   const cats = d.categories || [];
   catDraftOrig = cats.map((name, i) => ({ key: "c" + i, name }));
   catDraft = catDraftOrig.map(o => ({ ...o }));
-  const { total, uncat } = catCounts(d);
+  let total, uncat;
+  if (catDrawerSource === "holdings" && holdingsData) {
+    // holdings scope: list only categories with holdings; counts are
+    // holdings funds ("全球" with no holdings never appears here).
+    const hc = holdCatCounts();
+    total = hc.total; uncat = hc.uncat;
+    catDrawerVisible = new Set(catDraft.filter(x => hc.counts[x.name]).map(x => x.key));
+  } else {
+    const vc = catCounts(d);
+    total = vc.total; uncat = vc.uncat;
+    catDrawerVisible = null;
+  }
+  $("cat-drawer-hint").textContent = catDrawerSource === "holdings"
+    ? "仅显示有持仓的分类；拖动 ⋮⋮ 或点 ↑ ↓ 调整顺序，点名字改名；「全部」固定在最前，不可编辑。"
+    : "拖动 ⋮⋮ 或点 ↑ ↓ 调整顺序，点名字改名；「全部」固定在最前，不可编辑。";
   $("cat-all-count").textContent = total + "只";
   $("cat-uncat-note").textContent = (uncat ? "未分组 " + uncat + "只；" : "") + "删除分类后，该分类下的基金会回到「未分组」，基金不会被删除。";
   $("cat-new-name").value = "";
@@ -3732,15 +3756,31 @@ function openCatDrawer() {
   $("cat-overlay").style.display = "";
 }
 function closeCatDrawer() { $("cat-overlay").style.display = "none"; }
+function visibleDraftIdxs() {
+  return catDraft.map((it, i) => i).filter(i => !catDrawerVisible || catDrawerVisible.has(catDraft[i].key));
+}
+function moveVisible(fromPos, toPos) {
+  // reorder only within the visible subsequence; hidden rows keep
+  // their slots, so the shared order is never disturbed by filtering
+  const idxs = visibleDraftIdxs();
+  const items = idxs.map(i => catDraft[i]);
+  const [it] = items.splice(fromPos, 1);
+  items.splice(toPos, 0, it);
+  idxs.forEach((draftIdx, k) => { catDraft[draftIdx] = items[k]; });
+  renderCatDraft();
+}
 function renderCatDraft() {
-  $("cat-draft-list").innerHTML = catDraft.length ? catDraft.map((it, i) =>
-    `<div class="cat-draft-row" draggable="true" data-idx="${i}">
+  const idxs = visibleDraftIdxs();
+  $("cat-draft-list").innerHTML = idxs.length ? idxs.map((draftIdx, visPos) => {
+    const it = catDraft[draftIdx];
+    return `<div class="cat-draft-row" draggable="true" data-idx="${draftIdx}">
        <span class="cat-drag" title="拖动排序">⋮⋮</span>
-       <input class="cat-draft-name" data-idx="${i}" value="${esc(it.name)}" maxlength="20" title="点击改名">
-       <button class="btn-secondary btn-sm" data-act="up" data-idx="${i}" ${i === 0 ? "disabled" : ""}>↑</button>
-       <button class="btn-secondary btn-sm" data-act="down" data-idx="${i}" ${i === catDraft.length - 1 ? "disabled" : ""}>↓</button>
-       <button class="btn-tertiary" data-act="del" data-idx="${i}">删除</button>
-     </div>`).join("") : '<div class="muted" style="padding:8px 0">暂无分类，在下方添加。</div>';
+       <input class="cat-draft-name" data-idx="${draftIdx}" value="${esc(it.name)}" maxlength="20" title="点击改名">
+       <button class="btn-secondary btn-sm" data-act="up" data-idx="${draftIdx}" ${visPos === 0 ? "disabled" : ""}>↑</button>
+       <button class="btn-secondary btn-sm" data-act="down" data-idx="${draftIdx}" ${visPos === idxs.length - 1 ? "disabled" : ""}>↓</button>
+       <button class="btn-tertiary" data-act="del" data-idx="${draftIdx}">删除</button>
+     </div>`;
+  }).join("") : '<div class="muted" style="padding:8px 0">' + (catDrawerSource === "holdings" ? "暂无有持仓的分类，在下方添加。" : "暂无分类，在下方添加。") + '</div>';
 }
 $("cat-draft-list").addEventListener("input", e => {
   const inp = e.target.closest(".cat-draft-name"); if (!inp) return;
@@ -3749,15 +3789,19 @@ $("cat-draft-list").addEventListener("input", e => {
 $("cat-draft-list").addEventListener("click", e => {
   const b = e.target.closest("button[data-act]"); if (!b) return;
   const i = +b.dataset.idx, act = b.dataset.act;
-  if (act === "up" && i > 0) [catDraft[i - 1], catDraft[i]] = [catDraft[i], catDraft[i - 1]];
-  if (act === "down" && i < catDraft.length - 1) [catDraft[i + 1], catDraft[i]] = [catDraft[i], catDraft[i + 1]];
-  if (act === "del") catDraft.splice(i, 1);
+  if (act === "up" || act === "down") {
+    const idxs = visibleDraftIdxs(); const pos = idxs.indexOf(i);
+    const to = act === "up" ? pos - 1 : pos + 1;
+    if (pos >= 0 && to >= 0 && to < idxs.length) moveVisible(pos, to);  // re-renders
+    return;
+  }
+  if (act === "del") { const key = catDraft[i] && catDraft[i].key; catDraft.splice(i, 1); if (catDrawerVisible && key) catDrawerVisible.delete(key); }
   renderCatDraft();
 });
 let _dragIdx = null;
 $("cat-draft-list").addEventListener("dragstart", e => { const r = e.target.closest(".cat-draft-row"); if (!r) return; _dragIdx = +r.dataset.idx; e.dataTransfer.effectAllowed = "move"; try { e.dataTransfer.setData("text/plain", String(_dragIdx)); } catch (err) {} });
 $("cat-draft-list").addEventListener("dragover", e => { if (_dragIdx === null) return; e.preventDefault(); });
-$("cat-draft-list").addEventListener("drop", e => { const r = e.target.closest(".cat-draft-row"); if (!r || _dragIdx === null) return; e.preventDefault(); const to = +r.dataset.idx; if (to !== _dragIdx) { const [it] = catDraft.splice(_dragIdx, 1); catDraft.splice(to, 0, it); } _dragIdx = null; renderCatDraft(); });
+$("cat-draft-list").addEventListener("drop", e => { const r = e.target.closest(".cat-draft-row"); if (!r || _dragIdx === null) return; e.preventDefault(); const idxs = visibleDraftIdxs(); const from = idxs.indexOf(_dragIdx); const to = idxs.indexOf(+r.dataset.idx); if (from >= 0 && to >= 0 && from !== to) moveVisible(from, to); _dragIdx = null; renderCatDraft(); });
 $("cat-draft-list").addEventListener("dragend", () => { _dragIdx = null; });
 $("cat-add-btn").onclick = () => {
   const inp = $("cat-new-name"), err = $("cat-drawer-err");
@@ -3765,13 +3809,15 @@ $("cat-add-btn").onclick = () => {
   const bad = validateCatName(name, catDraft.map(d => d.name));
   if (bad) { err.textContent = bad; return; }
   err.textContent = "";
-  catDraft.push({ key: "n" + Date.now() + Math.floor(Math.random() * 1000), name });
+  const newKey = "n" + Date.now() + Math.floor(Math.random() * 1000);
+  catDraft.push({ key: newKey, name });
+  if (catDrawerVisible) catDrawerVisible.add(newKey);
   inp.value = ""; renderCatDraft();
   const rows = document.querySelectorAll("#cat-draft-list .cat-draft-name");
   if (rows.length) rows[rows.length - 1].focus();
 };
 $("cat-new-name").addEventListener("keydown", e => { if (e.key === "Enter") $("cat-add-btn").click(); });
-$("cat-edit-btn").onclick = openCatDrawer;
+$("cat-edit-btn").onclick = () => openCatDrawer("valuation");
 $("cat-cancel-btn").onclick = closeCatDrawer;
 $("cat-drawer-close").onclick = closeCatDrawer;
 $("cat-overlay").addEventListener("click", e => { if (e.target === $("cat-overlay")) closeCatDrawer(); });
@@ -3809,7 +3855,7 @@ $("cat-save-btn").onclick = async () => {
 
   } catch (e) {
     try { await loadEstimates(); } catch (_) {}
-    openCatDrawer();  // rebuild draft from server truth
+    openCatDrawer(catDrawerSource);  // rebuild draft from server truth, same page scope
     err.textContent = "保存失败：" + e.message + "，已按服务器最新状态恢复，请重试";
   } finally { btn.disabled = false; }
 };

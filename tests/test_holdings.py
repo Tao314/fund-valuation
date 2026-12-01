@@ -326,7 +326,7 @@ class HoldingsTestCase(unittest.TestCase):
         self.assertEqual(s["total_cost"], 1600)
         self.assertEqual(s["total_profit"], 275.0)
         self.assertEqual(s["total_profit_rate"], 17.19)
-        self.assertEqual(s["total_day_profit"], 150.0)
+        self.assertEqual(s["total_day_profit"], 75.0)
         self.assertEqual((s["fund_count"], s["valued_fund_count"],
                           s["pending_fund_count"]), (2, 1, 1))
 
@@ -618,13 +618,15 @@ class HoldingsTestCase(unittest.TestCase):
         self.assertEqual(f["market_value"], 1875.0)
         self.assertEqual(f["profit"], 275.0)
         self.assertEqual(f["profit_rate"], 17.19)
-        self.assertEqual(f["day_profit"], 150.0)
+        # Day P&L anchors to the latest official NAV (12.0), not to
+        # prev_dwjz (11.5): 150 x (12.5 - 12.0) = 75.
+        self.assertEqual(f["day_profit"], 75.0)
         self.assertEqual(f["holding_days"], 10)
         self.assertEqual(s["total_market_value"], 1875.0)
         self.assertEqual(s["total_cost"], 1600)
         self.assertEqual(s["total_profit"], 275.0)
         self.assertEqual(s["total_profit_rate"], 17.19)
-        self.assertEqual(s["total_day_profit"], 150.0)
+        self.assertEqual(s["total_day_profit"], 75.0)
         self.assertEqual((s["fund_count"], s["valued_fund_count"]), (1, 1))
 
     def test_get_after_close_uses_estimate_before_official_nav(self):
@@ -641,7 +643,26 @@ class HoldingsTestCase(unittest.TestCase):
         self.assertEqual(f["market_value"], 1875.0)
         self.assertEqual(f["profit"], 275.0)
         self.assertEqual(f["profit_rate"], 17.19)
-        self.assertEqual(f["day_profit"], 150.0)
+        self.assertEqual(f["day_profit"], 75.0)
+    def test_estimate_day_profit_anchors_to_latest_official_nav(self):
+        # Regression: 2026-12-01, 010390 showed +528.86 day P&L while
+        # the estimate was down. The estimate branch used prev_dwjz
+        # (the day before the latest official NAV), so it compared
+        # today's estimate against the day before yesterday and
+        # skipped a day. Day P&L must anchor to the latest official
+        # NAV: estimate 11.8 sits below official 12.0 but above
+        # prev 11.5, so the day is down (-30), not up (+45).
+        self._seed_two_records_a()
+        _seed_est(self.uid_a, [{"fund_code": CODE_A, "est_nav": 11.8,
+                                "nav_date": "2026-11-27", "prev_dwjz": 11.5}],
+                  ts=cn(2026, 11, 30, 10, 0).timestamp())
+        with frozen_time(cn(2026, 11, 30, 10, 0)):
+            got = self.ca.get("/api/holdings").json()
+        f, s = got["funds"][0], got["summary"]
+        self.assertEqual((f["nav"], f["nav_type"]), (11.8, "estimate"))
+        self.assertEqual(f["day_profit"], -30.0)
+        self.assertEqual(s["total_day_profit"], -30.0)
+
 
     def test_get_after_close_uses_official_nav_once_published(self):
         # Same evening, but today's official NAV (dated 2026-11-30) is
@@ -741,7 +762,7 @@ class HoldingsTestCase(unittest.TestCase):
         self.assertEqual(s["total_cost"], 2100)
         self.assertEqual(s["total_profit"], 275.0)
         self.assertEqual(s["total_profit_rate"], 13.1)
-        self.assertEqual(s["total_day_profit"], 150.0)
+        self.assertEqual(s["total_day_profit"], 75.0)
         self.assertEqual((s["fund_count"], s["valued_fund_count"]), (2, 1))
 
     # -- isolation / auth ----------------------------------------------

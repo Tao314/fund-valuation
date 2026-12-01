@@ -5266,6 +5266,9 @@ def _holding_nav_map(uid, codes, now: Optional[datetime] = None):
     otherwise the latest official NAV. Non-trading days always use
     the latest official NAV. A fund with neither is (None, None, None,
     prev) and renders as 估值暂不可用. Never touches the network.
+    The 4th element is the day-P&L anchor: for the estimate branch it
+    is the latest official NAV (today's move is measured off
+    yesterday's confirmed close), otherwise prev_dwjz.
     """
     now = now or datetime.now(CN_TZ)
     today = now.date()
@@ -5291,7 +5294,11 @@ def _holding_nav_map(uid, codes, now: Optional[datetime] = None):
         if row and row["dwjz"] and row["nav_date"] == today.isoformat():
             out[code] = (Decimal(str(row["dwjz"])), "official", row["nav_date"], prev)
         elif trading and est_today and est and est.get("est_nav"):
-            out[code] = (Decimal(str(est["est_nav"])), "estimate", est.get("nav_date"), prev)
+            # Day P&L anchors to the latest official NAV: the estimate
+            # is today's move off yesterday's confirmed close, not off
+            # the day before -- prev_dwjz would skip a day.
+            est_prev = row["dwjz"] if (row and row["dwjz"]) else prev
+            out[code] = (Decimal(str(est["est_nav"])), "estimate", est.get("nav_date"), est_prev)
         elif row and row["dwjz"]:
             out[code] = (Decimal(str(row["dwjz"])), "official", row["nav_date"], prev)
         else:

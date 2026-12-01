@@ -8,11 +8,16 @@ detail drawers and the dividend-mode selector. The evolution page
 entry keeps its history but the v3.0.0 entry must also record the
 rework.
 """
+import json
+import os
 import re
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
 HTML = Path(__file__).resolve().parent.parent / "static" / "index.html"
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 class HoldingsPageTestCase(unittest.TestCase):
@@ -173,13 +178,50 @@ class HoldingsPageTestCase(unittest.TestCase):
     def test_hold_cat_edit_opens_shared_drawer(self):
         # one shared category editor drawer (same overlay as valuation);
         # no second drawer markup, no copied management logic.
-        self.assertIn('$("hold-cat-edit-btn").onclick = openCatDrawer;', self.js)
+        self.assertIn('$("hold-cat-edit-btn").onclick = () => openCatDrawer("holdings");', self.js)
         self.assertEqual(self._count('id="cat-overlay"'), 1)
         # aria-label="编辑分类" is on both edit buttons + the one drawer
         # dialog; the drawer itself must still be exactly one.
         self.assertEqual(self._count('aria-label="编辑分类"'), 3)
         self.assertEqual(self._count('<div class="cat-drawer" role="dialog" aria-label="编辑分类">'), 1)
         self.assertEqual(self._count("function openCatDrawer"), 1)
+
+    def test_hold_cat_drawer_holdings_scoped(self):
+        # holdings scope: the shared drawer lists only categories with
+        # holdings and counts holdings funds (a valuation-only category
+        # like "全球" never appears); the valuation button keeps the
+        # valuation scope and counts.
+        self.assertIn('$("cat-edit-btn").onclick = () => openCatDrawer("valuation");', self.js)
+        start = self.js.index("function openCatDrawer(source)")
+        body = self.js[start:self.js.index("function closeCatDrawer", start)]
+        self.assertIn('catDrawerSource = source === "holdings" ? "holdings" : "valuation";', body)
+        self.assertIn("holdCatCounts()", body)
+        self.assertIn("catDrawerVisible = new Set(catDraft.filter(x => hc.counts[x.name])", body)
+        self.assertIn("仅显示有持仓的分类", body)
+        self.assertIn('cat-all-count").textContent = total + "只";', body)
+        start = self.js.index("function holdCatCounts()")
+        body = self.js[start:self.js.index("function openCatDrawer", start)]
+        self.assertIn("holdingsData.funds", body)
+        self.assertIn("f.group_id", body)
+        # the drawer renders only the visible subsequence and reorders
+        # inside it; hidden categories keep their slots.
+        self.assertIn("function visibleDraftIdxs()", self.js)
+        self.assertIn("function moveVisible(fromPos, toPos)", self.js)
+        start = self.js.index("function renderCatDraft()")
+        body = self.js[start:self.js.index('("cat-draft-list").addEventListener("input"', start)]
+        self.assertIn("visibleDraftIdxs()", body)
+        # hidden categories stay in the full draft: save still deletes
+        # only user-deleted rows and reorder still sends the full list
+        # (the backend 400s on a partial set), and a failed save
+        # rebuilds the draft in the same page scope.
+        start = self.js.index('("cat-save-btn").onclick')
+        body = self.js[start:self.js.index("function renderFunds", start)]
+        self.assertIn("const names = catDraft.map(d => d.name.trim());", body)
+        self.assertIn('await api("/api/categories/reorder", { method: "POST", body: JSON.stringify({ names }) });', body)
+        self.assertIn("openCatDrawer(catDrawerSource);", body)
+        # the drawer count is set in exactly one place (openCatDrawer),
+        # so no other holdings UI can pick up valuation counts.
+        self.assertEqual(self._count(re.escape('cat-all-count").textContent')), 1)
 
     def test_hold_cat_bar_hidden_when_empty(self):
         start = self.js.index("function renderHoldings(data)")
@@ -432,3 +474,47 @@ class HoldingsOcrImportTestCase(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+# fmtYuanSigned is a one-liner: extract its line and run it in node.
+FMT_NODE = r"""const fs = require("fs");
+const html = fs.readFileSync(__HTML_PATH__, "utf8");
+const s = html.indexOf("function fmtYuanSigned");
+const line = html.slice(s, html.indexOf("\n", s));
+eval(line);
+const out = {
+  neg: fmtYuanSigned(-9767.59),
+  pos: fmtYuanSigned(528.86),
+  zero: fmtYuanSigned(0),
+  nul: fmtYuanSigned(null),
+};
+console.log(JSON.stringify(out));
+"""
+
+
+class TestFmtYuanSigned(unittest.TestCase):
+    def test_negative_keeps_minus_sign(self):
+        # Regression: 2026-12-01, a card showed floating P&L as
+        # "¥9,767.59 -28.56%" -- the amount lost its minus sign while
+        # the rate kept it. fmtYuanSigned took Math.abs(v) and only
+        # prefixed "+" for positives.
+        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as f:
+            f.write(FMT_NODE.replace("__HTML_PATH__", json.dumps(str(REPO_ROOT / "static" / "index.html"))))
+            path = f.name
+        try:
+            env = dict(os.environ, TZ="Asia/Shanghai")
+            r = subprocess.run(["node", path], capture_output=True, text=True, env=env, timeout=30)
+        finally:
+            os.unlink(path)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout.strip())
+        neg = out["neg"].replace(",", "")
+        self.assertIn("-\u00a59767.59", neg)
+        self.assertIn('class="down"', out["neg"])
+        pos = out["pos"].replace(",", "")
+        self.assertIn("+\u00a5528.86", pos)
+        self.assertIn('class="up"', out["pos"])
+        zero = out["zero"].replace(",", "")
+        self.assertIn("\u00a50.00", zero)
+        self.assertNotIn("+", zero)
+        self.assertNotIn("-", zero)
+        self.assertEqual(out["nul"], "--")
