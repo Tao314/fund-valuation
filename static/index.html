@@ -393,7 +393,7 @@
   .acct-act { display: flex; justify-content: space-between; align-items: center; width: 100%; min-height: 44px; padding: 6px 12px; background: transparent; color: var(--text-primary); font-size: 14px; font-weight: 500; border: 0; border-radius: 8px; text-align: left; }
   .acct-act:hover { background: var(--bg-hover); }
   .acct-act .acct-chev { color: var(--text-muted); font-size: 16px; }
-  .cat-edit-btn { flex: none; width: 40px; height: 40px; min-height: 40px; padding: 0; border-radius: 8px; background: var(--bg-secondary); color: #374151; border: 0; display: inline-flex; align-items: center; justify-content: center; }
+  .cat-edit-btn { flex: none; width: 40px; height: 32px; min-height: 32px; padding: 0; border-radius: 8px; background: var(--bg-secondary); color: #374151; border: 0; display: inline-flex; align-items: center; justify-content: center; }
   .cat-edit-btn:hover { background: var(--bg-hover); }
   .cat-edit-btn:active { background: var(--bg-hover); }
   /* category editor drawer */
@@ -415,7 +415,7 @@
   /* Gemini mobile breakpoints: <=359 超窄 / 360-389 紧凑 / 390-429 标准 / >=430 大屏 (main max-width 1100px already caps desktop) */
   /* toolbar row1 (6 tabs) must fit one line at
      390px and wrap cleanly below that instead of overflowing the card
-     (2026-12-01: username + settings gear moved to the header row) */
+     (2026-12-01: username + settings sliders button moved to the header row) */
   @media (max-width: 429px) { .tab-btn { padding: 0 7px; } }
   @media (max-width: 359px) { header { padding: 12px 8px; } .fund-card { padding: 12px; } .fund-card .fc-chg { font-size: 16px; } .fund-card .fc-row { font-size: 12px; } .fund-card .fc-row .fc-val b { font-size: 14px; } .tab-btn { padding: 0 6px; } }
   @media (min-width: 360px) and (max-width: 389px) { .fund-card { padding: 12px; } .tab-btn { font-size: 12px; padding: 0 6px; } }
@@ -437,7 +437,7 @@
 </head>
 <body>
 <header>
-  <div class="header-row1"><div class="title-wrap"><h1>基金自算估值</h1><span class="refresh-group"><button class="icon-btn" id="refresh-btn" title="刷新" aria-label="刷新" style="display:none"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg></button><span id="countdown" title="下次自动刷新" style="display:none">60s</span></span></div><span class="header-user" id="header-user" style="display:none"><span id="userbox"></span><button class="icon-btn" id="header-settings-btn" title="设置" aria-label="设置"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button></span></div>
+  <div class="header-row1"><div class="title-wrap"><h1>基金自算估值</h1><span class="refresh-group"><button class="icon-btn" id="refresh-btn" title="刷新" aria-label="刷新" style="display:none"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg></button><span id="countdown" title="下次自动刷新" style="display:none">60s</span></span></div><span class="header-user" id="header-user" style="display:none"><span id="userbox"></span><button class="icon-btn" id="header-settings-btn" title="设置" aria-label="设置"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><circle cx="9" cy="6" r="2" fill="#F3F4F6"/><line x1="4" y1="12" x2="20" y2="12"/><circle cx="15" cy="12" r="2" fill="#F3F4F6"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="7" cy="18" r="2" fill="#F3F4F6"/></svg></button></span></div>
   <div id="notice-bar"><span class="nt-track" id="notice-track"><span id="notice-text"></span><span class="nt-time" id="notice-time"></span></span></div>
 </header>
 <main>
@@ -3096,7 +3096,7 @@ function holdCardHtml(f) {
     ? `<div class="fc-row"><span class="fc-label fc-note">估值暂不可用</span></div>`
     : `<div class="fc-row"><span class="fc-label">净值${f.nav_date ? "（" + f.nav_date + "）" : ""}</span><span class="fc-val">${f.nav}${estTag}</span></div>`;
   return `<div class="fund-card hold-card" onclick="openHoldDetail('${f.fund_code}')">
-  <div class="fc-head"><div class="fc-name">${esc(f.fund_name)}<span class="fc-code-status"><span class="fc-code">${f.fund_code}</span></span></div><button class="icon-btn hold-gear" title="设置" aria-label="设置" onclick="event.stopPropagation(); toggleHoldMenu(this)"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button></div>
+  <div class="fc-head"><div class="fc-name">${esc(f.fund_name)}<span class="fc-code-status"><span class="fc-code">${f.fund_code}</span></span></div><button class="icon-btn hold-gear" title="设置" aria-label="设置" onclick="event.stopPropagation(); toggleHoldMenu(this)"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><circle cx="9" cy="6" r="2" fill="#F3F4F6"/><line x1="4" y1="12" x2="20" y2="12"/><circle cx="15" cy="12" r="2" fill="#F3F4F6"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="7" cy="18" r="2" fill="#F3F4F6"/></svg></button></div>
   <div class="hold-menu"><button class="btn-tertiary" onclick="event.stopPropagation(); holdMenuEdit('${f.fund_code}')">修改</button><button class="btn-tertiary hold-menu-del" onclick="event.stopPropagation(); deleteHoldFund('${f.fund_code}')">删除</button></div>
   <div class="fc-meta">${esc(f.group_name)} · 持有 ${f.holding_days} 天${f.dividend_mode === "reinvest" ? " · 红利再投" : ""}</div>
   <div class="fc-row"><span class="fc-label">持有市值</span><span class="fc-val"><b>${valued ? fmtYuan(f.market_value) : "--"}</b></span></div>
@@ -3119,7 +3119,7 @@ function openHoldDetail(code) {
   $("hold-detail-overlay").style.display = "";
 }
 function closeHoldDetail() { $("hold-detail-overlay").style.display = "none"; holdDetailCode = null; }
-/* holdings card gear menu: one menu open at a time; 修改 opens the
+/* holdings card settings menu: one menu open at a time; 修改 opens the
    edit drawer for the fund's opening record, 删除 removes the whole
    fund (all its records) after the danger confirm. */
 function closeHoldMenus() { document.querySelectorAll(".hold-menu.open").forEach(m => m.classList.remove("open")); }

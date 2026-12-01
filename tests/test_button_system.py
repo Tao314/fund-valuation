@@ -147,11 +147,20 @@ class TestButtonSystem(unittest.TestCase):
     def test_icon_buttons_square_gray(self):
         h = self.html
         self.assertIn("#refresh-btn { width: 40px; height: 40px;", h)
-        self.assertIn(".cat-edit-btn { flex: none; width: 40px; height: 40px;", h)
+        # 2026-12-01: capsule-row sliders button is 40x32 to match
+        # .cat-pill (32px); only header/refresh .icon-btn stays 40x40
+        self.assertIn(".cat-edit-btn { flex: none; width: 40px; height: 32px; min-height: 32px;", h)
         # round icon button is gone (50% radius survives only on status dots)
         start = h.index(".cat-edit-btn {")
         self.assertIn("border-radius: 8px;", h[start:start + 300])
         self.assertIn("width: 40px; height: 40px; min-height: 40px;", h[h.index(".pwd-toggle {"):h.index(".pwd-toggle {") + 300])
+
+    def test_cat_edit_btn_matches_pill_height(self):
+        # 2026-12-01: the sliders button in the capsule row must sit
+        # level with the pills; .cat-pill is 32px tall in code.
+        h = self.html
+        self.assertIn(".cat-pill { flex: none; min-height: 32px; height: 32px;", h)
+        self.assertIn(".cat-edit-btn { flex: none; width: 40px; height: 32px; min-height: 32px;", h)
 
     def test_rank_add_is_secondary_small(self):
         h = self.html
@@ -257,7 +266,7 @@ class TestButtonSystem(unittest.TestCase):
     def test_row_gaps_unified_6px(self):
         # Nav row, sort row, category capsule row, chip rows, detail tabs
         # and admin subtabs all use 6px between buttons (2026-11-30
-        # Tristan: all button gaps 6px); the header username / gear row
+        # Tristan: all button gaps 6px); the header username / sliders row
         # (.header-user) is also 6px (2026-12-01 header change).
         st = _style(self.html)
         self.assertIn(".toolbar-row1 { display: flex; align-items: center; gap: 6px;", st)
@@ -274,8 +283,8 @@ class TestButtonSystem(unittest.TestCase):
 
     def test_header_username_and_settings_button(self):
         # 2026-12-01: username moved out of the nav card into the shared
-        # sticky header, right side, followed by a settings gear button;
-        # title, username and gear share the header row and are vertically
+        # sticky header, right side, followed by a settings sliders button;
+        # title, username and sliders button share the header row and are vertically
         # centered. Username appears exactly once in the whole page.
         h = self.html
         st = _style(h)
@@ -283,6 +292,9 @@ class TestButtonSystem(unittest.TestCase):
         self.assertIn('<span id="userbox"></span>', header)
         self.assertIn('class="icon-btn" id="header-settings-btn"', header)
         self.assertIn("<svg", header[header.index("header-settings-btn"):])
+        # 2026-12-01: all settings entries use the sliders icon, not gear
+        self.assertIn('<line x1="4" y1="6" x2="20" y2="6"/>', header[header.index("header-settings-btn"):])
+        self.assertNotIn('<circle cx="12" cy="12" r="3"/>', header)
         self.assertIn('$("header-settings-btn").onclick = () => showView("settings");', h)
         self.assertIn(".header-user { display: inline-flex; align-items: center; gap: 6px;", st)
         # username style unchanged: blue, 600, 13px, ellipsis
@@ -294,15 +306,15 @@ class TestButtonSystem(unittest.TestCase):
         self.assertNotIn("user-wrap", h)
 
     def test_nav_settings_tab_removed_single_entry(self):
-        # 2026-12-01: settings moved to the header gear; the nav "设置"
+        # 2026-12-01: settings moved to the header sliders button; the nav "设置"
         # tab is a duplicate entry and must be gone. Settings page itself
-        # stays reachable only via the header gear button.
+        # stays reachable only via the header sliders button.
         h = self.html
         self.assertNotIn("nav-settings", h)
         # five nav tabs remain: 估值/持仓/排行榜/演变/管理
         for tab_id in ("nav-main", "nav-holdings", "nav-rank", "nav-evo", "nav-admin"):
             self.assertIn('id="%s"' % tab_id, h)
-        # settings view still reachable via the header gear only
+        # settings view still reachable via the header sliders button only
         self.assertIn('$("header-settings-btn").onclick = () => showView("settings");', h)
         self.assertIn('$("view-settings").style.display = name === "settings" ? "" : "none";', h)
 

@@ -104,10 +104,10 @@ class HoldingsPageTestCase(unittest.TestCase):
         self.assertIn('id="hold-cat-edit-btn"', self.page)
         self.assertIn('class="cat-edit-btn icon-btn" id="hold-cat-edit-btn"', self.page)
         self.assertIn('aria-label="编辑分类"', self.page)
-        # the sliders button reuses the valuation bar's exact svg
-        # (the generic svg opening also matches a third icon elsewhere,
-        # so count the sliders-specific circle + the two edit buttons)
-        self.assertEqual(self._count('circle cx="9" cy="6" r="2" fill="#F3F4F6"'), 2)
+        # the sliders button reuses the valuation bar's exact svg;
+        # 2026-12-01 all settings entries share it, so the svg appears
+        # 4x: two cat-edit buttons + header settings + hold-gear
+        self.assertEqual(self._count('circle cx="9" cy="6" r="2" fill="#F3F4F6"'), 4)
         self.assertEqual(self._count('class="cat-edit-btn icon-btn"'), 2)
 
     def test_hold_cat_counts_from_group_id(self):
@@ -179,11 +179,12 @@ class HoldingsPageTestCase(unittest.TestCase):
         self.assertLess(body.index("await loadEstimates();"),
                         body.index("await loadHoldings();"))
 
-    # -- card gear menu (modify / delete, 2026-12-01) -----------------
-    def test_hold_card_gear_menu_present(self):
-        # every holdings card has a gear at top-right (inside .fc-head)
-        # that toggles a small menu with 修改 / 删除; the gear click
-        # must not bubble to the card (which opens the detail drawer).
+    # -- card settings menu (modify / delete, 2026-12-01) -----------------
+    def test_hold_card_settings_menu_present(self):
+        # every holdings card has a sliders button at top-right (inside
+        # .fc-head) that toggles a small menu with 修改 / 删除; the
+        # button click must not bubble to the card (which opens the
+        # detail drawer).
         body = self.js[self.js.index("function holdCardHtml"):self.js.index("let holdDetailCode")]
         self.assertIn('class="fund-card hold-card"', body)
         self.assertIn('class="icon-btn hold-gear"', body)
@@ -195,8 +196,9 @@ class HoldingsPageTestCase(unittest.TestCase):
         self.assertIn("deleteHoldFund(", body)
         self.assertIn("修改", body)
         self.assertIn("删除", body)
-        # gear reuses the header settings svg (Feather, stroke 2.2)
-        self.assertIn('<circle cx="12" cy="12" r="3"/>', body)
+        # sliders icon, same svg as the capsule-row .cat-edit-btn
+        self.assertIn('<line x1="4" y1="6" x2="20" y2="6"/>', body)
+        self.assertNotIn('<circle cx="12" cy="12" r="3"/>', body)
         # menu items must not bubble to the card either
         self.assertIn("event.stopPropagation(); holdMenuEdit(", body)
         self.assertIn("event.stopPropagation(); deleteHoldFund(", body)
