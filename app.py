@@ -400,6 +400,20 @@ def init_db():
         "updated_at TEXT NOT NULL)")
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_holding_prefs_user_fund "
                  "ON user_holding_prefs(user_id, fund_code)")
+    # Holdings categories (split from watchlist categories 2026-12-01):
+    # a separate namespace, one list per user, same shape as
+    # user_categories. A holding fund's category lives on its prefs
+    # row (same (user, fund) grain as dividend_mode).
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS user_holding_categories("
+        "user_id INTEGER NOT NULL, name TEXT NOT NULL, "
+        "sort_order INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(user_id, name))")
+    hpcols = [r[1] for r in conn.execute("PRAGMA table_info(user_holding_prefs)").fetchall()]
+    if "category" not in hpcols:
+        conn.execute("ALTER TABLE user_holding_prefs ADD COLUMN category TEXT NOT NULL DEFAULT ''")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS user_holding_cat_migrated("
+        "user_id INTEGER PRIMARY KEY, migrated_at TEXT NOT NULL)")
     conn.commit()
     conn.close()
 
@@ -1161,6 +1175,8 @@ def admin_delete_user(user_id: int, session: Optional[str] = Cookie(default=None
         conn.execute("DELETE FROM user_funds WHERE user_id=?", (user_id,))
         conn.execute("DELETE FROM user_holdings WHERE user_id=?", (user_id,))
         conn.execute("DELETE FROM user_holding_prefs WHERE user_id=?", (user_id,))
+        conn.execute("DELETE FROM user_holding_categories WHERE user_id=?", (user_id,))
+        conn.execute("DELETE FROM user_holding_cat_migrated WHERE user_id=?", (user_id,))
         conn.execute("DELETE FROM user_categories WHERE user_id=?", (user_id,))
         conn.execute("DELETE FROM users WHERE id=?", (user_id,))
     _est_cache.pop(user_id, None)
@@ -4564,6 +4580,12 @@ def category_order(conn, uid) -> list:
     ).fetchall()]
 
 
+def holding_category_order(conn, uid) -> list:
+    return [r["name"] for r in conn.execute(
+        "SELECT name FROM user_holding_categories WHERE user_id=? ORDER BY sort_order, name", (uid,)
+    ).fetchall()]
+
+
 def sort_funds(rows, cat_order) -> list:
     """Order: named categories by category sort_order, uncategorized last,
     then fund sort_order, then id."""
@@ -5347,15 +5369,53 @@ def _holding_money(val: Optional[Decimal]):
     return round(float(val), 2) if val is not None else None
 
 
+def _migrate_holding_categories(uid):
+    """One-time lazy copy of watchlist categories into the holdings
+    namespace (2026-12-01: holdings categories split from watchlist
+    categories). Runs on the first GET /api/holdings after the split:
+    every holding fund copies its current watchlist category (a fund
+    not watched stays ungrouped), creating the name in
+    user_holding_categories when needed. Idempotent: a per-user marker
+    row records that the copy ran, so a later GET never touches
+    categories again -- a category the user set by hand afterwards
+    (including back to ungrouped) is never overwritten. Setting a
+    fund's holdings category via the API also writes the marker, so a
+    hand-set category made before the first GET is safe too. Returns
+    how many funds were copied (0 when already migrated).
+    """
+    with db() as conn:
+        if conn.execute("SELECT 1 FROM user_holding_cat_migrated WHERE user_id=?", (uid,)).fetchone():
+            return 0
+        funds = [r["fund_code"] for r in conn.execute(
+            "SELECT DISTINCT fund_code FROM user_holdings WHERE user_id=?", (uid,)).fetchall()]
+        watch = {r["fund_code"]: (r["category"] or "") for r in conn.execute(
+            "SELECT fund_code, category FROM user_funds WHERE user_id=?", (uid,)).fetchall()}
+        for code in funds:
+            cat = watch.get(code, "")
+            if cat:
+                conn.execute(
+                    "INSERT OR IGNORE INTO user_holding_categories(user_id, name, sort_order) VALUES(?,?,"
+                    "(SELECT COALESCE(MAX(sort_order),-1)+1 FROM user_holding_categories WHERE user_id=?))",
+                    (uid, cat, uid))
+            conn.execute(
+                "INSERT INTO user_holding_prefs(user_id, fund_code, dividend_mode, category, updated_at) "
+                "VALUES(?,?, 'reinvest', ?, ?) ON CONFLICT(user_id, fund_code) DO UPDATE SET "
+                "category=excluded.category, updated_at=excluded.updated_at",
+                (uid, code, cat, now_iso()))
+        conn.execute("INSERT OR IGNORE INTO user_holding_cat_migrated(user_id, migrated_at) VALUES(?,?)",
+                     (uid, now_iso()))
+    return len(funds)
+
+
 def _holdings_grouped(uid):
-    """(rows grouped per fund, watchlist meta, category order)."""
+    """(rows grouped per fund, watchlist meta, holdings category order)."""
     with db() as conn:
         rows = conn.execute(
             "SELECT id, fund_code, buy_date, shares, cost_amount, shares_pending, pending_amount, created_at, updated_at "
             "FROM user_holdings WHERE user_id=? ORDER BY buy_date, id", (uid,)).fetchall()
         meta = {r["fund_code"]: r for r in conn.execute(
             "SELECT fund_code, fund_name, category FROM user_funds WHERE user_id=?", (uid,)).fetchall()}
-        cats = category_order(conn, uid)
+        cats = holding_category_order(conn, uid)
     by_code = {}
     for r in rows:
         agg = by_code.setdefault(r["fund_code"], {"records": [], "shares": Decimal("0"),
@@ -5388,11 +5448,13 @@ def _aggregate_holdings(uid, now=None):
     today = now.date()
     by_code, meta, cats = _holdings_grouped(uid)
     prefs = {}
+    pref_cats = {}
     with db() as conn:
         for r in conn.execute(
-                "SELECT fund_code, dividend_mode FROM user_holding_prefs WHERE user_id=?",
+                "SELECT fund_code, dividend_mode, category FROM user_holding_prefs WHERE user_id=?",
                 (uid,)).fetchall():
             prefs[r["fund_code"]] = r["dividend_mode"]
+            pref_cats[r["fund_code"]] = r["category"] or ""
     nav_map = _holding_nav_map(uid, list(by_code), now)
     official_map = _holding_official_nav_map(list(by_code))
     cat_idx = {name: i for i, name in enumerate(cats)}
@@ -5401,7 +5463,7 @@ def _aggregate_holdings(uid, now=None):
     n_valued, n_day, n_pending = 0, 0, 0
     for code, agg in by_code.items():
         m = meta.get(code)
-        cat = m["category"] if m else ""
+        cat = pref_cats.get(code, "")
         pending = agg["pending"]
         if pending:
             n_pending += 1
@@ -5677,6 +5739,7 @@ async def get_holdings(session: Optional[str] = Cookie(default=None)):
     # the read that first sees the NAV backfills shares, so the card
     # is normal again on this very response. No background loop.
     _backfill_pending_shares(uid)
+    _migrate_holding_categories(uid)
     funds, summary = _aggregate_holdings(uid)
     # Keep the TrueNAV payload warm for the next read without ever
     # blocking this one: same background-refresh-on-stale rule as
@@ -5685,7 +5748,9 @@ async def get_holdings(session: Optional[str] = Cookie(default=None)):
     hit = _est_cache.get(uid)
     if (hit is None or time.time() - hit[0] > _EST_STALE_MAX) and uid not in _est_tasks:
         _est_tasks[uid] = asyncio.create_task(_refresh_estimates(uid))
-    return {"summary": summary, "funds": funds}
+    with db() as conn:
+        cats = holding_category_order(conn, uid)
+    return {"summary": summary, "funds": funds, "categories": cats}
 
 
 @app.post("/api/holdings")
@@ -5931,6 +5996,131 @@ def set_dividend_mode(fund_code: str, body: DividendModeBody, session: Optional[
             "dividend_mode=excluded.dividend_mode, updated_at=excluded.updated_at",
             (uid, code, mode, now_iso()))
     return {"fund_code": code, "dividend_mode": mode}
+
+
+# ---------------------------------------------------------------- holdings categories
+# Holdings categories are a separate namespace from the watchlist
+# categories (user_categories), split 2026-12-01: each side manages
+# its own list, and a holding's group comes from user_holding_prefs
+# (never from the watchlist relation any more).
+
+
+def _mark_holding_cats_migrated(conn, uid):
+    """Record that the user has taken control of holdings categories,
+    so the one-time lazy migration never runs over hand-set values."""
+    conn.execute("INSERT OR IGNORE INTO user_holding_cat_migrated(user_id, migrated_at) VALUES(?,?)",
+                 (uid, now_iso()))
+
+
+@app.post("/api/holding-categories/reorder")
+def reorder_holding_categories(body: CategoryReorderBody, session: Optional[str] = Cookie(default=None)):
+    """Reorder whole holdings categories."""
+    uid = current_user_id(session)
+    names = []
+    for v in body.names:
+        if not isinstance(v, str) or not v.strip():
+            raise HTTPException(400, "分类名不能为空")
+        names.append(v.strip())
+    if len(names) != len(set(names)):
+        raise HTTPException(400, "分类名不能重复")
+    with db() as conn:
+        existing = {r["name"] for r in conn.execute(
+            "SELECT name FROM user_holding_categories WHERE user_id=?", (uid,)).fetchall()}
+        if set(names) != existing:
+            raise HTTPException(400, "分类列表不匹配，请刷新后重试")
+        updated = 0
+        for pos, name in enumerate(names):
+            cur = conn.execute(
+                "UPDATE user_holding_categories SET sort_order=? WHERE user_id=? AND name=?", (pos, uid, name)
+            )
+            updated += cur.rowcount
+    return {"ok": True, "updated": updated}
+
+
+@app.post("/api/holding-categories")
+def create_holding_category(body: CategoryCreateBody, session: Optional[str] = Cookie(default=None)):
+    uid = current_user_id(session)
+    name = (body.name or "").strip()
+    if not name or len(name) > 20:
+        raise HTTPException(400, "分类名需 1-20 个字符")
+    if name in RESERVED_CATEGORIES:
+        raise HTTPException(400, "该分类名已被系统占用")
+    with db() as conn:
+        if conn.execute("SELECT 1 FROM user_holding_categories WHERE user_id=? AND name=?", (uid, name)).fetchone():
+            raise HTTPException(400, "分类已存在")
+        conn.execute(
+            "INSERT INTO user_holding_categories(user_id, name, sort_order) VALUES(?,?,"
+            "(SELECT COALESCE(MAX(sort_order),-1)+1 FROM user_holding_categories WHERE user_id=?))",
+            (uid, name, uid),
+        )
+    return {"ok": True, "name": name}
+
+
+@app.post("/api/holding-categories/rename")
+def rename_holding_category(body: CategoryRenameBody, session: Optional[str] = Cookie(default=None)):
+    uid = current_user_id(session)
+    old = (body.old or "").strip()
+    new = (body.new or "").strip()
+    if not new or len(new) > 20:
+        raise HTTPException(400, "分类名需 1-20 个字符")
+    if new in RESERVED_CATEGORIES:
+        raise HTTPException(400, "该分类名已被系统占用")
+    with db() as conn:
+        if not conn.execute("SELECT 1 FROM user_holding_categories WHERE user_id=? AND name=?", (uid, old)).fetchone():
+            raise HTTPException(404, "分类不存在")
+        if new != old and conn.execute("SELECT 1 FROM user_holding_categories WHERE user_id=? AND name=?", (uid, new)).fetchone():
+            raise HTTPException(400, "分类已存在")
+        conn.execute("UPDATE user_holding_categories SET name=? WHERE user_id=? AND name=?", (new, uid, old))
+        conn.execute("UPDATE user_holding_prefs SET category=? WHERE user_id=? AND category=?", (new, uid, old))
+    return {"ok": True, "name": new}
+
+
+@app.post("/api/holding-categories/delete")
+def delete_holding_category(body: CategoryDeleteBody, session: Optional[str] = Cookie(default=None)):
+    uid = current_user_id(session)
+    name = (body.name or "").strip()
+    with db() as conn:
+        if not conn.execute("SELECT 1 FROM user_holding_categories WHERE user_id=? AND name=?", (uid, name)).fetchone():
+            raise HTTPException(404, "分类不存在")
+        conn.execute("UPDATE user_holding_prefs SET category='' WHERE user_id=? AND category=?", (uid, name))
+        conn.execute("DELETE FROM user_holding_categories WHERE user_id=? AND name=?", (uid, name))
+    return {"ok": True}
+
+
+@app.put("/api/holdings/{fund_code}/category")
+def set_holding_category(fund_code: str, body: CategoryBody, session: Optional[str] = Cookie(default=None)):
+    """Per-fund holdings category (empty = ungrouped). A non-empty
+    name is created in the holdings category list when missing.
+    Writing a category also marks the one-time migration as done, so
+    a hand-set category made before the first GET /api/holdings is
+    never overwritten by the lazy copy."""
+    uid = current_user_id(session)
+    code = fund_code.strip()
+    if not FUND_CODE_RE.fullmatch(code):
+        raise HTTPException(400, "基金代码需为 6 位数字")
+    category = (body.category or "").strip()
+    if len(category) > 20:
+        raise HTTPException(400, "分类名最多 20 个字符")
+    if category in RESERVED_CATEGORIES:
+        raise HTTPException(400, "该分类名已被系统占用")
+    with db() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM user_holdings WHERE user_id=? AND fund_code=? LIMIT 1",
+            (uid, code)).fetchone()
+        if not row:
+            raise HTTPException(404, "该基金暂无持仓记录")
+        if category:
+            conn.execute(
+                "INSERT OR IGNORE INTO user_holding_categories(user_id, name, sort_order) VALUES(?,?,"
+                "(SELECT COALESCE(MAX(sort_order),-1)+1 FROM user_holding_categories WHERE user_id=?))",
+                (uid, category, uid))
+        conn.execute(
+            "INSERT INTO user_holding_prefs(user_id, fund_code, dividend_mode, category, updated_at) "
+            "VALUES(?,?, 'reinvest', ?, ?) ON CONFLICT(user_id, fund_code) DO UPDATE SET "
+            "category=excluded.category, updated_at=excluded.updated_at",
+            (uid, code, category, now_iso()))
+        _mark_holding_cats_migrated(conn, uid)
+    return {"fund_code": code, "category": category}
 
 
 @app.get("/api/estimates")

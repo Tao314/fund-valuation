@@ -957,6 +957,7 @@
     <div class="hold-field"><span class="muted">持有收益（元，可负）</span><input id="hold-add-profit" type="number" inputmode="decimal" step="0.01" placeholder="按确认净值的浮动盈亏，亏损填负数，如 -500"></div>
     <div class="hold-field"><span class="muted">持有时间（天）</span><input id="hold-add-days" type="number" inputmode="numeric" step="1" min="0" placeholder="持有多少天，如 30"></div>
     <div class="hold-field"><span class="muted">分红方式</span><select class="select" id="hold-add-div-sel"><option value="cash">现金分红</option><option value="reinvest">红利再投</option></select></div>
+    <div class="hold-field"><span class="muted">分类</span><select class="select" id="hold-add-cat-sel"><option value="">未分组</option></select></div>
     <div class="err" id="hold-add-err"></div>
     <div class="row" style="margin-top:12px"><button class="btn-primary" id="hold-add-save">保存</button><button class="secondary" id="hold-add-cancel">取消</button></div>
   </div>
@@ -3085,8 +3086,13 @@ function saveHoldActiveCat() { try { localStorage.setItem(holdCatStoreKey(), hol
 function renderHoldCatBar(data) {
   restoreHoldActiveCat();
   const funds = data.funds || [];
-  const counts = {}; let total = 0, uncat = 0; const order = [];
-  funds.forEach(f => { total++; const c = f.group_id || ""; if (c) { if (!counts[c]) order.push(c); counts[c] = (counts[c] || 0) + 1; } else uncat++; });
+  const counts = {}; let total = 0, uncat = 0;
+  funds.forEach(f => { total++; const c = f.group_id || ""; if (c) counts[c] = (counts[c] || 0) + 1; else uncat++; });
+  // pill order follows the holdings category list (GET /api/holdings
+  // returns it); categories with no holdings have no pill. Fall back
+  // to first-seen order when the list is absent.
+  const order = (data.categories || []).filter(c => counts[c]);
+  funds.forEach(f => { const c = f.group_id || ""; if (c && !order.includes(c)) order.push(c); });
   if (holdActiveCat !== null && holdActiveCat !== "" && !order.includes(holdActiveCat)) { holdActiveCat = null; saveHoldActiveCat(); }
   if (holdActiveCat === "" && !uncat) { holdActiveCat = null; saveHoldActiveCat(); }
   const pill = (key, label, n) => `<button class="cat-pill${holdActiveCat === key ? " active" : ""}" data-cat="${esc(key === null ? "__ALL__" : key)}">${esc(label)} <span class="n">${n}</span></button>`;
@@ -3102,7 +3108,7 @@ $("hold-cat-pills").addEventListener("click", e => {
   saveHoldActiveCat();
   if (holdingsData) renderHoldings(holdingsData);  // local re-render only, no refetch
 });
-$("hold-cat-edit-btn").onclick = () => openCatDrawer("holdings");  // same shared drawer, holdings-scoped list + counts
+$("hold-cat-edit-btn").onclick = () => openCatDrawer("holdings");  // holdings category drawer (own list, /api/holding-categories*)
 
 function fmtYuan(v) { if (v == null) return "--"; return "¥" + Number(v).toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
 function fmtYuanSigned(v) { if (v == null) return "--"; const s = (v > 0 ? "+" : v < 0 ? "-" : "") + "¥" + Math.abs(v).toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); return `<span class="${v > 0 ? "up" : v < 0 ? "down" : "flat"}">${s}</span>`; }
@@ -3283,6 +3289,7 @@ function openHoldAdd(mode, code, recordId) {
     $("hold-add-amount").value = ""; $("hold-add-profit").value = ""; $("hold-add-days").value = "";
   }
   syncHoldAddDivSel();
+  syncHoldAddCatSel();
   syncHoldAddNavNote();
   // Edit opens from the detail drawer: close it first so only one
   // drawer is ever on screen (both share .cat-overlay z-index 60 and
@@ -3325,6 +3332,16 @@ function syncHoldAddDivSel() {
   const f = holdAddFund && holdingsData && (holdingsData.funds || []).find(x => x.fund_code === holdAddFund.code);
   $("hold-add-div-sel").value = (f && f.dividend_mode) || "reinvest";
 }
+function syncHoldAddCatSel() {
+  // holdings categories are their own list (GET /api/holdings
+  // returns it); a fund not in the list yet defaults to 未分组.
+  const sel = $("hold-add-cat-sel");
+  const cats = (holdingsData && holdingsData.categories) || [];
+  const f = holdAddFund && holdingsData && (holdingsData.funds || []).find(x => x.fund_code === holdAddFund.code);
+  const cur = (f && f.group_id) || "";
+  sel.innerHTML = '<option value="">未分组</option>' + cats.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join("");
+  sel.value = cats.includes(cur) ? cur : "";
+}
 async function runHoldAddSearch() {
   const q = $("hold-add-q").value.trim();
   const box = $("hold-add-results"), err = $("hold-add-err");
@@ -3340,6 +3357,7 @@ function pickHoldFund(code, btn) {
   holdAddFund = { code, name: btn ? (btn.dataset.name || "") : "" };
   showHoldPicked();
   syncHoldAddDivSel();
+  syncHoldAddCatSel();
 }
 $("hold-add-search-btn").onclick = runHoldAddSearch;
 $("hold-add-q").addEventListener("keydown", e => { if (e.key === "Enter") runHoldAddSearch(); });
@@ -3403,6 +3421,8 @@ async function saveHoldAdd() {
   const divMode = $("hold-add-div-sel").value;
   const curFund = holdingsData && (holdingsData.funds || []).find(x => x.fund_code === holdAddFund.code);
   const curMode = (curFund && curFund.dividend_mode) || "reinvest";
+  const catSel = $("hold-add-cat-sel").value;
+  const curCat = (curFund && curFund.group_id) || "";
   if (holdAddMode === "add" && curFund) { err.textContent = "该基金已有持仓，请在详情页编辑"; return; }
   const btn = $("hold-add-save"); btn.disabled = true;
   try {
@@ -3411,8 +3431,14 @@ async function saveHoldAdd() {
       if (divMode !== curMode) {
         await api("/api/holdings/" + holdAddFund.code + "/dividend-mode", { method: "PUT", body: JSON.stringify({ dividend_mode: divMode }) });
       }
+      if (catSel !== curCat) {
+        await api("/api/holdings/" + holdAddFund.code + "/category", { method: "PUT", body: JSON.stringify({ category: catSel }) });
+      }
     } else {
       await api("/api/holdings", { method: "POST", body: JSON.stringify({ fund_code: holdAddFund.code, market_value: amount, profit, holding_days: days, dividend_mode: divMode }) });
+      if (catSel) {
+        await api("/api/holdings/" + holdAddFund.code + "/category", { method: "PUT", body: JSON.stringify({ category: catSel }) });
+      }
     }
     closeHoldAdd();
     showToast("已保存");
@@ -3709,17 +3735,13 @@ if (window.visualViewport) {
   });
 }
 
-/* ---- category editor drawer (draft + save; same /api/categories APIs) ---- */
+/* ---- category editor drawer (draft + save) ----
+   One overlay, two independent category lists: the valuation drawer
+   edits the watchlist categories (/api/categories*), the holdings
+   drawer edits the holdings categories (/api/holding-categories*).
+   The two lists never touch each other. */
 let catDraft = [], catDraftOrig = [];
-let catDrawerSource = "valuation";  // "valuation" | "holdings": same shared
-// drawer + same category data, only the listed rows and the counts differ
-let catDrawerVisible = null;  // null = all draft rows; else Set of draft keys shown
-function holdCatCounts() {
-  // holdings-scoped counts: only categories that actually hold funds
-  const counts = {}; let total = 0, uncat = 0;
-  (holdingsData ? holdingsData.funds || [] : []).forEach(f => { total++; const c = f.group_id || ""; if (c) counts[c] = (counts[c] || 0) + 1; else uncat++; });
-  return { counts, total, uncat };
-}
+let catDrawerSource = "valuation";  // "valuation" | "holdings"
 function validateCatName(name, others) {
   if (!name) return "分类名不能为空";
   if (name.length > 20) return "分类名最多 20 个字符";
@@ -3729,24 +3751,23 @@ function validateCatName(name, others) {
 }
 function openCatDrawer(source) {
   catDrawerSource = source === "holdings" ? "holdings" : "valuation";
-  const d = window.estimateData || { funds: [], categories: [] };
-  const cats = d.categories || [];
-  catDraftOrig = cats.map((name, i) => ({ key: "c" + i, name }));
-  catDraft = catDraftOrig.map(o => ({ ...o }));
-  let total, uncat;
-  if (catDrawerSource === "holdings" && holdingsData) {
-    // holdings scope: list only categories with holdings; counts are
-    // holdings funds ("全球" with no holdings never appears here).
-    const hc = holdCatCounts();
-    total = hc.total; uncat = hc.uncat;
-    catDrawerVisible = new Set(catDraft.filter(x => hc.counts[x.name]).map(x => x.key));
+  let cats, total, uncat;
+  if (catDrawerSource === "holdings") {
+    // holdings categories are their own list (GET /api/holdings
+    // returns it); valuation categories never leak in here.
+    cats = (holdingsData && holdingsData.categories) || [];
+    const funds = (holdingsData && holdingsData.funds) || [];
+    total = funds.length; uncat = funds.filter(f => !(f.group_id || "")).length;
   } else {
+    const d = window.estimateData || { funds: [], categories: [] };
+    cats = d.categories || [];
     const vc = catCounts(d);
     total = vc.total; uncat = vc.uncat;
-    catDrawerVisible = null;
   }
+  catDraftOrig = cats.map((name, i) => ({ key: "c" + i, name }));
+  catDraft = catDraftOrig.map(o => ({ ...o }));
   $("cat-drawer-hint").textContent = catDrawerSource === "holdings"
-    ? "仅显示有持仓的分类；拖动 ⋮⋮ 或点 ↑ ↓ 调整顺序，点名字改名；「全部」固定在最前，不可编辑。"
+    ? "持仓分类与自选分类分开管理，改动只影响持仓页；拖动 ⋮⋮ 或点 ↑ ↓ 调整顺序，点名字改名；「全部」固定在最前，不可编辑。"
     : "拖动 ⋮⋮ 或点 ↑ ↓ 调整顺序，点名字改名；「全部」固定在最前，不可编辑。";
   $("cat-all-count").textContent = total + "只";
   $("cat-uncat-note").textContent = (uncat ? "未分组 " + uncat + "只；" : "") + "删除分类后，该分类下的基金会回到「未分组」，基金不会被删除。";
@@ -3756,31 +3777,21 @@ function openCatDrawer(source) {
   $("cat-overlay").style.display = "";
 }
 function closeCatDrawer() { $("cat-overlay").style.display = "none"; }
-function visibleDraftIdxs() {
-  return catDraft.map((it, i) => i).filter(i => !catDrawerVisible || catDrawerVisible.has(catDraft[i].key));
-}
-function moveVisible(fromPos, toPos) {
-  // reorder only within the visible subsequence; hidden rows keep
-  // their slots, so the shared order is never disturbed by filtering
-  const idxs = visibleDraftIdxs();
-  const items = idxs.map(i => catDraft[i]);
-  const [it] = items.splice(fromPos, 1);
-  items.splice(toPos, 0, it);
-  idxs.forEach((draftIdx, k) => { catDraft[draftIdx] = items[k]; });
+function moveDraft(fromPos, toPos) {
+  const [it] = catDraft.splice(fromPos, 1);
+  catDraft.splice(toPos, 0, it);
   renderCatDraft();
 }
 function renderCatDraft() {
-  const idxs = visibleDraftIdxs();
-  $("cat-draft-list").innerHTML = idxs.length ? idxs.map((draftIdx, visPos) => {
-    const it = catDraft[draftIdx];
-    return `<div class="cat-draft-row" draggable="true" data-idx="${draftIdx}">
+  $("cat-draft-list").innerHTML = catDraft.length ? catDraft.map((it, i) => {
+    return `<div class="cat-draft-row" draggable="true" data-idx="${i}">
        <span class="cat-drag" title="拖动排序">⋮⋮</span>
-       <input class="cat-draft-name" data-idx="${draftIdx}" value="${esc(it.name)}" maxlength="20" title="点击改名">
-       <button class="btn-secondary btn-sm" data-act="up" data-idx="${draftIdx}" ${visPos === 0 ? "disabled" : ""}>↑</button>
-       <button class="btn-secondary btn-sm" data-act="down" data-idx="${draftIdx}" ${visPos === idxs.length - 1 ? "disabled" : ""}>↓</button>
-       <button class="btn-tertiary" data-act="del" data-idx="${draftIdx}">删除</button>
+       <input class="cat-draft-name" data-idx="${i}" value="${esc(it.name)}" maxlength="20" title="点击改名">
+       <button class="btn-secondary btn-sm" data-act="up" data-idx="${i}" ${i === 0 ? "disabled" : ""}>↑</button>
+       <button class="btn-secondary btn-sm" data-act="down" data-idx="${i}" ${i === catDraft.length - 1 ? "disabled" : ""}>↓</button>
+       <button class="btn-tertiary" data-act="del" data-idx="${i}">删除</button>
      </div>`;
-  }).join("") : '<div class="muted" style="padding:8px 0">' + (catDrawerSource === "holdings" ? "暂无有持仓的分类，在下方添加。" : "暂无分类，在下方添加。") + '</div>';
+  }).join("") : '<div class="muted" style="padding:8px 0">暂无分类，在下方添加。</div>';
 }
 $("cat-draft-list").addEventListener("input", e => {
   const inp = e.target.closest(".cat-draft-name"); if (!inp) return;
@@ -3790,18 +3801,17 @@ $("cat-draft-list").addEventListener("click", e => {
   const b = e.target.closest("button[data-act]"); if (!b) return;
   const i = +b.dataset.idx, act = b.dataset.act;
   if (act === "up" || act === "down") {
-    const idxs = visibleDraftIdxs(); const pos = idxs.indexOf(i);
-    const to = act === "up" ? pos - 1 : pos + 1;
-    if (pos >= 0 && to >= 0 && to < idxs.length) moveVisible(pos, to);  // re-renders
+    const to = act === "up" ? i - 1 : i + 1;
+    if (to >= 0 && to < catDraft.length) moveDraft(i, to);  // re-renders
     return;
   }
-  if (act === "del") { const key = catDraft[i] && catDraft[i].key; catDraft.splice(i, 1); if (catDrawerVisible && key) catDrawerVisible.delete(key); }
+  if (act === "del") { catDraft.splice(i, 1); }
   renderCatDraft();
 });
 let _dragIdx = null;
 $("cat-draft-list").addEventListener("dragstart", e => { const r = e.target.closest(".cat-draft-row"); if (!r) return; _dragIdx = +r.dataset.idx; e.dataTransfer.effectAllowed = "move"; try { e.dataTransfer.setData("text/plain", String(_dragIdx)); } catch (err) {} });
 $("cat-draft-list").addEventListener("dragover", e => { if (_dragIdx === null) return; e.preventDefault(); });
-$("cat-draft-list").addEventListener("drop", e => { const r = e.target.closest(".cat-draft-row"); if (!r || _dragIdx === null) return; e.preventDefault(); const idxs = visibleDraftIdxs(); const from = idxs.indexOf(_dragIdx); const to = idxs.indexOf(+r.dataset.idx); if (from >= 0 && to >= 0 && from !== to) moveVisible(from, to); _dragIdx = null; renderCatDraft(); });
+$("cat-draft-list").addEventListener("drop", e => { const r = e.target.closest(".cat-draft-row"); if (!r || _dragIdx === null) return; e.preventDefault(); const from = _dragIdx; const to = +r.dataset.idx; if (from !== to) moveDraft(from, to); _dragIdx = null; renderCatDraft(); });
 $("cat-draft-list").addEventListener("dragend", () => { _dragIdx = null; });
 $("cat-add-btn").onclick = () => {
   const inp = $("cat-new-name"), err = $("cat-drawer-err");
@@ -3811,7 +3821,6 @@ $("cat-add-btn").onclick = () => {
   err.textContent = "";
   const newKey = "n" + Date.now() + Math.floor(Math.random() * 1000);
   catDraft.push({ key: newKey, name });
-  if (catDrawerVisible) catDrawerVisible.add(newKey);
   inp.value = ""; renderCatDraft();
   const rows = document.querySelectorAll("#cat-draft-list .cat-draft-name");
   if (rows.length) rows[rows.length - 1].focus();
@@ -3824,6 +3833,8 @@ $("cat-overlay").addEventListener("click", e => { if (e.target === $("cat-overla
 $("cat-save-btn").onclick = async () => {
   const err = $("cat-drawer-err"); err.textContent = "";
   const btn = $("cat-save-btn"); btn.disabled = true;
+  const holdSrc = catDrawerSource === "holdings";
+  const apiBase = holdSrc ? "/api/holding-categories" : "/api/categories";
   try {
     const names = catDraft.map(d => d.name.trim());
     for (let i = 0; i < names.length; i++) {
@@ -3833,28 +3844,32 @@ $("cat-save-btn").onclick = async () => {
     }
     // deletes first (frees names for renames), then renames, creates, reorder
     for (const o of catDraftOrig) if (!catDraft.find(d => d.key === o.key))
-      await api("/api/categories/delete", { method: "POST", body: JSON.stringify({ name: o.name }) });
+      await api(apiBase + "/delete", { method: "POST", body: JSON.stringify({ name: o.name }) });
     for (const d of catDraft) { const o = catDraftOrig.find(x => x.key === d.key); if (o && o.name !== d.name)
-      await api("/api/categories/rename", { method: "POST", body: JSON.stringify({ old: o.name, new: d.name }) }); }
+      await api(apiBase + "/rename", { method: "POST", body: JSON.stringify({ old: o.name, new: d.name }) }); }
     for (const d of catDraft) if (!catDraftOrig.find(x => x.key === d.key))
-      await api("/api/categories", { method: "POST", body: JSON.stringify({ name: d.name }) });
-    if (names.length) await api("/api/categories/reorder", { method: "POST", body: JSON.stringify({ names }) });
-    if (activeCat !== null && activeCat !== "") {
-      const kept = catDraft.find(d => { const o = catDraftOrig.find(x => x.key === d.key); return o && o.name === activeCat; });
-      activeCat = kept ? kept.name : null;
-      saveActiveCat();
+      await api(apiBase, { method: "POST", body: JSON.stringify({ name: d.name }) });
+    if (names.length) await api(apiBase + "/reorder", { method: "POST", body: JSON.stringify({ names }) });
+    if (holdSrc) {
+      if (holdActiveCat !== null && holdActiveCat !== "") {
+        const kept = catDraft.find(d => { const o = catDraftOrig.find(x => x.key === d.key); return o && o.name === holdActiveCat; });
+        holdActiveCat = kept ? kept.name : null;  // renamed -> follow new name; deleted -> 全部
+        saveHoldActiveCat();
+      }
+      closeCatDrawer();
+      await loadHoldings();  // groups/counts follow the edited holdings categories at once
+    } else {
+      if (activeCat !== null && activeCat !== "") {
+        const kept = catDraft.find(d => { const o = catDraftOrig.find(x => x.key === d.key); return o && o.name === activeCat; });
+        activeCat = kept ? kept.name : null;
+        saveActiveCat();
+      }
+      closeCatDrawer();
+      await loadEstimates();
     }
-    if (holdActiveCat !== null && holdActiveCat !== "") {
-      const kept = catDraft.find(d => { const o = catDraftOrig.find(x => x.key === d.key); return o && o.name === holdActiveCat; });
-      holdActiveCat = kept ? kept.name : null;  // renamed -> follow new name; deleted -> 全部
-      saveHoldActiveCat();
-    }
-    closeCatDrawer();
-    await loadEstimates();
-    if ($("view-holdings").style.display !== "none") await loadHoldings();  // groups/counts follow the edited categories at once
 
   } catch (e) {
-    try { await loadEstimates(); } catch (_) {}
+    try { if (holdSrc) await loadHoldings(); else await loadEstimates(); } catch (_) {}
     openCatDrawer(catDrawerSource);  // rebuild draft from server truth, same page scope
     err.textContent = "保存失败：" + e.message + "，已按服务器最新状态恢复，请重试";
   } finally { btn.disabled = false; }

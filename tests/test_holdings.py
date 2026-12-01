@@ -573,7 +573,10 @@ class HoldingsTestCase(unittest.TestCase):
         r = self.ca.delete("/api/watchlist/99999")
         self.assertEqual(r.status_code, 404)
 
-    def test_category_move_and_delete_sync_to_holdings(self):
+    def test_watchlist_category_change_no_longer_moves_holdings(self):
+        # Holdings categories are a separate namespace since 2026-12-01:
+        # the first GET copies the watchlist category once, and later
+        # watchlist moves / deletes leave the holdings group alone.
         _seed_watch(self.uid_a, [(CODE_A, "华夏成长", "")])
         _seed_holding(self.uid_a, CODE_A, "2026-11-20", "100", "1000")
         item_id = self.ca.get("/api/watchlist").json()["funds"][0]["id"]
@@ -582,10 +585,130 @@ class HoldingsTestCase(unittest.TestCase):
         self.assertEqual(r.status_code, 200, r.text)
         f = self.ca.get("/api/holdings").json()["funds"][0]
         self.assertEqual((f["group_id"], f["group_name"]), ("沪深300", "沪深300"))
-        r = self.ca.post("/api/categories/delete", json={"name": "沪深300"})
+        r = self.ca.post(f"/api/watchlist/{item_id}/category",
+                         json={"category": "中证500"})
         self.assertEqual(r.status_code, 200, r.text)
         f = self.ca.get("/api/holdings").json()["funds"][0]
-        self.assertEqual((f["group_id"], f["group_name"]), ("", "未分组"))
+        self.assertEqual((f["group_id"], f["group_name"]), ("沪深300", "沪深300"))
+        r = self.ca.post("/api/categories/delete", json={"name": "中证500"})
+        self.assertEqual(r.status_code, 200, r.text)
+        f = self.ca.get("/api/holdings").json()["funds"][0]
+        self.assertEqual((f["group_id"], f["group_name"]), ("沪深300", "沪深300"))
+
+    # -- holdings categories: separate namespace ----------------------
+    def test_holding_categories_crud(self):
+        _seed_holding(self.uid_a, CODE_A, "2026-11-20", "100", "1000")
+        self.assertEqual(self.ca.get("/api/holdings").json()["categories"], [])
+        r = self.ca.post("/api/holding-categories", json={"name": "全球"})
+        self.assertEqual(r.status_code, 200, r.text)
+        r = self.ca.post("/api/holding-categories", json={"name": "全球"})
+        self.assertEqual(r.status_code, 400)
+        r = self.ca.post("/api/holding-categories", json={"name": "未分组"})
+        self.assertEqual(r.status_code, 400)
+        r = self.ca.post("/api/holding-categories", json={"name": "x" * 21})
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(self.ca.get("/api/holdings").json()["categories"], ["全球"])
+        r = self.ca.post("/api/holding-categories", json={"name": "国内"})
+        self.assertEqual(r.status_code, 200, r.text)
+        # set fund category, then rename follows the fund
+        r = self.ca.put(f"/api/holdings/{CODE_A}/category", json={"category": "全球"})
+        self.assertEqual(r.status_code, 200, r.text)
+        f = self.ca.get("/api/holdings").json()["funds"][0]
+        self.assertEqual((f["group_id"], f["group_name"]), ("全球", "全球"))
+        r = self.ca.post("/api/holding-categories/rename", json={"old": "全球", "new": "海外"})
+        self.assertEqual(r.status_code, 200, r.text)
+        f = self.ca.get("/api/holdings").json()["funds"][0]
+        self.assertEqual((f["group_id"], f["group_name"]), ("海外", "海外"))
+        r = self.ca.post("/api/holding-categories/rename", json={"old": "海外", "new": "国内"})
+        self.assertEqual(r.status_code, 400)
+        r = self.ca.post("/api/holding-categories/rename", json={"old": "不存在", "new": "x"})
+        self.assertEqual(r.status_code, 404)
+        # reorder: order is the returned categories order
+        r = self.ca.post("/api/holding-categories/reorder", json={"names": ["国内", "海外"]})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(self.ca.get("/api/holdings").json()["categories"], ["国内", "海外"])
+        r = self.ca.post("/api/holding-categories/reorder", json={"names": ["国内"]})
+        self.assertEqual(r.status_code, 400)
+        # delete: fund falls back to ungrouped
+        r = self.ca.post("/api/holding-categories/delete", json={"name": "海外"})
+        self.assertEqual(r.status_code, 200, r.text)
+        d = self.ca.get("/api/holdings").json()
+        self.assertEqual(d["categories"], ["国内"])
+        self.assertEqual((d["funds"][0]["group_id"], d["funds"][0]["group_name"]), ("", "未分组"))
+        r = self.ca.post("/api/holding-categories/delete", json={"name": "海外"})
+        self.assertEqual(r.status_code, 404)
+
+    def test_migration_copies_watchlist_categories_once(self):
+        _seed_watch(self.uid_a, [(CODE_A, "基金A", "全球"), (CODE_B, "基金B", "")])
+        _seed_holding(self.uid_a, CODE_A, "2026-11-20", "100", "1000")
+        _seed_holding(self.uid_a, CODE_B, "2026-11-20", "200", "2000")
+        _seed_holding(self.uid_a, "000003", "2026-11-20", "300", "3000")
+        d = self.ca.get("/api/holdings").json()
+        by_code = {f["fund_code"]: f for f in d["funds"]}
+        self.assertEqual(by_code[CODE_A]["group_id"], "全球")
+        self.assertEqual(by_code[CODE_B]["group_id"], "")
+        self.assertEqual(by_code["000003"]["group_id"], "")
+        self.assertEqual(d["categories"], ["全球"])
+        conn = sqlite3.connect(_TMP_DB)
+        self.assertIsNotNone(conn.execute(
+            "SELECT 1 FROM user_holding_cat_migrated WHERE user_id=?", (self.uid_a,)).fetchone())
+        conn.close()
+        # Second GET after a watchlist move: no re-copy.
+        item_id = [f for f in self.ca.get("/api/watchlist").json()["funds"]
+                   if f["fund_code"] == CODE_A][0]["id"]
+        self.ca.post(f"/api/watchlist/{item_id}/category", json={"category": "国内"})
+        d2 = self.ca.get("/api/holdings").json()
+        by_code2 = {f["fund_code"]: f for f in d2["funds"]}
+        self.assertEqual(by_code2[CODE_A]["group_id"], "全球")
+        self.assertEqual(d2["categories"], ["全球"])
+
+    def test_migration_never_overwrites_hand_set_category(self):
+        # Hand-set before the first GET: migration must not run over it.
+        _seed_watch(self.uid_a, [(CODE_A, "基金A", "全球")])
+        _seed_holding(self.uid_a, CODE_A, "2026-11-20", "100", "1000")
+        r = self.ca.put(f"/api/holdings/{CODE_A}/category", json={"category": "自定义"})
+        self.assertEqual(r.status_code, 200, r.text)
+        d = self.ca.get("/api/holdings").json()
+        self.assertEqual(d["funds"][0]["group_id"], "自定义")
+        self.assertEqual(d["categories"], ["自定义"])
+        # Hand-set back to ungrouped after migration: never re-copied.
+        r = self.ca.put(f"/api/holdings/{CODE_A}/category", json={"category": ""})
+        self.assertEqual(r.status_code, 200, r.text)
+        d = self.ca.get("/api/holdings").json()
+        self.assertEqual((d["funds"][0]["group_id"], d["funds"][0]["group_name"]), ("", "未分组"))
+        d = self.ca.get("/api/holdings").json()
+        self.assertEqual(d["funds"][0]["group_id"], "")
+
+    def test_set_holding_category_validation_and_isolation(self):
+        _seed_watch(self.uid_a, [(CODE_A, "基金A", "全球")])
+        _seed_holding(self.uid_a, CODE_A, "2026-11-20", "100", "1000")
+        # no holding for this fund -> 404
+        r = self.ca.put("/api/holdings/000099/category", json={"category": "全球"})
+        self.assertEqual(r.status_code, 404)
+        # bad code shape -> 400
+        r = self.ca.put("/api/holdings/abc/category", json={"category": "全球"})
+        self.assertEqual(r.status_code, 400)
+        # reserved name -> 400
+        r = self.ca.put(f"/api/holdings/{CODE_A}/category", json={"category": "全部"})
+        self.assertEqual(r.status_code, 400)
+        # too long -> 400
+        r = self.ca.put(f"/api/holdings/{CODE_A}/category", json={"category": "x" * 21})
+        self.assertEqual(r.status_code, 400)
+        # a new name is created in the holdings list; watchlist untouched
+        r = self.ca.put(f"/api/holdings/{CODE_A}/category", json={"category": "海外"})
+        self.assertEqual(r.status_code, 200, r.text)
+        d = self.ca.get("/api/holdings").json()
+        self.assertEqual(d["categories"], ["海外"])
+        self.assertEqual(d["funds"][0]["group_id"], "海外")
+        w = self.ca.get("/api/watchlist").json()["funds"]
+        self.assertEqual(w[0]["category"], "全球")
+        # other user: no holding -> 404, and their own list is separate
+        r = self.cb.put(f"/api/holdings/{CODE_A}/category", json={"category": "海外"})
+        self.assertEqual(r.status_code, 404)
+        self.assertEqual(self.cb.get("/api/holdings").json()["categories"], [])
+        r = self.cb.post("/api/holding-categories", json={"name": "海外"})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(self.ca.get("/api/holdings").json()["categories"], ["海外"])
 
     def test_get_holding_without_watchlist_grouped_uncategorized(self):
         # A holding whose fund is not watched: no category, name falls

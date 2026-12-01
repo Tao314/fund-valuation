@@ -45,6 +45,27 @@ class HoldingsPageTestCase(unittest.TestCase):
         self.assertIn("持有时间", self.page)
         self.assertIn("hold-add-div-sel", self.page)
 
+    def test_hold_add_category_selector(self):
+        # the add/edit drawer has a category selector (holdings
+        # categories + 未分组); it syncs from holdingsData.categories
+        # and defaults to the fund's current group_id, and saving
+        # calls PUT /api/holdings/{code}/category when it changed
+        # (add mode: when a category is picked).
+        self.assertIn('id="hold-add-cat-sel"', self.page)
+        self.assertEqual(self._count('id="hold-add-cat-sel"'), 1)
+        start = self.js.index("function syncHoldAddCatSel()")
+        body = self.js[start:self.js.index("async function runHoldAddSearch", start)]
+        self.assertIn("holdingsData.categories", body)
+        self.assertIn("'<option value=\"\">未分组</option>'", body)
+        self.assertIn("f.group_id", body)
+        self.assertIn("sel.value = cats.includes(cur) ? cur : \"\";", body)
+        self.assertIn("syncHoldAddCatSel();", self.js)
+        start = self.js.index("async function saveHoldAdd()")
+        body = self.js[start:self.js.index("/* ---- holdings screenshot import", start)]
+        self.assertIn('const catSel = $("hold-add-cat-sel").value;', body)
+        self.assertIn('const curCat = (curFund && curFund.group_id) || "";', body)
+        self.assertIn('await api("/api/holdings/" + holdAddFund.code + "/category", { method: "PUT", body: JSON.stringify({ category: catSel }) });', body)
+
     def test_old_entry_fields_gone(self):
         for fid in ("hold-add-date", "hold-add-shares", "hold-add-cost", "hold-add-note"):
             self.assertNotIn(f'id="{fid}"', self.page)
@@ -137,11 +158,14 @@ class HoldingsPageTestCase(unittest.TestCase):
 
     def test_hold_cat_counts_from_group_id(self):
         # counts are holdings funds per category (group_id, not watchlist
-        # category); order follows the backend sort (first occurrence);
-        # 未分组 pill only when some holding has no group_id.
+        # category); pill order follows the holdings category list
+        # (data.categories from GET /api/holdings), with a first-seen
+        # fallback when the list is absent; 未分组 pill only when some
+        # holding has no group_id.
         body = self.js[self.js.index("function renderHoldCatBar"):self.js.index('addEventListener("click"', self.js.index("function renderHoldCatBar"))]
         self.assertIn("const c = f.group_id ||", body)
-        self.assertIn('if (c) { if (!counts[c]) order.push(c);', body)
+        self.assertIn("const order = (data.categories || []).filter(c => counts[c]);", body)
+        self.assertIn("if (c && !order.includes(c)) order.push(c);", body)
         self.assertIn('if (uncat) h += pill("", "未分组", uncat);', body)
         self.assertIn('pill(null, "全部", total);', body)
         self.assertIn('class="cat-pill', body)
@@ -175,8 +199,9 @@ class HoldingsPageTestCase(unittest.TestCase):
         self.assertIn("renderHoldings(holdingsData);", body)
         self.assertNotIn("loadHoldings()", body)
 
-    def test_hold_cat_edit_opens_shared_drawer(self):
-        # one shared category editor drawer (same overlay as valuation);
+    def test_hold_cat_edit_opens_drawer(self):
+        # one category editor drawer overlay (same DOM as valuation),
+        # but the holdings button opens it on the holdings list;
         # no second drawer markup, no copied management logic.
         self.assertIn('$("hold-cat-edit-btn").onclick = () => openCatDrawer("holdings");', self.js)
         self.assertEqual(self._count('id="cat-overlay"'), 1)
@@ -186,42 +211,63 @@ class HoldingsPageTestCase(unittest.TestCase):
         self.assertEqual(self._count('<div class="cat-drawer" role="dialog" aria-label="编辑分类">'), 1)
         self.assertEqual(self._count("function openCatDrawer"), 1)
 
-    def test_hold_cat_drawer_holdings_scoped(self):
-        # holdings scope: the shared drawer lists only categories with
-        # holdings and counts holdings funds (a valuation-only category
-        # like "全球" never appears); the valuation button keeps the
+    def test_hold_cat_drawer_holdings_separate(self):
+        # holdings categories are a separate list: the drawer opens on
+        # holdingsData.categories (never the valuation list), the
+        # scope-filter patch is gone (no holdCatCounts, no
+        # catDrawerVisible, no visible subsequence), and the draft is
+        # reordered as one plain list. The valuation button keeps the
         # valuation scope and counts.
         self.assertIn('$("cat-edit-btn").onclick = () => openCatDrawer("valuation");', self.js)
+        self.assertNotIn("holdCatCounts()", self.js)
+        self.assertNotIn("catDrawerVisible", self.js)
+        self.assertNotIn("visibleDraftIdxs", self.js)
+        self.assertNotIn("moveVisible", self.js)
+        self.assertNotIn("仅显示有持仓的分类", self.js)
+        self.assertIn("function moveDraft(fromPos, toPos)", self.js)
         start = self.js.index("function openCatDrawer(source)")
         body = self.js[start:self.js.index("function closeCatDrawer", start)]
         self.assertIn('catDrawerSource = source === "holdings" ? "holdings" : "valuation";', body)
-        self.assertIn("holdCatCounts()", body)
-        self.assertIn("catDrawerVisible = new Set(catDraft.filter(x => hc.counts[x.name])", body)
-        self.assertIn("仅显示有持仓的分类", body)
+        self.assertIn("cats = (holdingsData && holdingsData.categories) || [];", body)
+        self.assertIn("catDraftOrig = cats.map((name, i) => ({ key: \"c\" + i, name }));", body)
+        self.assertIn("持仓分类与自选分类分开管理", body)
         self.assertIn('cat-all-count").textContent = total + "只";', body)
-        start = self.js.index("function holdCatCounts()")
-        body = self.js[start:self.js.index("function openCatDrawer", start)]
-        self.assertIn("holdingsData.funds", body)
-        self.assertIn("f.group_id", body)
-        # the drawer renders only the visible subsequence and reorders
-        # inside it; hidden categories keep their slots.
-        self.assertIn("function visibleDraftIdxs()", self.js)
-        self.assertIn("function moveVisible(fromPos, toPos)", self.js)
+        # the draft renders the full list (no visible filter) and
+        # reorder moves rows in the draft itself.
         start = self.js.index("function renderCatDraft()")
         body = self.js[start:self.js.index('("cat-draft-list").addEventListener("input"', start)]
-        self.assertIn("visibleDraftIdxs()", body)
-        # hidden categories stay in the full draft: save still deletes
-        # only user-deleted rows and reorder still sends the full list
-        # (the backend 400s on a partial set), and a failed save
-        # rebuilds the draft in the same page scope.
+        self.assertIn("catDraft.map((it, i) => {", body)
+        self.assertNotIn("visibleDraftIdxs()", body)
+        # a failed save rebuilds the draft in the same page scope.
         start = self.js.index('("cat-save-btn").onclick')
         body = self.js[start:self.js.index("function renderFunds", start)]
         self.assertIn("const names = catDraft.map(d => d.name.trim());", body)
-        self.assertIn('await api("/api/categories/reorder", { method: "POST", body: JSON.stringify({ names }) });', body)
         self.assertIn("openCatDrawer(catDrawerSource);", body)
         # the drawer count is set in exactly one place (openCatDrawer),
         # so no other holdings UI can pick up valuation counts.
         self.assertEqual(self._count(re.escape('cat-all-count").textContent')), 1)
+
+    def test_hold_cat_drawer_uses_holding_categories_api(self):
+        # save branches on the drawer source: holdings edits go to
+        # /api/holding-categories* (delete / rename / create /
+        # reorder), valuation edits still go to /api/categories*.
+        start = self.js.index('("cat-save-btn").onclick')
+        body = self.js[start:self.js.index("function renderFunds", start)]
+        self.assertIn('const apiBase = holdSrc ? "/api/holding-categories" : "/api/categories";', body)
+        self.assertIn('await api(apiBase + "/delete", { method: "POST", body: JSON.stringify({ name: o.name }) });', body)
+        self.assertIn('await api(apiBase + "/rename", { method: "POST", body: JSON.stringify({ old: o.name, new: d.name }) });', body)
+        self.assertIn('await api(apiBase, { method: "POST", body: JSON.stringify({ name: d.name }) });', body)
+        self.assertIn('await api(apiBase + "/reorder", { method: "POST", body: JSON.stringify({ names }) });', body)
+
+    def test_hold_cat_add_no_reveal(self):
+        # the scope-filter patch (and its reveal-on-add workaround) is
+        # gone: adding a name validates against the draft only, and a
+        # duplicate errors the same way in both drawers.
+        self.assertNotIn("catDrawerVisible", self.js)
+        start = self.js.index('$("cat-add-btn").onclick')
+        body = self.js[start:self.js.index('$("cat-new-name").addEventListener', start)]
+        self.assertIn("validateCatName(name, catDraft.map(d => d.name))", body)
+        self.assertNotIn("catDraft.find(d => d.name === name)", body)
 
     def test_hold_cat_bar_hidden_when_empty(self):
         start = self.js.index("function renderHoldings(data)")
@@ -230,16 +276,22 @@ class HoldingsPageTestCase(unittest.TestCase):
         self.assertIn('$("hold-cat-bar").style.display = "";', body)
 
     def test_hold_cat_save_remap_and_refresh(self):
-        # saving categories remaps the holdings filter on rename
-        # (deleted -> 全部) and reloads holdings when the page is open,
-        # so groups/counts follow the edited categories at once.
+        # saving categories remaps the filter on rename (deleted ->
+        # 全部) and reloads only the owning page: a holdings save
+        # reloads holdings (never estimates), a valuation save reloads
+        # estimates (never holdings) — the two lists no longer touch.
         start = self.js.index('("cat-save-btn").onclick')
         body = self.js[start:self.js.index("function renderFunds", start)]
         self.assertIn("holdActiveCat = kept ? kept.name : null;", body)
         self.assertIn("saveHoldActiveCat();", body)
-        self.assertIn('if ($("view-holdings").style.display !== "none") await loadHoldings();', body)
-        self.assertLess(body.index("await loadEstimates();"),
-                        body.index("await loadHoldings();"))
+        self.assertIn("activeCat = kept ? kept.name : null;", body)
+        self.assertIn("saveActiveCat();", body)
+        hold_branch = body[body.index('if (holdSrc) {'):body.index('} else {')]
+        self.assertIn("await loadHoldings();", hold_branch)
+        self.assertNotIn("loadEstimates()", hold_branch)
+        val_branch = body[body.index('} else {'):body.index('} catch (e) {')]
+        self.assertIn("await loadEstimates();", val_branch)
+        self.assertNotIn("loadHoldings()", val_branch)
 
     # -- card settings menu (modify / delete, 2026-12-01) -----------------
     def test_hold_card_settings_menu_present(self):
