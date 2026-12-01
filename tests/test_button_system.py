@@ -328,5 +328,42 @@ class TestButtonSystem(unittest.TestCase):
         self.assertIn(".err:empty { display: none; }", st)
 
 
+    def test_same_row_vertical_centering_2026_12_01(self):
+        # 2026-12-01: every same-row mix of text / icon / button / number
+        # is vertically centered (align-items: center), no staggering.
+        # Card head (fund name + 20px change + 32px remove; holdings name +
+        # 40px sliders button) was flex-start; module head and evolution
+        # version head (heading + 24px badge) were baseline.
+        st = _style(self.html)
+        self.assertIn(".fund-card .fc-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }", st)
+        self.assertIn(".mod-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }", st)
+        self.assertIn(".evo-ver .ev-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }", st)
+        for rule in (
+            ".admin-subtabs { display: flex; gap: 6px; margin-bottom: 10px; flex-wrap: wrap; align-items: center; }",
+            ".ss-stat { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; padding: 8px 0; border-bottom: 1px solid var(--border); min-width: 0; align-items: center; }",
+            ".ft-row { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--text-secondary); padding: 8px 0; border-bottom: 1px solid var(--border); min-width: 0; align-items: center; }",
+            ".dt-tabs { display: flex; gap: 6px; margin: 12px 0 10px; align-items: center; }",
+            ".dt-times { display: flex; justify-content: space-between; font-size: 11px; color: var(--text-muted); padding-top: 2px; align-items: center; }",
+            ".dt-legend { font-size: 12px; color: var(--text-secondary); display: flex; gap: 14px; flex-wrap: wrap; margin: 4px 0 6px; align-items: center; }",
+            ".dt-row { display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13px; color: var(--text-primary); align-items: center; }",
+            ".toolbar-row2 .sort-toggle { display: flex; gap: 6px; flex: none; align-items: center; }",
+            ".chip-row { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; margin-bottom: 6px; scrollbar-width: none; align-items: center; }",
+            ".hold-sum-side .hold-sum-row { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; color: var(--text-secondary); margin-top: 2px; align-items: center; }",
+            ".fv-modal-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; align-items: center; }",
+            ".admin-user-row .au-actions { display: inline-flex; gap: 6px; flex: none; vertical-align: middle; margin-left: 4px; align-items: center; }",
+        ):
+            self.assertIn(rule, st, rule)
+        # pure-text rows stay baseline: mixed-size text shares one
+        # baseline, which is what "aligned" means for text.
+        self.assertIn(".fund-card .fc-row { display: flex; justify-content: space-between; align-items: baseline;", st)
+        self.assertIn(".log-row { display: flex; align-items: baseline; gap: 8px; padding: 8px 0;", st)
+        self.assertIn(".hold-rec .hold-rec-line { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }", st)
+        # the three new rules are in the design spec (section 19)
+        spec = (Path(__file__).resolve().parent.parent / "docs" / "design-system.md").read_text(encoding="utf-8")
+        self.assertIn("设置入口统一用滑块图标", spec)
+        self.assertIn("与胶囊同行的图标按钮高度与胶囊一致", spec)
+        self.assertIn("垂直居中对齐，不上下错落", spec)
+
+
 if __name__ == "__main__":
     unittest.main()
