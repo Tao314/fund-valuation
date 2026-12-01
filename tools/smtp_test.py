@@ -24,7 +24,9 @@ from email.message import EmailMessage
 from pathlib import Path
 
 SYSTEMD_CONF = Path("/etc/systemd/system/fund-valuation.service.d/smtp.conf")
-DEFAULT_ENV_FILE = Path("/etc/fund-valuation/smtp.env")
+# 2026-12-01 改名：smtp.env → fund-valuation.env；旧路径仅作 fallback。
+DEFAULT_ENV_FILE = Path("/etc/fund-valuation/fund-valuation.env")
+LEGACY_ENV_FILE = Path("/etc/fund-valuation/smtp.env")
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 KEYS = ("SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "SMTP_FROM", "SMTP_SSL")
 
@@ -91,8 +93,9 @@ def load_config() -> dict:
     cfg = {k: os.environ.get(k, "").strip() for k in KEYS}
     if not cfg["SMTP_HOST"]:
         file_cfg = load_systemd_conf(SYSTEMD_CONF)
-        for key, val in load_env_file(DEFAULT_ENV_FILE).items():
-            file_cfg.setdefault(key, val)
+        for path in (DEFAULT_ENV_FILE, LEGACY_ENV_FILE):
+            for key, val in load_env_file(path).items():
+                file_cfg.setdefault(key, val)
         for key in KEYS:
             if not cfg[key] and file_cfg.get(key):
                 # Never strip the password: it may legitimately contain
