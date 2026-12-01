@@ -5,8 +5,10 @@ Entry model: POST takes holding amount (market value at the
 confirmed NAV), profit (floating P&L vs the confirmed NAV, may be
 negative) and holding days; the backend converts them with the fund's
 latest official confirmed NAV only (today's TrueNAV estimate is never
-used for entry; error when no confirmed NAV) into shares / cost /
-buy_date and stores one opening buy record per fund per user in v1.
+used for entry; a fund with no confirmed NAV yet is accepted as
+pending — shares wait for the first official NAV, see
+_backfill_pending_shares) into shares / cost / buy_date and stores
+one opening buy record per fund per user in v1.
 PUT edits the same three inputs and re-derives the record. All DB
 writes go to a temp file (app.DB_PATH patched in setUp); the real
 fund.db is never touched. TestClient is used without a context manager
@@ -148,10 +150,11 @@ class HoldingsTestCase(unittest.TestCase):
         self.assertNotIn("note", rec)
         self.assertEqual(got["funds"][0]["group_name"], "未分组")
 
-    def test_post_rejects_estimate_only_nav(self):
-        # Confirmed NAV only: today's TrueNAV estimate alone is not
-        # enough to convert an entry any more (2026-12-01: the editable
-        # profit is anchored to the confirmed NAV).
+    def test_post_accepts_estimate_only_nav_as_pending(self):
+        # No confirmed NAV yet (today's TrueNAV estimate alone): the
+        # entry is still accepted, as a pending holding — cost needs
+        # no NAV (1875 - 275 = 1600), shares wait for the first
+        # official NAV. The estimate is never used to value it.
         _seed_est(self.uid_a, [{"fund_code": CODE_A, "est_nav": 12.5,
                                 "nav_date": "2026-11-27", "prev_dwjz": 11.5}],
                   ts=cn(2026, 11, 30, 10, 0).timestamp())
@@ -159,9 +162,30 @@ class HoldingsTestCase(unittest.TestCase):
             r = self.ca.post("/api/holdings", json={
                 "fund_code": CODE_A, "market_value": "1875",
                 "profit": "275", "holding_days": "10"})
-        self.assertEqual(r.status_code, 400, r.text)
-        self.assertIn("暂无确认净值", r.text)
-        self.assertEqual(self.ca.get("/api/holdings").json()["funds"], [])
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertIsNone(r.json()["shares"])
+        self.assertTrue(r.json()["shares_pending"])
+        self.assertEqual(r.json()["cost_amount"], "1600")
+        self.assertEqual(r.json()["buy_date"], "2026-11-20")
+        with frozen_time(cn(2026, 11, 30, 10, 0)):
+            got = self.ca.get("/api/holdings").json()
+        f, s = got["funds"][0], got["summary"]
+        self.assertTrue(f["shares_pending"])
+        self.assertIsNone(f["total_shares"])
+        self.assertIsNone(f["nav"])
+        self.assertIsNone(f["market_value"])
+        self.assertIsNone(f["profit"])
+        self.assertIsNone(f["confirmed_nav"])
+        self.assertIsNone(f["confirmed_amount"])
+        self.assertIsNone(f["confirmed_profit"])
+        self.assertEqual(f["total_cost"], 1600)
+        self.assertEqual((f["pending_amount"], f["pending_profit"]),
+                         (1875.0, 275.0))
+        self.assertTrue(f["records"][0]["shares_pending"])
+        self.assertEqual((s["fund_count"], s["valued_fund_count"],
+                          s["pending_fund_count"]), (1, 0, 1))
+        self.assertIsNone(s["total_market_value"])
+        self.assertEqual(s["total_cost"], 0)
 
     def test_post_prefers_official_over_estimate(self):
         # Both exist: conversion uses the official NAV (12.0), never
@@ -178,13 +202,133 @@ class HoldingsTestCase(unittest.TestCase):
         self.assertEqual((r.json()["shares"], r.json()["nav_type"]),
                          ("156.25", "official"))
 
-    def test_post_rejects_without_any_nav(self):
+    def test_post_accepts_without_any_nav_as_pending(self):
+        # No NAV anywhere (not even an estimate): same pending path.
         with frozen_time(cn(2026, 11, 30, 10, 0)):
             r = self.ca.post("/api/holdings", json={
                 "fund_code": CODE_A, "market_value": "1875",
                 "profit": "275", "holding_days": "10"})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertTrue(r.json()["shares_pending"])
+        f = self.ca.get("/api/holdings").json()["funds"][0]
+        self.assertTrue(f["shares_pending"])
+        self.assertIsNone(f["market_value"])
+        self.assertIsNone(f["total_shares"])
+
+    def test_pending_backfills_when_official_nav_lands(self):
+        # POST with no NAV -> pending; the first GET after the
+        # official NAV lands backfills shares (1875 / 12 = 156.25)
+        # and the card recovers on that very read.
+        with frozen_time(cn(2026, 11, 30, 10, 0)):
+            r = self.ca.post("/api/holdings", json={
+                "fund_code": CODE_A, "market_value": "1875",
+                "profit": "275", "holding_days": "10"})
+        self.assertEqual(r.status_code, 200, r.text)
+        with frozen_time(cn(2026, 11, 30, 10, 0)):
+            f = self.ca.get("/api/holdings").json()["funds"][0]
+        self.assertTrue(f["shares_pending"])
+        _seed_nav(CODE_A, 12.0, 11.5)
+        with frozen_time(cn(2026, 11, 30, 10, 0)):
+            got = self.ca.get("/api/holdings").json()
+        f, s = got["funds"][0], got["summary"]
+        self.assertFalse(f["shares_pending"])
+        self.assertEqual(f["total_shares"], "156.25")
+        self.assertEqual(f["records"][0]["shares"], "156.25")
+        self.assertFalse(f["records"][0]["shares_pending"])
+        self.assertIsNone(f["pending_amount"])
+        self.assertIsNone(f["pending_profit"])
+        self.assertEqual((f["market_value"], f["profit"]), (1875.0, 275.0))
+        self.assertEqual((f["confirmed_nav"], f["confirmed_amount"],
+                          f["confirmed_profit"]), (12.0, 1875.0, 275.0))
+        self.assertEqual(s["pending_fund_count"], 0)
+        self.assertEqual(s["total_cost"], 1600)
+        # The fill persists: a later read stays filled.
+        with frozen_time(cn(2026, 11, 30, 10, 0)):
+            f = self.ca.get("/api/holdings").json()["funds"][0]
+        self.assertEqual(f["total_shares"], "156.25")
+
+    def test_pending_put_edits_amount_profit_without_nav(self):
+        # A pending holding edits amount / profit with no NAV at all:
+        # cost recomputes, shares stay pending against the new amount.
+        with frozen_time(cn(2026, 11, 30, 10, 0)):
+            r = self.ca.post("/api/holdings", json={
+                "fund_code": CODE_A, "market_value": "1875",
+                "profit": "275", "holding_days": "10"})
+        hid = r.json()["id"]
+        with frozen_time(cn(2026, 11, 30, 10, 0)):
+            r = self.ca.put(f"/api/holdings/{hid}", json={
+                "market_value": "2000", "profit": "400"})
+        self.assertEqual(r.status_code, 200, r.text)
+        f = self.ca.get("/api/holdings").json()["funds"][0]
+        self.assertTrue(f["shares_pending"])
+        self.assertEqual((f["pending_amount"], f["pending_profit"]),
+                         (2000.0, 400.0))
+        self.assertEqual(f["total_cost"], 1600)
+        self.assertEqual(f["records"][0]["cost_amount"], "1600")
+        # Profit alone: amount stays 2000, cost moves to 1900.
+        with frozen_time(cn(2026, 11, 30, 10, 0)):
+            r = self.ca.put(f"/api/holdings/{hid}", json={"profit": "100"})
+        self.assertEqual(r.status_code, 200, r.text)
+        f = self.ca.get("/api/holdings").json()["funds"][0]
+        self.assertTrue(f["shares_pending"])
+        self.assertEqual((f["pending_amount"], f["pending_profit"]),
+                         (2000.0, 100.0))
+        self.assertEqual(f["total_cost"], 1900)
+        # Profit >= amount still rejected; days alone still works.
+        with frozen_time(cn(2026, 11, 30, 10, 0)):
+            r = self.ca.put(f"/api/holdings/{hid}", json={"profit": "2000"})
         self.assertEqual(r.status_code, 400, r.text)
-        self.assertEqual(self.ca.get("/api/holdings").json()["funds"], [])
+        with frozen_time(cn(2026, 11, 30, 10, 0)):
+            r = self.ca.put(f"/api/holdings/{hid}", json={"holding_days": "5"})
+        self.assertEqual(r.status_code, 200, r.text)
+        f = self.ca.get("/api/holdings").json()["funds"][0]
+        self.assertEqual(f["records"][0]["buy_date"], "2026-11-25")
+        self.assertTrue(f["shares_pending"])
+
+    def test_pending_put_backfills_when_nav_lands(self):
+        # NAV lands after entry: the next amount / profit edit
+        # converts normally (1875 / 12 = 156.25) and clears pending.
+        with frozen_time(cn(2026, 11, 30, 10, 0)):
+            r = self.ca.post("/api/holdings", json={
+                "fund_code": CODE_A, "market_value": "1875",
+                "profit": "275", "holding_days": "10"})
+        hid = r.json()["id"]
+        _seed_nav(CODE_A, 12.0, 11.5)
+        with frozen_time(cn(2026, 11, 30, 10, 0)):
+            r = self.ca.put(f"/api/holdings/{hid}", json={"profit": "100"})
+        self.assertEqual(r.status_code, 200, r.text)
+        f = self.ca.get("/api/holdings").json()["funds"][0]
+        self.assertFalse(f["shares_pending"])
+        self.assertEqual((f["records"][0]["shares"],
+                          f["records"][0]["cost_amount"]),
+                         ("156.25", "1775"))
+        self.assertEqual((f["market_value"], f["profit"]), (1875.0, 100.0))
+
+    def test_pending_excluded_from_summary_totals(self):
+        # One valued fund + one pending fund: money totals only cover
+        # the valued one, but fund_count still counts the pending one.
+        self._seed_two_records_a()
+        _seed_est(self.uid_a, [{"fund_code": CODE_A, "est_nav": 12.5,
+                                "nav_date": "2026-11-27", "prev_dwjz": 11.5}],
+                  ts=cn(2026, 11, 30, 10, 0).timestamp())
+        with frozen_time(cn(2026, 11, 30, 10, 0)):
+            r = self.ca.post("/api/holdings", json={
+                "fund_code": CODE_B, "market_value": "1000",
+                "profit": "100", "holding_days": "3"})
+        self.assertEqual(r.status_code, 200, r.text)
+        with frozen_time(cn(2026, 11, 30, 10, 0)):
+            got = self.ca.get("/api/holdings").json()
+        s = got["summary"]
+        funds = {f["fund_code"]: f for f in got["funds"]}
+        self.assertTrue(funds[CODE_B]["shares_pending"])
+        self.assertIsNone(funds[CODE_B]["market_value"])
+        self.assertEqual(s["total_market_value"], 1875.0)
+        self.assertEqual(s["total_cost"], 1600)
+        self.assertEqual(s["total_profit"], 275.0)
+        self.assertEqual(s["total_profit_rate"], 17.19)
+        self.assertEqual(s["total_day_profit"], 150.0)
+        self.assertEqual((s["fund_count"], s["valued_fund_count"],
+                          s["pending_fund_count"]), (2, 1, 1))
 
     def test_post_rejects_duplicate_fund(self):
         # v1: one opening record per fund; a second add is a top-up

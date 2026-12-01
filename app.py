@@ -372,6 +372,18 @@ def init_db():
                  "ON user_holdings(user_id, buy_date)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_holdings_user_id "
                  "ON user_holdings(user_id, id)")
+    # Migration: pending shares (added 2026-12-01) — a holding entered
+    # without a confirmed NAV has no shares yet: shares stays "0" (the
+    # column is NOT NULL), shares_pending=1 marks it, pending_amount
+    # keeps the user-entered holding amount so shares can be backfilled
+    # as amount / NAV once an official NAV lands. Purely additive:
+    # existing rows default to shares_pending=0, pending_amount NULL,
+    # and keep their meaning.
+    hcols = [r[1] for r in conn.execute("PRAGMA table_info(user_holdings)").fetchall()]
+    if "shares_pending" not in hcols:
+        conn.execute("ALTER TABLE user_holdings ADD COLUMN shares_pending INTEGER NOT NULL DEFAULT 0")
+    if "pending_amount" not in hcols:
+        conn.execute("ALTER TABLE user_holdings ADD COLUMN pending_amount TEXT")
     conn.execute(
         "CREATE TABLE IF NOT EXISTS user_holding_prefs("
         "user_id INTEGER NOT NULL, fund_code TEXT NOT NULL, "
@@ -5275,6 +5287,42 @@ def _holding_nav_map(uid, codes, now: Optional[datetime] = None):
     return out
 
 
+def _backfill_pending_shares(uid):
+    """Fill shares for pending rows whose fund now has a confirmed NAV.
+
+    shares = pending_amount / official NAV, same 4dp half-up rule as
+    _holding_convert; then clear the pending marker and amount. Rows
+    whose fund still has no official NAV stay pending, and a rounding
+    to zero shares (tiny amount vs huge NAV) also stays pending rather
+    than storing a zero share count. Only official NAV counts here —
+    a TrueNAV estimate never backfills shares.
+    """
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT id, fund_code, pending_amount FROM user_holdings "
+            "WHERE user_id=? AND shares_pending=1", (uid,)).fetchall()
+    if not rows:
+        return 0
+    official_map = _holding_official_nav_map([r["fund_code"] for r in rows])
+    filled = 0
+    with db() as conn:
+        for r in rows:
+            entry = official_map.get(r["fund_code"])
+            if not entry:
+                continue
+            nav, _nav_date = entry
+            shares = (Decimal(r["pending_amount"]) / nav).quantize(
+                Decimal("0.0001"), rounding=ROUND_HALF_UP)
+            if shares <= 0:
+                continue
+            conn.execute(
+                "UPDATE user_holdings SET shares=?, shares_pending=0, "
+                "pending_amount=NULL, updated_at=? WHERE id=? AND user_id=?",
+                (_dec_str(shares), now_iso(), r["id"], uid))
+            filled += 1
+    return filled
+
+
 def _holding_money(val: Optional[Decimal]):
     """Decimal -> 2dp float for JSON; None stays None."""
     return round(float(val), 2) if val is not None else None
@@ -5284,7 +5332,7 @@ def _holdings_grouped(uid):
     """(rows grouped per fund, watchlist meta, category order)."""
     with db() as conn:
         rows = conn.execute(
-            "SELECT id, fund_code, buy_date, shares, cost_amount, created_at, updated_at "
+            "SELECT id, fund_code, buy_date, shares, cost_amount, shares_pending, pending_amount, created_at, updated_at "
             "FROM user_holdings WHERE user_id=? ORDER BY buy_date, id", (uid,)).fetchall()
         meta = {r["fund_code"]: r for r in conn.execute(
             "SELECT fund_code, fund_name, category FROM user_funds WHERE user_id=?", (uid,)).fetchall()}
@@ -5292,10 +5340,15 @@ def _holdings_grouped(uid):
     by_code = {}
     for r in rows:
         agg = by_code.setdefault(r["fund_code"], {"records": [], "shares": Decimal("0"),
-                                                  "cost": Decimal("0"), "first_date": None})
+                                                  "cost": Decimal("0"), "first_date": None,
+                                                  "pending": False, "pending_amount": None})
         agg["records"].append(r)
         agg["shares"] += Decimal(r["shares"])
         agg["cost"] += Decimal(r["cost_amount"])
+        if r["shares_pending"]:
+            agg["pending"] = True
+            if agg["pending_amount"] is None and r["pending_amount"] is not None:
+                agg["pending_amount"] = Decimal(r["pending_amount"])
         if agg["first_date"] is None or r["buy_date"] < agg["first_date"]:
             agg["first_date"] = r["buy_date"]
     return by_code, meta, cats
@@ -5307,6 +5360,10 @@ def _aggregate_holdings(uid, now=None):
     V = Q x NAV; G = V - C; R = G / C; G_day = Q x (NAV_today - prev NAV).
     Totals sum valued funds only and are None when nothing is valued;
     total_profit_rate uses total cost as denominator (plan rule).
+    Pending funds (shares awaiting a confirmed NAV) report no NAV /
+    market value / profit — the TrueNAV estimate is never used to value
+    them — and stay out of every money total; only fund_count counts
+    them, and pending_fund_count says how many.
     """
     now = now or datetime.now(CN_TZ)
     today = now.date()
@@ -5322,13 +5379,23 @@ def _aggregate_holdings(uid, now=None):
     cat_idx = {name: i for i, name in enumerate(cats)}
     funds, total_cost = [], Decimal("0")
     valued_mv, valued_cost, valued_day = Decimal("0"), Decimal("0"), Decimal("0")
-    n_valued, n_day = 0, 0
+    n_valued, n_day, n_pending = 0, 0, 0
     for code, agg in by_code.items():
         m = meta.get(code)
         cat = m["category"] if m else ""
+        pending = agg["pending"]
+        if pending:
+            n_pending += 1
         nav, nav_type, nav_date, prev = nav_map[code]
         q, c = agg["shares"], agg["cost"]
-        total_cost += c
+        if pending:
+            # No confirmed NAV: nothing is computable from a NAV, and
+            # the estimate is not a substitute — force all NAV-derived
+            # figures to None; the card shows 净值缺失，等待录入.
+            # The pending cost stays out of the summary money totals.
+            nav = nav_type = nav_date = prev = None
+        else:
+            total_cost += c
         mv = q * nav if nav is not None else None
         profit = mv - c if mv is not None else None
         day = q * (nav - Decimal(str(prev))) if (mv is not None and prev is not None) else None
@@ -5340,8 +5407,11 @@ def _aggregate_holdings(uid, now=None):
             valued_day += day
             n_day += 1
         onav, onav_date = official_map.get(code, (None, None))
+        if pending:
+            onav = onav_date = None
         cmv = q * onav if onav is not None else None
         cprofit = cmv - c if cmv is not None else None
+        pend_amt = agg["pending_amount"]
         funds.append({
             "fund_code": code,
             "fund_name": m["fund_name"] if m else code,
@@ -5355,7 +5425,13 @@ def _aggregate_holdings(uid, now=None):
             "confirmed_amount": _holding_money(cmv),
             "confirmed_profit": _holding_money(cprofit),
             "dividend_mode": prefs.get(code, "cash"),
-            "total_shares": str(q),
+            "shares_pending": pending,
+            # Provisional entry figures while pending, so the edit
+            # drawer can prefill the amount / profit the user entered;
+            # None once shares are known.
+            "pending_amount": _holding_money(pend_amt) if pending else None,
+            "pending_profit": _holding_money(pend_amt - c) if pending else None,
+            "total_shares": None if pending else str(q),
             "total_cost": _holding_money(c),
             "avg_cost": round(float(c / q), 4) if q else None,
             "market_value": _holding_money(mv),
@@ -5366,6 +5442,7 @@ def _aggregate_holdings(uid, now=None):
             "records": [{
                 "id": r["id"], "buy_date": r["buy_date"], "shares": r["shares"],
                 "cost_amount": r["cost_amount"],
+                "shares_pending": bool(r["shares_pending"]),
                 "created_at": r["created_at"], "updated_at": r["updated_at"],
             } for r in agg["records"]],
         })
@@ -5379,6 +5456,7 @@ def _aggregate_holdings(uid, now=None):
         "total_day_profit": _holding_money(valued_day) if n_day else None,
         "fund_count": len(funds),
         "valued_fund_count": n_valued,
+        "pending_fund_count": n_pending,
     }
     return funds, summary
 
@@ -5386,6 +5464,10 @@ def _aggregate_holdings(uid, now=None):
 @app.get("/api/holdings")
 async def get_holdings(session: Optional[str] = Cookie(default=None)):
     uid = current_user_id(session)
+    # A pending holding recovers the moment its official NAV lands:
+    # the read that first sees the NAV backfills shares, so the card
+    # is normal again on this very response. No background loop.
+    _backfill_pending_shares(uid)
     funds, summary = _aggregate_holdings(uid)
     # Keep the TrueNAV payload warm for the next read without ever
     # blocking this one: same background-refresh-on-stale rule as
@@ -5405,7 +5487,10 @@ async def add_holding(body: AddHoldingBody, session: Optional[str] = Cookie(defa
     is never used, so the editable profit stays anchored to the
     confirmed NAV) into shares / cost / buy_date and stores one opening buy
     record. Holdings and watchlist are independent: no auto-join.
-    One opening record per fund per user in v1 (top-ups come later)."""
+    One opening record per fund per user in v1 (top-ups come later).
+    A fund with no confirmed NAV yet is still accepted: the record is
+    stored pending (shares wait for the first official NAV, see
+    _backfill_pending_shares) instead of a 400."""
     uid = current_user_id(session)
     code = body.fund_code.strip()
     if not FUND_CODE_RE.fullmatch(code):
@@ -5422,10 +5507,16 @@ async def add_holding(body: AddHoldingBody, session: Optional[str] = Cookie(defa
     today = datetime.now(CN_TZ).date()
     nav, nav_type = _holding_entry_nav(code)
     if nav is None:
-        raise HTTPException(400, "该基金暂无确认净值，无法录入持仓")
-    shares, cost_s, buy_date = _holding_convert(amount, profit, days, nav, today)
-    if Decimal(shares) <= 0:
-        raise HTTPException(400, "换算份额必须大于 0")
+        # No confirmed NAV yet: still accept the entry as pending.
+        # Cost and buy_date need no NAV; shares wait for the first
+        # official NAV (backfilled on the next GET /api/holdings).
+        shares, cost_s, buy_date = "0", _dec_str(cost), (today - timedelta(days=days)).isoformat()
+        pending, pending_amount = True, _dec_str(amount)
+    else:
+        shares, cost_s, buy_date = _holding_convert(amount, profit, days, nav, today)
+        if Decimal(shares) <= 0:
+            raise HTTPException(400, "换算份额必须大于 0")
+        pending, pending_amount = False, None
     with db() as conn:
         dup = conn.execute(
             "SELECT 1 FROM user_holdings WHERE user_id=? AND fund_code=? LIMIT 1",
@@ -5433,9 +5524,9 @@ async def add_holding(body: AddHoldingBody, session: Optional[str] = Cookie(defa
         if dup:
             raise HTTPException(400, "该基金已有持仓记录，请在持仓详情页编辑")
         cur = conn.execute(
-            "INSERT INTO user_holdings(user_id, fund_code, buy_date, shares, cost_amount, created_at, updated_at) "
-            "VALUES(?,?,?,?,?,?,?)",
-            (uid, code, buy_date, shares, cost_s, now_iso(), now_iso()))
+            "INSERT INTO user_holdings(user_id, fund_code, buy_date, shares, cost_amount, shares_pending, pending_amount, created_at, updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (uid, code, buy_date, shares, cost_s, 1 if pending else 0, pending_amount, now_iso(), now_iso()))
         hid = cur.lastrowid
         conn.execute(
             "INSERT INTO user_holding_prefs(user_id, fund_code, dividend_mode, updated_at) "
@@ -5450,7 +5541,8 @@ async def add_holding(body: AddHoldingBody, session: Optional[str] = Cookie(defa
             (code, time.time()))
     asyncio.create_task(_prewarm_one_guarded(code))
     return {"ok": True, "id": hid, "fund_code": code,
-            "shares": shares, "cost_amount": cost_s,
+            "shares": None if pending else shares, "shares_pending": pending,
+            "cost_amount": cost_s,
             "buy_date": buy_date, "nav_type": nav_type, "dividend_mode": mode}
 
 
@@ -5460,7 +5552,10 @@ def update_holding(holding_id: int, body: UpdateHoldingBody, session: Optional[s
     conversion as POST (latest official confirmed NAV only) re-derives
     shares / cost / buy_date. Amount or profit alone recomputes against
     the current stored cost / shares; days alone only moves buy_date
-    and needs no NAV."""
+    and needs no NAV. A pending record (no confirmed NAV yet) edits
+    amount / profit without any NAV — cost recomputes, shares stay
+    pending; once a NAV has landed the edit converts normally and
+    clears the pending marker."""
     uid = current_user_id(session)
     if body.fund_code is not None or body.user_id is not None:
         raise HTTPException(400, "基金代码与用户不可修改")
@@ -5476,27 +5571,49 @@ def update_holding(holding_id: int, body: UpdateHoldingBody, session: Optional[s
     today = datetime.now(CN_TZ).date()
     with db() as conn:
         row = conn.execute(
-            "SELECT fund_code, buy_date, shares, cost_amount FROM user_holdings WHERE id=? AND user_id=?",
+            "SELECT fund_code, buy_date, shares, cost_amount, shares_pending, pending_amount FROM user_holdings WHERE id=? AND user_id=?",
             (holding_id, uid)).fetchone()
         if row is None:
             raise HTTPException(404, "记录不存在")
         updates = {}
         if amount is not None or profit is not None:
+            was_pending = bool(row["shares_pending"])
             nav, _nav_type = _holding_entry_nav(row["fund_code"])
-            if nav is None:
-                raise HTTPException(400, "该基金暂无确认净值，无法修改持仓")
-            cur_shares = Decimal(row["shares"])
-            cur_cost = Decimal(row["cost_amount"])
-            amount = amount if amount is not None else cur_shares * nav
-            profit = profit if profit is not None else amount - cur_cost
-            cost = amount - profit
-            if cost <= 0:
-                raise HTTPException(400, "持有收益不能大于等于持有金额")
-            shares, cost_s, _bd = _holding_convert(amount, profit, 0, nav, today)
-            if Decimal(shares) <= 0:
-                raise HTTPException(400, "换算份额必须大于 0")
-            updates["shares"] = shares
-            updates["cost_amount"] = cost_s
+            if was_pending and nav is None:
+                # Still no confirmed NAV: cost recomputes from amount /
+                # profit alone, no NAV needed; shares stay pending
+                # against the stored amount.
+                cur_cost = Decimal(row["cost_amount"])
+                cur_amount = Decimal(row["pending_amount"])
+                amount = amount if amount is not None else cur_amount
+                profit = profit if profit is not None else amount - cur_cost
+                cost = amount - profit
+                if cost <= 0:
+                    raise HTTPException(400, "持有收益不能大于等于持有金额")
+                updates["cost_amount"] = _dec_str(cost)
+                updates["pending_amount"] = _dec_str(amount)
+            else:
+                if nav is None:
+                    raise HTTPException(400, "该基金暂无确认净值，无法修改持仓")
+                if was_pending and amount is None:
+                    # NAV landed since entry: a profit-only edit keeps
+                    # the stored pending amount as the amount.
+                    amount = Decimal(row["pending_amount"])
+                cur_shares = Decimal(row["shares"])
+                cur_cost = Decimal(row["cost_amount"])
+                amount = amount if amount is not None else cur_shares * nav
+                profit = profit if profit is not None else amount - cur_cost
+                cost = amount - profit
+                if cost <= 0:
+                    raise HTTPException(400, "持有收益不能大于等于持有金额")
+                shares, cost_s, _bd = _holding_convert(amount, profit, 0, nav, today)
+                if Decimal(shares) <= 0:
+                    raise HTTPException(400, "换算份额必须大于 0")
+                updates["shares"] = shares
+                updates["cost_amount"] = cost_s
+                if was_pending:
+                    updates["shares_pending"] = 0
+                    updates["pending_amount"] = None
         if days is not None:
             updates["buy_date"] = (today - timedelta(days=days)).isoformat()
         updates["updated_at"] = now_iso()

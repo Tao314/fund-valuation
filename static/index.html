@@ -3046,7 +3046,13 @@ function renderHoldings(data) {
   $("hold-sum-cost").textContent = fmtYuan(s.total_cost);
   $("hold-sum-rate").innerHTML = fmtPctPlain(s.total_profit_rate);
   $("hold-sum-count").textContent = (s.fund_count ?? 0) + "只";
-  $("hold-sum-note").textContent = !funds.length ? "" : (s.valued_fund_count === 0 ? "估值暂不可用" : (s.valued_fund_count < s.fund_count ? "部分基金估值暂不可用" : ""));
+  const pendN = s.pending_fund_count || 0;
+  const sumNotes = [];
+  if (pendN) sumNotes.push(pendN + "只净值缺失，等待录入");
+  const valTotal = s.fund_count - pendN;
+  if (valTotal > 0 && s.valued_fund_count === 0) sumNotes.push("估值暂不可用");
+  else if (valTotal > 0 && s.valued_fund_count < valTotal) sumNotes.push("部分基金估值暂不可用");
+  $("hold-sum-note").textContent = !funds.length ? "" : sumNotes.join("；");
   const empty = $("hold-empty"), addBtn = $("hold-add-btn");
   if (!funds.length) { $("hold-groups").innerHTML = ""; $("hold-cat-bar").style.display = "none"; empty.style.display = ""; addBtn.style.display = "none"; return; }
   empty.style.display = "none"; addBtn.style.display = "";
@@ -3079,8 +3085,11 @@ function toggleHoldGroup(gi) {
 }
 function holdCardHtml(f) {
   const valued = f.market_value != null;
+  const pending = !!f.shares_pending;
   const estTag = f.nav_type === "estimate" ? `<span class="fc-state">估算</span>` : "";
-  const navRow = f.nav == null
+  const navRow = pending
+    ? `<div class="fc-row"><span class="fc-label fc-note">净值缺失，等待录入</span></div>`
+    : f.nav == null
     ? `<div class="fc-row"><span class="fc-label fc-note">估值暂不可用</span></div>`
     : `<div class="fc-row"><span class="fc-label">净值${f.nav_date ? "（" + f.nav_date + "）" : ""}</span><span class="fc-val">${f.nav}${estTag}</span></div>`;
   return `<div class="fund-card hold-card" onclick="openHoldDetail('${f.fund_code}')">
@@ -3090,7 +3099,7 @@ function holdCardHtml(f) {
   <div class="fc-row"><span class="fc-label">持有市值</span><span class="fc-val"><b>${valued ? fmtYuan(f.market_value) : "--"}</b></span></div>
   <div class="fc-row"><span class="fc-label">浮动盈亏</span><span class="fc-val">${fmtYuanSigned(f.profit)}${f.profit_rate != null ? " " + fmtPctPlain(f.profit_rate) : ""}</span></div>
   <div class="fc-row"><span class="fc-label">当日盈亏</span><span class="fc-val">${fmtYuanSigned(f.day_profit)}</span></div>
-  <div class="fc-row"><span class="fc-label">持有份额 / 总成本</span><span class="fc-val">${f.total_shares} 份 · ${fmtYuan(f.total_cost)}</span></div>
+  <div class="fc-row"><span class="fc-label">持有份额 / 总成本</span><span class="fc-val">${pending ? "--" : f.total_shares} 份 · ${fmtYuan(f.total_cost)}</span></div>
   ${navRow}
   </div>`;
 }
@@ -3144,7 +3153,7 @@ document.addEventListener("click", e => { if (!e.target.closest(".hold-menu") &&
 window.addEventListener("scroll", closeHoldMenus, true);
 function renderHoldRecords(f) {
   $("hold-detail-records").innerHTML = f.records.length ? f.records.map(r =>
-    `<div class="hold-rec"><div class="hold-rec-line"><span>${r.buy_date} · ${r.shares} 份 · ${fmtYuan(Number(r.cost_amount))}</span><span><button class="btn-tertiary" onclick="openHoldAdd('edit', '${f.fund_code}', ${r.id})">编辑</button><button class="btn-tertiary" onclick="deleteHoldRecord(${r.id})">删除</button></span></div></div>`).join("") : '<div class="muted" style="padding:8px 0">暂无买入记录。</div>';
+    `<div class="hold-rec"><div class="hold-rec-line"><span>${r.buy_date} · ${r.shares_pending ? "--" : r.shares} 份 · ${fmtYuan(Number(r.cost_amount))}</span><span><button class="btn-tertiary" onclick="openHoldAdd('edit', '${f.fund_code}', ${r.id})">编辑</button><button class="btn-tertiary" onclick="deleteHoldRecord(${r.id})">删除</button></span></div></div>`).join("") : '<div class="muted" style="padding:8px 0">暂无买入记录。</div>';
 }
 $("hold-div-sel").onchange = async () => {
   const code = holdDetailCode; if (!code) return;
@@ -3178,8 +3187,11 @@ function openHoldAdd(mode, code, recordId) {
     // Prefill from the confirmed-NAV figures, never today's estimate:
     // the editable profit is anchored to the confirmed NAV, so an
     // edit can never bake the day's estimated move into shares/cost.
-    $("hold-add-amount").value = f.confirmed_amount != null ? f.confirmed_amount : "";
-    $("hold-add-profit").value = f.confirmed_profit != null ? f.confirmed_profit : "";
+    // Pending fund: prefill the amount / profit entered at entry
+    // (kept as pending_amount / pending_profit); the confirmed
+    // figures win once a NAV has landed.
+    $("hold-add-amount").value = f.confirmed_amount != null ? f.confirmed_amount : (f.pending_amount != null ? f.pending_amount : "");
+    $("hold-add-profit").value = f.confirmed_profit != null ? f.confirmed_profit : (f.pending_profit != null ? f.pending_profit : "");
     $("hold-add-days").value = f.holding_days != null ? f.holding_days : "";
   } else {
     holdAddFund = null;
@@ -3212,11 +3224,15 @@ function syncHoldAddNavNote() {
     const f = holdAddFund && holdingsData && (holdingsData.funds || []).find(x => x.fund_code === holdAddFund.code);
     if (f && f.confirmed_nav_date) {
       note.textContent = "按 " + fmtNavDate(f.confirmed_nav_date) + "确认净值填写；当日预估收益由系统计算，不可修改";
+    } else if (f && f.shares_pending) {
+      // Pending fund: amount / profit / days still edit freely (cost
+      // recomputes without a NAV); shares wait for the NAV.
+      note.textContent = "暂无确认净值，份额待净值录入后计算";
     } else {
       note.textContent = "该基金暂无确认净值，暂无法修改持仓金额/收益";
     }
   } else {
-    note.textContent = "持有金额/收益按最新确认净值换算；当日预估收益由系统计算，不可修改";
+    note.textContent = "持有金额/收益按最新确认净值换算；暂无确认净值时可先保存，份额待净值录入后计算；当日预估收益由系统计算，不可修改";
   }
   note.style.display = "";
 }

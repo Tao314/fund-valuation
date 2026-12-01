@@ -263,6 +263,47 @@ class HoldingsPageTestCase(unittest.TestCase):
         self.assertIn("await loadHoldings();", body)
         self.assertIn('showToast("已删除")', body)
 
+    # -- missing NAV: pending holdings (2026-12-01) ----------------------
+    def test_hold_card_shows_nav_missing_for_pending(self):
+        # A pending card says 净值缺失，等待录入 in the NAV row (same
+        # row pattern as 估值暂不可用) and -- for shares; market value
+        # / profit / day already render -- when null.
+        body = self.js[self.js.index("function holdCardHtml"):self.js.index("let holdDetailCode")]
+        self.assertIn("shares_pending", body)
+        self.assertIn("净值缺失，等待录入", body)
+        self.assertIn('pending ? "--" : f.total_shares', body)
+
+    def test_hold_edit_prefills_pending_amount_profit(self):
+        # Edit prefill falls back to the entered amount / profit for a
+        # pending fund (confirmed figures still win once a NAV lands).
+        start = self.js.index("function openHoldAdd")
+        body = self.js[start:self.js.index("function closeHoldAdd", start)]
+        self.assertIn("f.pending_amount", body)
+        self.assertIn("f.pending_profit", body)
+
+    def test_hold_nav_note_pending(self):
+        # Pending edit: amount / profit / days stay editable, the note
+        # says shares wait for the NAV; add mode says a no-NAV fund
+        # can be saved now and backfilled later.
+        start = self.js.index("function syncHoldAddNavNote")
+        body = self.js[start:self.js.index("function showHoldPicked", start)]
+        self.assertIn("暂无确认净值，份额待净值录入后计算", body)
+        self.assertIn("暂无确认净值时可先保存，份额待净值录入后计算", body)
+
+    def test_hold_summary_note_pending(self):
+        # Summary note names the pending count; the valuation note
+        # still covers the other funds.
+        start = self.js.index("function renderHoldings(data)")
+        body = self.js[start:self.js.index("function toggleHoldGroup", start)]
+        self.assertIn("pending_fund_count", body)
+        self.assertIn("只净值缺失，等待录入", body)
+
+    def test_hold_detail_record_pending_shares_dash(self):
+        # A pending record shows -- shares in the detail drawer.
+        start = self.js.index("function renderHoldRecords")
+        body = self.js[start:self.js.index('("hold-div-sel")', start)]
+        self.assertIn("r.shares_pending", body)
+
     # -- evolution page -------------------------------------------------
     def test_evolution_entry_records_rework(self):
         # 2026-12-01 version-entry rewrite: concise wording, no slashes,
