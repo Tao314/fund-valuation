@@ -358,7 +358,6 @@ class TestButtonSystem(unittest.TestCase):
         # baseline, which is what "aligned" means for text.
         self.assertIn(".fund-card .fc-row { display: flex; justify-content: space-between; align-items: baseline;", st)
         self.assertIn(".log-row { display: flex; align-items: baseline; gap: 8px; padding: 8px 0;", st)
-        self.assertIn(".hold-rec .hold-rec-line { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }", st)
         # the three new rules are in the design spec (section 19)
         spec = (Path(__file__).resolve().parent.parent / "docs" / "design-system.md").read_text(encoding="utf-8")
         self.assertIn("设置入口统一用滑块图标", spec)

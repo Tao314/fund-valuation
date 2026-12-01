@@ -3,8 +3,9 @@
 Entry is now amount / profit / days (no date / shares / cost / note
 inputs, no add-buy-record button); holdings are independent of the
 watchlist (no FUND_HAS_HOLDINGS anywhere in the page, no auto-join
-copy); the page still has the holdings nav tab, summary card, add /
-detail drawers and the dividend-mode selector. The evolution page
+copy); the page still has the holdings nav tab, summary card, add drawer
+and the dividend-mode selector; tapping a card opens nothing (the card
+sliders menu is the only entry for modify / delete). The evolution page
 entry keeps its history but the v3.0.0 entry must also record the
 rework.
 """
@@ -114,31 +115,37 @@ class HoldingsPageTestCase(unittest.TestCase):
         self.assertNotIn("换一只", self.page)
         self.assertNotIn("hold-add-repick", self.page)
 
-    def test_edit_opens_alone_detail_closed(self):
-        # The edit drawer opens from the detail drawer; both share
-        # .cat-overlay z-index 60 and the detail overlay is later in
-        # the DOM, so openHoldAdd('edit') must close the detail drawer
-        # first (after the missing-record guard) and only then show
-        # the edit overlay. closeHoldDetail() clears holdDetailCode,
-        # so save/cancel lands back on the holdings list instead of
-        # reopening the detail drawer (saveHoldAdd only reopens when
-        # holdDetailCode / holdAddReturnCode is set).
-        start = self.js.index("function openHoldAdd")
-        body = self.js[start:self.js.index("function closeHoldAdd", start)]
-        self.assertIn('if (mode === "edit") closeHoldDetail();', body)
-        self.assertLess(body.index("if (!f || !r) return;"),
-                        body.index("closeHoldDetail();"))
-        self.assertLess(body.index("closeHoldDetail();"),
-                        body.index('\"hold-add-overlay\").style.display = \"\";'))
-        save = self.js[self.js.index("async function saveHoldAdd"):]
-        self.assertIn("else if (holdDetailCode)", save)
+    def test_card_tap_opens_no_drawer(self):
+        # 2026-12-01: tapping a holdings card no longer opens the
+        # detail drawer (its edit / delete / dividend actions duplicated
+        # the card sliders menu); the drawer, its open/close helpers
+        # and the per-record edit/delete are gone, and the card has no
+        # click handler at all. Modify / delete live only in the
+        # sliders menu (holdMenuEdit / deleteHoldFund); saving never
+        # reopens anything.
+        self.assertNotIn("openHoldDetail", self.js)
+        self.assertNotIn("closeHoldDetail", self.js)
+        self.assertNotIn("holdDetailCode", self.js)
+        self.assertNotIn("holdAddReturnCode", self.js)
+        self.assertNotIn("renderHoldRecords", self.js)
+        self.assertNotIn("deleteHoldRecord", self.js)
+        self.assertNotIn("hold-detail-overlay", self.page)
+        self.assertNotIn('aria-label="持仓详情"', self.page)
+        self.assertNotIn('id="hold-div-sel"', self.page)
+        self.assertIn("请点卡片右上角滑块菜单修改", self.js)
+        body = self.js[self.js.index("function holdCardHtml"):self.js.index("function closeHoldMenus")]
+        self.assertNotIn('onclick="openHoldDetail', body)
+        self.assertIn("holdMenuEdit(", body)
+        self.assertIn("deleteHoldFund(", body)
 
     def test_drawer_markup_once(self):
         # Drawers share .cat-drawer and are identified by aria-label.
+        # The detail drawer is gone (2026-12-01): only the add/edit
+        # drawer remains, and its dividend selector is the only one.
         self.assertEqual(self._count('aria-label="添加持仓"'), 1)
-        self.assertEqual(self._count('aria-label="持仓详情"'), 1)
+        self.assertNotIn('aria-label="持仓详情"', self.page)
         self.assertEqual(self._count('id="hold-add-div-sel"'), 1)
-        self.assertEqual(self._count('id="hold-div-sel"'), 1)
+        self.assertNotIn('id="hold-div-sel"', self.page)
 
 
     # -- category capsule bar (valuation-style, 2026-12-01) --------------
@@ -316,9 +323,9 @@ class HoldingsPageTestCase(unittest.TestCase):
     def test_hold_card_settings_menu_present(self):
         # every holdings card has a sliders button at top-right (inside
         # .fc-head) that toggles a small menu with 修改 / 删除; the
-        # button click must not bubble to the card (which opens the
-        # detail drawer).
-        body = self.js[self.js.index("function holdCardHtml"):self.js.index("let holdDetailCode")]
+        # card itself has no click handler (the detail drawer is gone
+        # since 2026-12-01), so the menu is the only entry.
+        body = self.js[self.js.index("function holdCardHtml"):self.js.index("function closeHoldMenus")]
         self.assertIn('class="fund-card hold-card"', body)
         self.assertIn('class="icon-btn hold-gear"', body)
         self.assertIn('aria-label="设置"', body)
@@ -350,6 +357,7 @@ class HoldingsPageTestCase(unittest.TestCase):
     def test_hold_menu_css(self):
         css = self.page[:self.page.index("<script>")]
         self.assertIn(".hold-card { position: relative; }", css)
+        self.assertIn(".hold-card { cursor: default; }", css)
         self.assertIn(".hold-menu { position: absolute; top: 52px; right: 12px;", css)
         self.assertIn(".hold-menu.open { display: block; }", css)
         self.assertIn(".hold-menu-del { color: var(--danger); }", css)
@@ -381,7 +389,7 @@ class HoldingsPageTestCase(unittest.TestCase):
         # A pending card says 净值缺失，等待录入 in the NAV row (same
         # row pattern as 估值暂不可用) and -- for shares; market value
         # / profit / day already render -- when null.
-        body = self.js[self.js.index("function holdCardHtml"):self.js.index("let holdDetailCode")]
+        body = self.js[self.js.index("function holdCardHtml"):self.js.index("function closeHoldMenus")]
         self.assertIn("shares_pending", body)
         self.assertIn("净值缺失，等待录入", body)
         self.assertIn('pending ? "--" : f.total_shares', body)
@@ -410,12 +418,6 @@ class HoldingsPageTestCase(unittest.TestCase):
         body = self.js[start:self.js.index("function toggleHoldGroup", start)]
         self.assertIn("pending_fund_count", body)
         self.assertIn("只净值缺失，等待录入", body)
-
-    def test_hold_detail_record_pending_shares_dash(self):
-        # A pending record shows -- shares in the detail drawer.
-        start = self.js.index("function renderHoldRecords")
-        body = self.js[start:self.js.index('("hold-div-sel")', start)]
-        self.assertIn("r.shares_pending", body)
 
     # -- evolution page -------------------------------------------------
     def test_evolution_entry_records_rework(self):
@@ -470,7 +472,7 @@ class HoldingsOcrImportTestCase(unittest.TestCase):
         self.assertNotIn("data-ocr-del", render)
         self.assertNotIn("删除", render)
         self.assertNotIn("data-ocr-del", self.js)
-        confirm = self.js[self.js.index("async function confirmHoldOcr"):self.js.index("async function deleteHoldRecord")]
+        confirm = self.js[self.js.index("async function confirmHoldOcr"):self.js.index("/* ---- iOS keyboard")]
         self.assertIn("overwrite: r.has_holdings", confirm)
         run = self.js[self.js.index("async function runHoldOcr"):self.js.index("function syncHoldOcrAll")]
         self.assertIn("checked: true", run)
@@ -531,7 +533,7 @@ class HoldingsOcrImportTestCase(unittest.TestCase):
 
     def test_ocr_batch_create_reuses_add_api(self):
         start = self.js.index("async function confirmHoldOcr")
-        body = self.js[start:self.js.index("async function deleteHoldRecord", start)]
+        body = self.js[start:self.js.index("/* ---- iOS keyboard", start)]
         self.assertIn('"/api/holdings"', body)
         for key in ("fund_code", "market_value", "profit", "holding_days", "dividend_mode", "overwrite"):
             self.assertIn(key, body)
@@ -543,7 +545,7 @@ class HoldingsOcrImportTestCase(unittest.TestCase):
         # holdings page (same rule as the watchlist import); 全部 /
         # 未分组 means ungrouped, so no category call then.
         start = self.js.index("async function confirmHoldOcr")
-        body = self.js[start:self.js.index("async function deleteHoldRecord", start)]
+        body = self.js[start:self.js.index("/* ---- iOS keyboard", start)]
         self.assertIn('const targetCat = holdActiveCat ? holdActiveCat : "";', body)
         self.assertIn('"/api/holdings/" + r.code + "/category"', body)
         self.assertIn("JSON.stringify({ category: targetCat })", body)
@@ -562,7 +564,7 @@ class HoldingsOcrImportTestCase(unittest.TestCase):
         # moved into the target category too; a failed PUT keeps the
         # row for retry instead of marking it done.
         start = self.js.index("async function confirmHoldOcr")
-        body = self.js[start:self.js.index("async function deleteHoldRecord", start)]
+        body = self.js[start:self.js.index("/* ---- iOS keyboard", start)]
         post = body.index('"/api/holdings"')
         put = body.index("/category")
         done = body.index("r.done = true")

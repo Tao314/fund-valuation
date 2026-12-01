@@ -336,14 +336,15 @@ class TestAdminSubtabs(unittest.TestCase):
     def test_six_panels_each_with_tab_row(self):
         html = TestClient(app.app).get("/").text
         admin = html[html.index('id="view-admin"'):html.index('id="view-settings"')]
-        for panel in ("users", "backups", "notice", "opslog", "status", "danger"):
+        # Feedback tickets (2026-12-01) added a 7th panel: 问题反馈.
+        for panel in ("users", "backups", "notice", "opslog", "status", "danger", "feedback"):
             self.assertIn(f'id="admin-panel-{panel}"', admin, panel)
             self.assertIn(f'data-admin-tab="{panel}"', admin, panel)
-        # One tab row per panel card: 6 panels x 6 buttons.
-        self.assertEqual(admin.count('data-admin-tab='), 36)
+        # One tab row per panel card: 7 panels x 7 buttons.
+        self.assertEqual(admin.count('data-admin-tab='), 49)
         # Users visible by default, the rest hidden.
         self.assertIn('<div class="card" id="admin-panel-users">', admin)
-        for panel in ("backups", "notice", "opslog", "status", "danger"):
+        for panel in ("backups", "notice", "opslog", "status", "danger", "feedback"):
             self.assertIn(f'<div class="card" id="admin-panel-{panel}" style="display:none">', admin, panel)
         self.assertIn("function showAdminTab(which)", html)
         self.assertIn('document.querySelectorAll(".admin-tab")', html)

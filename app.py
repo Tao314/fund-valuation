@@ -34,7 +34,7 @@ from zoneinfo import ZoneInfo
 from pathlib import Path
 
 import httpx
-from fastapi import Cookie, FastAPI, File, HTTPException, Request, Response, UploadFile
+from fastapi import Cookie, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
@@ -47,7 +47,7 @@ for _k in ("NO_PROXY", "no_proxy"):
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = BASE_DIR / "fund.db"
 STATIC_DIR = BASE_DIR / "static"
-APP_VERSION = "v3.0.0"  # keep in sync with the footer in static/index.html
+APP_VERSION = "v3.1.0"  # keep in sync with the footer in static/index.html
 
 # --- Email verification codes (v1.4.0, feature-flagged in v1.4.0) ---
 # EMAIL_AUTH=1 enables email-code registration / reset / bind. Default OFF:
@@ -96,6 +96,7 @@ EMAIL_CODE_MAX_ATTEMPTS = 5
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 logger = logging.getLogger("fund-valuation")
 BACKUP_DIR = DB_PATH.parent / "backups"
+FEEDBACK_DIR = BASE_DIR / "feedback_shots"  # feedback screenshots: files on disk, paths in DB
 BACKUP_KEEP = 10
 # New backups are gzip-compressed (.db.gz); legacy plain .db backups from
 # v1.4.0 remain listable/downloadable/restorable.
@@ -415,6 +416,18 @@ def init_db():
     conn.execute(
         "CREATE TABLE IF NOT EXISTS user_holding_cat_migrated("
         "user_id INTEGER PRIMARY KEY, migrated_at TEXT NOT NULL)")
+    # Feedback tickets (2026-12-01): id is the ticket number;
+    # screenshot lives on disk under FEEDBACK_DIR, only its
+    # relative path is stored here. No email in this flow.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS feedback_tickets("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, "
+        "description TEXT NOT NULL, screenshot_path TEXT, "
+        "page TEXT NOT NULL DEFAULT '', app_version TEXT NOT NULL DEFAULT '', "
+        "user_agent TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending', "
+        "created_at TEXT NOT NULL, updated_at TEXT NOT NULL)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_feedback_user "
+                 "ON feedback_tickets(user_id, id)")
     conn.commit()
     conn.close()
 
@@ -1323,6 +1336,174 @@ def admin_clear_notice(session: Optional[str] = Cookie(default=None)):
         conn.execute("DELETE FROM admin_notice WHERE id=1")
         _log_admin_op(conn, uid, _admin_name(conn, uid), "notice.clear", "notice", 1)
     return {"ok": True}
+
+# ---------------------------------------------------------------- feedback
+# Bug-report tickets (2026-12-01): users file a ticket from Settings >
+# 偏好设置 > 问题反馈 (description required, screenshot optional,
+# any size, image magic bytes only); admins triage in 管理页 > 问题反馈.
+# States: pending -> processed -> closed; the owner may close from
+# pending or processed, closed is terminal. No email anywhere in this
+# flow (Tristan 2026-12-01: no new-ticket / processed / closed mails).
+# Screenshots live on disk under FEEDBACK_DIR, named <id>.<ext>; the DB
+# only stores the relative path.
+
+_FEEDBACK_STATUSES = ("pending", "processed", "closed")
+
+
+def _feedback_image_ext(raw: bytes):
+    """Image extension by magic bytes (PNG/JPEG/GIF/BMP/WebP), else None."""
+    if raw[:8] == b"\x89PNG\r\n\x1a\n":
+        return "png"
+    if raw[:3] == b"\xff\xd8\xff":
+        return "jpg"
+    if raw[:6] in (b"GIF87a", b"GIF89a"):
+        return "gif"
+    if raw[:2] == b"BM":
+        return "bmp"
+    if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return "webp"
+    return None
+
+
+def _feedback_dict(r):
+    d = {
+        "id": r["id"], "user_id": r["user_id"],
+        "description": r["description"],
+        "has_screenshot": bool(r["screenshot_path"]),
+        "page": r["page"], "app_version": r["app_version"],
+        "user_agent": r["user_agent"], "status": r["status"],
+        "created_at": r["created_at"], "updated_at": r["updated_at"],
+    }
+    if "username" in r.keys():
+        d["username"] = r["username"]
+    return d
+
+
+@app.post("/api/feedback")
+async def submit_feedback(request: Request,
+                          description: str = Form(...),
+                          page: str = Form(""),
+                          app_version: str = Form(""),
+                          screenshot: UploadFile = File(None),
+                          session: Optional[str] = Cookie(default=None)):
+    """File a feedback ticket. Description required; screenshot optional
+    (image magic bytes only, no size limit — the original is kept)."""
+    uid = current_user_id(session)
+    desc = (description or "").strip()
+    if not desc:
+        raise HTTPException(400, "问题描述不能为空")
+    if len(desc) > 2000:
+        raise HTTPException(400, "问题描述最多 2000 字")
+    raw = None
+    ext = None
+    if screenshot is not None:
+        raw = await screenshot.read()
+        if raw:
+            ext = _feedback_image_ext(raw)
+            if not ext:
+                raise HTTPException(400, "不是有效的图片文件")
+    now = now_iso()
+    with db() as conn:
+        cur = conn.execute(
+            "INSERT INTO feedback_tickets(user_id, description, screenshot_path, "
+            "page, app_version, user_agent, status, created_at, updated_at) "
+            "VALUES(?,?,?,?,?,?, 'pending',?,?)",
+            (uid, desc, None, (page or "")[:100],
+             ((app_version or "")[:50] or APP_VERSION),
+             (request.headers.get("user-agent", "") or "")[:200], now, now))
+        tid = cur.lastrowid
+        if raw:
+            FEEDBACK_DIR.mkdir(parents=True, exist_ok=True)
+            (FEEDBACK_DIR / f"{tid}.{ext}").write_bytes(raw)
+            conn.execute("UPDATE feedback_tickets SET screenshot_path=? WHERE id=?",
+                         (f"feedback_shots/{tid}.{ext}", tid))
+    return {"id": tid, "status": "pending"}
+
+
+@app.get("/api/feedback/mine")
+def my_feedback(session: Optional[str] = Cookie(default=None)):
+    """Own tickets, newest (largest id) first."""
+    uid = current_user_id(session)
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT * FROM feedback_tickets WHERE user_id=? ORDER BY id DESC",
+            (uid,)).fetchall()
+    return {"tickets": [_feedback_dict(r) for r in rows]}
+
+
+@app.post("/api/feedback/{ticket_id}/close")
+def close_feedback(ticket_id: int, session: Optional[str] = Cookie(default=None)):
+    """Close own ticket; pending/processed can close, closed is terminal."""
+    uid = current_user_id(session)
+    now = now_iso()
+    with db() as conn:
+        row = conn.execute(
+            "SELECT status FROM feedback_tickets WHERE id=? AND user_id=?",
+            (ticket_id, uid)).fetchone()
+        if not row:
+            raise HTTPException(404, "工单不存在")
+        if row["status"] == "closed":
+            raise HTTPException(400, "工单已关闭")
+        conn.execute("UPDATE feedback_tickets SET status='closed', updated_at=? WHERE id=?",
+                     (now, ticket_id))
+    return {"ok": True, "status": "closed"}
+
+
+@app.get("/api/feedback/{ticket_id}/screenshot")
+def feedback_screenshot(ticket_id: int, session: Optional[str] = Cookie(default=None)):
+    """Original screenshot; owner or admin only. Served by id so the
+    on-disk name never leaks a path."""
+    uid = current_user_id(session)
+    with db() as conn:
+        row = conn.execute(
+            "SELECT screenshot_path, user_id FROM feedback_tickets WHERE id=?",
+            (ticket_id,)).fetchone()
+        if not row or not row["screenshot_path"]:
+            raise HTTPException(404, "截图不存在")
+        is_admin = conn.execute(
+            "SELECT is_admin FROM users WHERE id=?", (uid,)).fetchone()
+    if row["user_id"] != uid and not (is_admin and is_admin["is_admin"]):
+        raise HTTPException(404, "截图不存在")
+    # Resolve under FEEDBACK_DIR by basename only: the DB stores a
+    # relative path, and the name is always <id>.<ext> from the submit.
+    path = FEEDBACK_DIR / Path(row["screenshot_path"]).name
+    if not path.is_file():
+        raise HTTPException(404, "截图不存在")
+    media = {"png": "image/png", "jpg": "image/jpeg", "gif": "image/gif",
+             "bmp": "image/bmp", "webp": "image/webp"}.get(
+                 path.suffix.lstrip("."), "image/png")
+    return FileResponse(path, media_type=media)
+
+
+@app.get("/api/admin/feedback")
+def admin_list_feedback(session: Optional[str] = Cookie(default=None)):
+    """All tickets, newest first, with submitter username."""
+    require_admin(session)
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT f.*, u.username FROM feedback_tickets f "
+            "LEFT JOIN users u ON u.id=f.user_id ORDER BY f.id DESC").fetchall()
+    return {"tickets": [_feedback_dict(r) for r in rows]}
+
+
+@app.post("/api/admin/feedback/{ticket_id}/processed")
+def admin_mark_feedback_processed(ticket_id: int, session: Optional[str] = Cookie(default=None)):
+    """Mark a pending ticket processed; only pending -> processed."""
+    uid = require_admin(session)
+    now = now_iso()
+    with db() as conn:
+        row = conn.execute("SELECT status FROM feedback_tickets WHERE id=?",
+                           (ticket_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "工单不存在")
+        if row["status"] != "pending":
+            raise HTTPException(400, "只有待处理的工单可以标为已处理")
+        conn.execute("UPDATE feedback_tickets SET status='processed', updated_at=? WHERE id=?",
+                     (now, ticket_id))
+        _log_admin_op(conn, uid, _admin_name(conn, uid),
+                      "feedback.processed", "feedback", ticket_id)
+    return {"ok": True, "status": "processed"}
+
 
 
 # ---------------------------------------------------------------- backup

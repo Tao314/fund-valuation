@@ -70,7 +70,7 @@ class WatchlistOcrPageTestCase(unittest.TestCase):
 
     # -- confirm adds to the watchlist, nothing else ---------------------
     def test_confirm_adds_to_watchlist(self):
-        body = self._fn("confirmWlOcr", "async function deleteHoldRecord")
+        body = self._fn("confirmWlOcr", "/* ---- iOS keyboard")
         self.assertIn('"/api/watchlist"', body)
         for key in ("fund_code", "fund_name", "category"):
             self.assertIn(key, body)
