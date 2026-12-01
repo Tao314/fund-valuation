@@ -293,6 +293,19 @@ class TestButtonSystem(unittest.TestCase):
         self.assertNotIn("userbox", toolbar)
         self.assertNotIn("user-wrap", h)
 
+    def test_nav_settings_tab_removed_single_entry(self):
+        # 2026-12-01: settings moved to the header gear; the nav "设置"
+        # tab is a duplicate entry and must be gone. Settings page itself
+        # stays reachable only via the header gear button.
+        h = self.html
+        self.assertNotIn("nav-settings", h)
+        # five nav tabs remain: 估值/持仓/排行榜/演变/管理
+        for tab_id in ("nav-main", "nav-holdings", "nav-rank", "nav-evo", "nav-admin"):
+            self.assertIn('id="%s"' % tab_id, h)
+        # settings view still reachable via the header gear only
+        self.assertIn('$("header-settings-btn").onclick = () => showView("settings");', h)
+        self.assertIn('$("view-settings").style.display = name === "settings" ? "" : "none";', h)
+
     def test_card_gap_unified_12px(self):
         # Card-to-card gap is 12px everywhere (.card/.fund-card
         # margin-bottom 12px); empty .err placeholders must not occupy

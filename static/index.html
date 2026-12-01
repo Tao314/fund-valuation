@@ -484,7 +484,6 @@
         <button class="tab-btn active" id="nav-main">估值</button>
         <button class="tab-btn" id="nav-holdings">持仓</button>
         <button class="tab-btn" id="nav-rank">排行榜</button>
-        <button class="tab-btn" id="nav-settings">设置</button>
         <button class="tab-btn" id="nav-evo">演变</button>
         <button class="tab-btn" id="nav-admin" style="display:none">管理</button>
       </div>
@@ -1207,7 +1206,6 @@ function showView(name) {
   $("nav-main").className = "tab-btn" + (name === "main" ? " active" : "");
   $("nav-rank").className = "tab-btn" + (name === "rank" ? " active" : "");
   $("nav-admin").className = "tab-btn" + (name === "admin" ? " active" : "");
-  $("nav-settings").className = "tab-btn" + (name === "settings" ? " active" : "");
   $("nav-evo").className = "tab-btn" + (name === "evo" ? " active" : "");
   $("nav-holdings").className = "tab-btn" + (name === "holdings" ? " active" : "");
   if (name === "rank") loadRank(); else stopRankPoll();
@@ -1219,7 +1217,6 @@ $("nav-main").onclick = () => showView("main");
 $("nav-holdings").onclick = () => showView("holdings");
 $("nav-rank").onclick = () => showView("rank");
 $("nav-admin").onclick = () => showView("admin");
-$("nav-settings").onclick = () => showView("settings");
 $("header-settings-btn").onclick = () => showView("settings");
 $("nav-evo").onclick = () => showView("evo");
 // Evo tabs live at the top of each content card, not in a separate card

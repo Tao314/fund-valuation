@@ -243,9 +243,10 @@ class HoldingsPageTestCase(unittest.TestCase):
 
     # -- evolution page -------------------------------------------------
     def test_evolution_entry_records_rework(self):
-        self.assertIn("金额/收益/天数", self.page)
-        self.assertIn("与自选彻底独立", self.page)
-        self.assertIn("去掉备注", self.page)
+        # 2026-12-01 version-entry rewrite: concise wording, no slashes,
+        # no "去掉备注" (dropped as internal detail by the approved rewrite).
+        self.assertIn("按金额、收益、天数录入", self.page)
+        self.assertIn("持仓与自选独立", self.page)
 
 
 if __name__ == "__main__":
