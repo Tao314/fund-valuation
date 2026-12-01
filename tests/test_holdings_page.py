@@ -356,6 +356,8 @@ class HoldingsOcrImportTestCase(unittest.TestCase):
         self.assertIn("FormData", self.js)
         self.assertIn("OCRSPACE_API_KEY", self.js)
         self.assertIn("没认出基金，请换张清晰的截图", self.js)
+        self.assertIn("ignored_names", self.js)
+        self.assertIn("没认出以下基金", self.js)
 
     def test_ocr_batch_create_reuses_add_api(self):
         start = self.js.index("async function confirmHoldOcr")

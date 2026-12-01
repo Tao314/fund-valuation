@@ -513,7 +513,7 @@
       <div class="card">
         <div class="cat-bar"><div class="cat-pills" id="cat-pills"></div><button class="cat-edit-btn icon-btn" id="cat-edit-btn" title="编辑分类" aria-label="编辑分类"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><circle cx="9" cy="6" r="2" fill="#F3F4F6"/><line x1="4" y1="12" x2="20" y2="12"/><circle cx="15" cy="12" r="2" fill="#F3F4F6"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="7" cy="18" r="2" fill="#F3F4F6"/></svg></button></div>
         <div id="fund-cards"></div>
-        <button class="cat-add-btn" id="cat-quick-add-btn">＋ 添加自选到「未分组」</button>
+        <div class="row" style="margin-top:10px; gap:6px"><button class="cat-add-btn" id="cat-quick-add-btn" style="flex:1; width:auto; margin-top:0">＋ 添加自选到「未分组」</button><button class="secondary" id="wl-ocr-btn" style="flex:1">截图导入</button></div>
         <div class="cat-add-card" id="cat-quick-add-card" style="display:none">
           <div class="row"><input id="cat-quick-search-q" placeholder="搜索基金代码或名称，如 005827"><button class="secondary" id="cat-quick-search-btn" style="flex:none">搜索</button><button class="secondary" id="cat-quick-close" style="flex:none">收起</button></div>
           <div class="search-results" id="cat-quick-results"><span class="muted">输入基金代码或名称搜索</span></div>
@@ -956,6 +956,28 @@
     </div>
     <div class="err" id="hold-ocr-err"></div>
     <div class="muted" id="hold-ocr-result"></div>
+  </div>
+</div>
+<div class="cat-overlay" id="wl-ocr-overlay" style="display:none">
+  <div class="cat-drawer" role="dialog" aria-label="截图导入自选">
+    <div class="cat-drawer-head"><h3 style="margin:0">截图导入</h3><button class="tertiary" id="wl-ocr-close" aria-label="关闭">✕</button></div>
+    <div class="muted" style="margin-top:8px">截图会上传到 OCR.space 识别，识别结果请逐行核对后再加入自选。</div>
+    <div id="wl-ocr-step1">
+      <div class="row" style="margin-top:12px"><input type="file" id="wl-ocr-file" accept="image/*" style="display:none"><button class="secondary" id="wl-ocr-pick">选择截图</button><span class="muted" id="wl-ocr-filename">未选择图片</span></div>
+      <div class="row" style="margin-top:12px"><button class="btn-primary" id="wl-ocr-run">开始识别</button><button class="secondary" id="wl-ocr-cancel">取消</button></div>
+    </div>
+    <div id="wl-ocr-review" style="display:none">
+      <div class="dt-table" style="overflow-x:auto">
+        <table class="ocr-table">
+          <thead><tr><th><input type="checkbox" id="wl-ocr-all" checked></th><th>基金代码</th><th>基金名称</th><th></th></tr></thead>
+          <tbody id="wl-ocr-rows"></tbody>
+        </table>
+      </div>
+      <div class="muted" id="wl-ocr-count" style="margin-top:8px"></div>
+      <div class="row" style="margin-top:12px"><button class="btn-primary" id="wl-ocr-confirm">确认加入自选</button><button class="secondary" id="wl-ocr-cancel2">取消</button></div>
+    </div>
+    <div class="err" id="wl-ocr-err"></div>
+    <div class="muted" id="wl-ocr-result"></div>
   </div>
 </div>
 <div class="cat-overlay" id="hold-detail-overlay" style="display:none">
@@ -3313,6 +3335,33 @@ $("hold-ocr-pick").onclick = () => $("hold-ocr-file").click();
 $("hold-ocr-file").onchange = e => { const f = e.target.files && e.target.files[0]; $("hold-ocr-filename").textContent = f ? f.name : "未选择图片"; };
 $("hold-ocr-run").onclick = runHoldOcr;
 $("hold-ocr-confirm").onclick = confirmHoldOcr;
+$("wl-ocr-btn").onclick = openWlOcr;
+$("wl-ocr-close").onclick = closeWlOcr;
+$("wl-ocr-cancel").onclick = closeWlOcr;
+$("wl-ocr-cancel2").onclick = closeWlOcr;
+$("wl-ocr-overlay").addEventListener("click", e => { if (e.target === $("wl-ocr-overlay")) closeWlOcr(); });
+$("wl-ocr-pick").onclick = () => $("wl-ocr-file").click();
+$("wl-ocr-file").onchange = e => { const f = e.target.files && e.target.files[0]; $("wl-ocr-filename").textContent = f ? f.name : "未选择图片"; };
+$("wl-ocr-run").onclick = runWlOcr;
+$("wl-ocr-confirm").onclick = confirmWlOcr;
+$("wl-ocr-all").onchange = e => { wlOcrRows.forEach(r => { if (!r.done && !r.in_watchlist) r.checked = e.target.checked; }); renderWlOcrRows(); };
+$("wl-ocr-rows").addEventListener("change", e => {
+  const t = e.target;
+  if (t.dataset.wlCheck != null) {
+    const r = wlOcrRows[Number(t.dataset.wlCheck)];
+    if (r) { r.checked = t.checked; syncWlOcrAll(); updateWlOcrCount(); }
+    return;
+  }
+  const r = wlOcrRows[Number(t.dataset.wlIdx)];
+  if (!r || !t.dataset.wlField) return;
+  r[t.dataset.wlField] = t.value;
+});
+$("wl-ocr-rows").addEventListener("click", e => {
+  const b = e.target.closest("[data-wl-del]");
+  if (!b) return;
+  wlOcrRows.splice(Number(b.dataset.wlDel), 1);
+  renderWlOcrRows();
+});
 $("hold-ocr-all").onchange = e => { holdOcrRows.forEach(r => { if (!r.done && !r.has_holdings) r.checked = e.target.checked; }); renderHoldOcrRows(); };
 $("hold-ocr-rows").addEventListener("change", e => {
   const t = e.target;
@@ -3425,7 +3474,8 @@ async function runHoldOcr() {
       throw new Error(data.detail || ("识别失败 " + r.status));
     }
     const funds = data.funds || [];
-    if (!funds.length) { err.textContent = "没认出基金，请换张清晰的截图"; return; }
+    const ignoredNames = data.ignored_names || [];
+    if (!funds.length) { err.textContent = ignoredNames.length ? "没认出以下基金：" + ignoredNames.join("、") + "，请检查名字或换张截图" : "没认出基金，请换张清晰的截图"; return; }
     holdOcrRows = funds.map(f => ({ code: f.fund_code, name: f.name || "", amount: f.amount, profit: f.profit || "0", days: "0", div: "cash", has_holdings: !!f.has_holdings, checked: !f.has_holdings, done: false, error: "" }));
     renderHoldOcrRows();
     $("hold-ocr-step1").style.display = "none";
@@ -3493,6 +3543,106 @@ async function confirmHoldOcr() {
       showToast("成功 " + okN + " 只，失败 " + failN + " 只");
     }
   } finally { holdOcrBusy = false; btn.disabled = false; btn.textContent = "确认导入"; }
+}
+/* ---- valuation screenshot import (v3.0.0): same OCR.space upload as
+   the holdings import (shared compressOcrImage + POST /api/holdings/ocr),
+   but the review table only keeps code + name and confirming adds
+   each fund to the watchlist via the same POST /api/watchlist as the
+   per-category quick add (into the currently selected category).
+   Amounts/profits never enter this page. ---- */
+let wlOcrRows = [];
+let wlOcrBusy = false;
+function openWlOcr() {
+  wlOcrRows = [];
+  $("wl-ocr-file").value = "";
+  $("wl-ocr-filename").textContent = "未选择图片";
+  $("wl-ocr-err").textContent = "";
+  $("wl-ocr-result").textContent = "";
+  $("wl-ocr-step1").style.display = "";
+  $("wl-ocr-review").style.display = "none";
+  $("wl-ocr-overlay").style.display = "";
+}
+function closeWlOcr() { $("wl-ocr-overlay").style.display = "none"; }
+async function runWlOcr() {
+  const err = $("wl-ocr-err"); err.textContent = "";
+  const file = $("wl-ocr-file").files && $("wl-ocr-file").files[0];
+  if (!file) { err.textContent = "请先选择一张截图"; return; }
+  if (wlOcrBusy) return; wlOcrBusy = true;
+  const btn = $("wl-ocr-run"); btn.disabled = true; btn.textContent = "识别中…";
+  try {
+    const blob = await compressOcrImage(file);
+    const fd = new FormData();
+    fd.append("file", blob, "screenshot.jpg");
+    const r = await fetch("/api/holdings/ocr", { method: "POST", body: fd });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      if (r.status === 503) throw new Error("未配置 OCR 识别服务，请在服务器环境文件里配置 OCRSPACE_API_KEY");
+      throw new Error(data.detail || ("识别失败 " + r.status));
+    }
+    const funds = data.funds || [];
+    const ignoredNames = data.ignored_names || [];
+    if (!funds.length) { err.textContent = ignoredNames.length ? "没认出以下基金：" + ignoredNames.join("、") + "，请检查名字或换张截图" : "没认出基金，请换张清晰的截图"; return; }
+    wlOcrRows = funds.map(f => ({ code: f.fund_code, name: f.name || "", in_watchlist: addedCodes.has(f.fund_code), checked: !addedCodes.has(f.fund_code), done: false, error: "" }));
+    renderWlOcrRows();
+    $("wl-ocr-step1").style.display = "none";
+    $("wl-ocr-review").style.display = "";
+    $("wl-ocr-result").textContent = "共识别出 " + funds.length + " 只基金，请逐行核对。" + (ignoredNames.length ? "没认出：" + ignoredNames.join("、") : "");
+  } catch (e) { err.textContent = e.message; }
+  finally { wlOcrBusy = false; btn.disabled = false; btn.textContent = "开始识别"; }
+}
+function syncWlOcrAll() {
+  const all = $("wl-ocr-all");
+  const eligible = wlOcrRows.filter(r => !r.done && !r.in_watchlist);
+  all.checked = eligible.length > 0 && eligible.every(r => r.checked);
+  all.disabled = eligible.length === 0;
+}
+function updateWlOcrCount() {
+  const sel = wlOcrRows.filter(r => r.checked && !r.done).length;
+  $("wl-ocr-count").textContent = "已选 " + sel + " 只 · 共 " + wlOcrRows.length + " 只";
+}
+function renderWlOcrRows() {
+  let html = "";
+  wlOcrRows.forEach((r, i) => {
+    const badges = (r.in_watchlist ? '<span class="badge">已在自选</span>' : "") + (r.done ? '<span class="badge success">已加入</span>' : "");
+    const dis = r.done ? " disabled" : "";
+    html += `<tr><td><input type="checkbox" data-wl-check="${i}"${r.checked ? " checked" : ""}${(r.done || r.in_watchlist) ? " disabled" : ""}></td>`
+      + `<td><input class="ocr-code" data-wl-idx="${i}" data-wl-field="code" value="${esc(r.code)}"${dis}></td>`
+      + `<td><span class="ocr-name" title="${esc(r.name)}">${esc(r.name)}</span> ${badges}</td>`
+      + `<td><button class="btn-tertiary" data-wl-del="${i}"${r.done ? " disabled" : ""}>删除</button></td></tr>`;
+    if (r.error) html += `<tr><td colspan="4" class="err">${esc(r.error)}</td></tr>`;
+  });
+  $("wl-ocr-rows").innerHTML = html;
+  syncWlOcrAll();
+  updateWlOcrCount();
+}
+async function confirmWlOcr() {
+  const err = $("wl-ocr-err"); err.textContent = "";
+  const rows = wlOcrRows.map((r, i) => ({ ...r, i })).filter(r => r.checked && !r.done);
+  if (!rows.length) { err.textContent = "请先勾选要加入自选的基金"; return; }
+  for (const r of rows) {
+    if (!/^\d{6}$/.test(r.code)) { err.textContent = "第 " + (r.i + 1) + " 行基金代码须为 6 位数字"; return; }
+  }
+  if (wlOcrBusy) return; wlOcrBusy = true;
+  const btn = $("wl-ocr-confirm"); btn.disabled = true; btn.textContent = "加入中…";
+  let okN = 0, failN = 0;
+  const target = catTargetCategory();
+  try {
+    for (const r of rows) {
+      try {
+        await api("/api/watchlist", { method: "POST", body: JSON.stringify({ fund_code: r.code, fund_name: r.name, category: target }) });
+        r.done = true; r.checked = false; r.error = ""; okN++;
+      } catch (e) { r.error = e.message; failN++; }
+    }
+    renderWlOcrRows();
+    if (okN > 0) await loadEstimates();
+    if (failN === 0) {
+      showToast("已加入自选 " + okN + " 只基金");
+      closeWlOcr();
+    } else {
+      $("wl-ocr-result").textContent = "成功加入 " + okN + " 只，失败 " + failN + " 只，失败行已保留，可修改后重试。";
+      showToast("成功 " + okN + " 只，失败 " + failN + " 只");
+    }
+  } finally { wlOcrBusy = false; btn.disabled = false; btn.textContent = "确认加入自选"; }
 }
 async function deleteHoldRecord(id) {
   const ok = await showConfirmModal({ title: "删除买入记录", body: "删除这条买入记录？删除后该基金的持有份额与成本会相应减少。", confirmText: "删除", danger: true });

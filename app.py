@@ -5499,6 +5499,13 @@ def _looks_like_image(raw: bytes) -> bool:
 
 def _ocr_amounts(line: str):
     """[(signed, Decimal)] money amounts found on one OCR text line."""
+    # OCR often jams two adjacent columns together ("0.00-2,593.80"):
+    # split a '-' that joins two amount-like tokens so the second
+    # number keeps its sign instead of being read as unsigned.
+    line = re.sub(r"(\d)-(?=\d[\d,]*\.\d{2}(?![\d%]))", r"\1 -", line)
+    # OCR also detaches a sign from its number ("- 9,650.06"):
+    # reattach it so the amount keeps its sign.
+    line = re.sub(r"([+-])\s+(?=\d)", r"\1", line)
     out = []
     for m in _OCR_AMOUNT_RE.finditer(line):
         tok = m.group(1)
@@ -5525,29 +5532,61 @@ def _ocr_name(line: str) -> str:
     return " ".join(words)
 
 
-def _parse_ocr_holdings(text: str):
-    """(funds, ignored) parsed out of OCR.space recognized text.
+def _ocr_name_line(line: str) -> str:
+    """Fund name from a code-less line, or "" when it is not a
+    fund-name line: the cleaned name must end in a share-class
+    letter (A/C/...) and hold at least 3 CJK chars, so header lines
+    (资产 / 占比 / 管理组合 / ...) and stray tokens (5G) never
+    match. Used for screenshots that show names but no codes
+    (Alipay holdings lists); the code is resolved later by
+    exact-name lookup.
+    """
+    name = _ocr_name(line.replace("清仓", " "))
+    if not name or not re.search(r"[A-Za-z]$", name):
+        return ""
+    if len(re.findall(r"[\u4e00-\u9fff]", name)) < 3:
+        return ""
+    return name
 
-    One fund per 6-digit code: the block for a code runs from its line
-    until the next code's line (amounts may sit on the same line or
-    the lines below it, e.g. Alipay-style lists). Inside a block the
-    largest unsigned amount is the holding amount, the first signed
-    amount (+/-) is the holding profit, missing profit defaults to
-    "0". Codes with no amount in their block (or on the line directly
-    above it) and duplicate codes are dropped and counted in
-    ``ignored``. Names come from the code line with numbers stripped.
+
+def _parse_ocr_holdings(text: str):
+    """(funds, ignored, named) parsed out of OCR.space recognized text.
+
+    One fund per 6-digit code, or per fund-name line when the
+    screenshot shows no codes (Alipay-style lists): the block for an
+    anchor runs from its line until the next anchor's line (amounts
+    may sit on the same line or the lines below it). Inside a block
+    the largest unsigned amount is the holding amount; the holding
+    profit is the 2nd signed amount (+/-) when there are 2 or more
+    (Alipay column order: 日收益 / 持有收益 / 累计收益), else the
+    only one, else "0". A block whose largest amount is 0 is a
+    cleared position and is skipped. Codes with no amount in their
+    block (or on the line directly above it) and duplicate codes /
+    names are dropped and counted in ``ignored``. ``named`` holds
+    name-only candidates (name / amount / profit, no code yet) for
+    the caller to resolve by exact-name lookup. Names come from the
+    code line with numbers stripped.
     """
     lines = (text or "").translate(_OCR_FULLWIDTH).splitlines()
-    occurrences = []  # (line_idx, code) in document order
+    anchors = []  # (line_idx, kind, code_or_name) in document order
     for i, line in enumerate(lines):
-        for m in _OCR_CODE_RE.finditer(line):
-            occurrences.append((i, m.group(1)))
-    funds, seen, ignored = [], set(), 0
-    for pos, (li, code) in enumerate(occurrences):
-        if code in seen:
+        codes = _OCR_CODE_RE.findall(line)
+        if codes:
+            for code in codes:
+                anchors.append((i, "code", code))
+        else:
+            name = _ocr_name_line(line)
+            if name:
+                anchors.append((i, "name", name))
+    funds, named, seen, seen_names, ignored = [], [], set(), set(), 0
+    for pos, (li, kind, key) in enumerate(anchors):
+        if kind == "code" and key in seen:
             ignored += 1
             continue
-        end = occurrences[pos + 1][0] if pos + 1 < len(occurrences) else len(lines)
+        if kind == "name" and key in seen_names:
+            ignored += 1
+            continue
+        end = anchors[pos + 1][0] if pos + 1 < len(anchors) else len(lines)
         if end <= li:
             end = li + 1
         amounts = []
@@ -5556,15 +5595,41 @@ def _parse_ocr_holdings(text: str):
         if not amounts and li > 0 and not _OCR_CODE_RE.search(lines[li - 1]):
             amounts.extend(_ocr_amounts(lines[li - 1]))
         unsigned = [v for signed, v in amounts if not signed]
-        if not unsigned:
+        if not unsigned or max(unsigned) == 0:
             ignored += 1
             continue
         signed = [v for signed, v in amounts if signed]
-        seen.add(code)
-        funds.append({"fund_code": code, "name": _ocr_name(lines[li]),
-                      "amount": _dec_str(max(unsigned)),
-                      "profit": _dec_str(signed[0]) if signed else "0"})
-    return funds, ignored
+        profit = _dec_str(signed[1]) if len(signed) >= 2 else (
+            _dec_str(signed[0]) if signed else "0")
+        if kind == "code":
+            seen.add(key)
+            funds.append({"fund_code": key, "name": _ocr_name(lines[li]),
+                          "amount": _dec_str(max(unsigned)), "profit": profit})
+        else:
+            seen_names.add(key)
+            named.append({"name": key, "amount": _dec_str(max(unsigned)),
+                          "profit": profit})
+    return funds, ignored, named
+
+
+async def _ocr_lookup_code_by_name(name: str):
+    """Fund code for an exact fund NAME via Eastmoney FundSearchAPI,
+    or None when no exact match is a fund (or the service errors).
+    Used by the OCR import for screenshots that show names but no
+    codes: the name is resolved here, in the endpoint, never inside
+    the sync parser."""
+    from urllib.parse import quote
+    try:
+        resp = await upstream_get(
+            "https://fundsuggest.eastmoney.com/FundSearch/api/FundSearchAPI.ashx?m=1&key="
+            + quote(name))
+        data = resp.json()
+    except Exception:
+        return None
+    for d in data.get("Datas", []):
+        if d.get("NAME") == name and d.get("CODE") and _is_fund_entry(d):
+            return d["CODE"]
+    return None
 
 
 async def _ocrspace_text(raw: bytes, filename: str, content_type: str) -> str:
@@ -5690,8 +5755,10 @@ async def ocr_holdings(file: UploadFile = File(...),
     strings, has_holdings for funds already held) for the frontend
     review table — nothing is created here, batch creation reuses
     POST /api/holdings. Codes are only checked for the 6-digit shape,
-    never for existence, like every other holdings input; this path
-    never triggers a valuation cold compute.
+    never for existence, like every other holdings input; screenshots
+    without codes resolve each fund name to a code by exact-name
+    lookup, and names that do not resolve are listed in
+    ignored_names. This path never triggers a valuation cold compute.
     """
     uid = current_user_id(session)
     if not OCRSPACE_API_KEY:
@@ -5705,7 +5772,22 @@ async def ocr_holdings(file: UploadFile = File(...),
         raise HTTPException(400, "不是有效的图片文件")
     text = await _ocrspace_text(raw, file.filename or "upload.png",
                                 file.content_type or "")
-    funds, ignored = _parse_ocr_holdings(text)
+    funds, ignored, named = _parse_ocr_holdings(text)
+    # Name-only candidates (screenshots without codes): resolve the
+    # code by exact-name lookup; unmatched names go to ignored_names
+    # for the frontend to list instead of silently dropping them.
+    ignored_names = []
+    known_codes = {f["fund_code"] for f in funds}
+    for cand in named:
+        code = await _ocr_lookup_code_by_name(cand["name"])
+        if code is None:
+            ignored_names.append(cand["name"])
+            continue
+        if code in known_codes:
+            continue
+        known_codes.add(code)
+        funds.append({"fund_code": code, "name": cand["name"],
+                      "amount": cand["amount"], "profit": cand["profit"]})
     held = set()
     if funds:
         with db() as conn:
@@ -5715,7 +5797,7 @@ async def ocr_holdings(file: UploadFile = File(...),
                 q, (uid, *[f["fund_code"] for f in funds])).fetchall()}
     for f in funds:
         f["has_holdings"] = f["fund_code"] in held
-    return {"funds": funds, "ignored": ignored}
+    return {"funds": funds, "ignored": ignored, "ignored_names": ignored_names}
 
 
 @app.put("/api/holdings/{holding_id}")

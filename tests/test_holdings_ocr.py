@@ -5,10 +5,13 @@ it to OCR.space (key from OCRSPACE_API_KEY env only, never in code),
 and returns the funds found for the frontend review table — nothing
 is created here. The OCR.space call is mocked at the _http_client
 boundary (no network in tests); the parse function is unit-tested
-directly against three layout fixtures (Alipay-style, broker-style,
-plain code+amount list).
+directly against four layout fixtures (Alipay-style, broker-style,
+plain code+amount list, name-only Alipay list). Name-only
+candidates are resolved by exact-name lookup, mocked here.
 """
+import asyncio
 import sqlite3
+from decimal import Decimal
 import tempfile
 import unittest
 from pathlib import Path
@@ -48,6 +51,51 @@ NO_AMOUNT_TEXT = """000001 华夏成长混合
 """
 
 PERCENT_TEXT = """000001 华夏成长混合 净值 1.2345 日涨幅 +2.45% 持有金额 12,345.67
+"""
+
+ALIPAY_NAME_ONLY_TEXT = """13:00
+.!!! 5G G
+<
+全部产品、
+资产（元）
+中信保诚稳悦债券C
+7,508.55
+占比 4.90%
+国内
+累计收益排序←1←
+日收益
+持有收益
++33.20
++0.44%
++8.55
+占比、
+累计收益
+-1.31
+泰康香港银行指数C
+36,349.40
++182.56
+占比 23.74%
++0.50%
+-659.88
+-659.88
+浦银周期优选混合C
+0.00
+清仓
+0.00
+0.00-2,593.80
+易方达科益混合C
+24,555.91
+占比 16.04%
++646.39 - 9,650.06 - 9,650.06
++2.70%
+财通品质甄选混合C
+21,610.67
++1,102.44
+占比 14.12%
++5.38%
+-9,896.87 -12,964.19
+管理组合
+添加资产
 """
 
 
@@ -107,6 +155,23 @@ class _FakeOcrClient:
         return self.resp
 
 
+async def _fake_lookup(name):
+    """Stands in for _ocr_lookup_code_by_name(): Tristan's real
+    codes for the two known funds, test doubles for the other two."""
+    return {"中信保诚稳悦债券C": "004103",
+            "泰康香港银行指数C": "006810",
+            "易方达科益混合C": "000003",
+            "财通品质甄选混合C": "000004"}.get(name)
+
+
+class _FakeUpstreamResp:
+    def __init__(self, payload):
+        self._payload = payload
+
+    def json(self):
+        return self._payload
+
+
 def _ocr_ok(text):
     return _FakeOcrResp({"ParsedResults": [{"ParsedText": text}],
                          "IsErroredOnProcessing": False, "OCRExitCode": 1})
@@ -140,8 +205,9 @@ class OcrHoldingsTestCase(unittest.TestCase):
 
     # -- parse: layout fixtures --------------------------------------
     def test_parse_alipay_style(self):
-        funds, ignored = app._parse_ocr_holdings(ALIPAY_TEXT)
+        funds, ignored, named = app._parse_ocr_holdings(ALIPAY_TEXT)
         self.assertEqual(ignored, 0)
+        self.assertEqual(named, [])
         self.assertEqual(funds, [
             {"fund_code": "000001", "name": "华夏成长混合",
              "amount": "12345.67", "profit": "1234.56"},
@@ -150,8 +216,9 @@ class OcrHoldingsTestCase(unittest.TestCase):
         ])
 
     def test_parse_broker_style(self):
-        funds, ignored = app._parse_ocr_holdings(BROKER_TEXT)
+        funds, ignored, named = app._parse_ocr_holdings(BROKER_TEXT)
         self.assertEqual(ignored, 0)
+        self.assertEqual(named, [])
         self.assertEqual(funds, [
             {"fund_code": "000001", "name": "华夏成长混合",
              "amount": "12345.67", "profit": "1234.56"},
@@ -160,8 +227,9 @@ class OcrHoldingsTestCase(unittest.TestCase):
         ])
 
     def test_parse_simple_list(self):
-        funds, ignored = app._parse_ocr_holdings(SIMPLE_TEXT)
+        funds, ignored, named = app._parse_ocr_holdings(SIMPLE_TEXT)
         self.assertEqual(ignored, 0)
+        self.assertEqual(named, [])
         self.assertEqual(funds, [
             {"fund_code": "000001", "name": "",
              "amount": "12345.67", "profit": "0"},
@@ -170,20 +238,20 @@ class OcrHoldingsTestCase(unittest.TestCase):
         ])
 
     def test_parse_duplicate_code_kept_once(self):
-        funds, ignored = app._parse_ocr_holdings(DUP_TEXT)
+        funds, ignored, named = app._parse_ocr_holdings(DUP_TEXT)
         self.assertEqual(ignored, 1)
         self.assertEqual([f["fund_code"] for f in funds],
                          ["000001", "000002"])
 
     def test_parse_code_without_amount_ignored(self):
-        funds, ignored = app._parse_ocr_holdings(NO_AMOUNT_TEXT)
+        funds, ignored, named = app._parse_ocr_holdings(NO_AMOUNT_TEXT)
         self.assertEqual(ignored, 1)
         self.assertEqual([f["fund_code"] for f in funds], ["000002"])
 
     def test_parse_ignores_nav_and_percent(self):
         # 1.2345 (NAV, 4 decimals) and +2.45% (percentage) are not
         # amounts; the name keeps its digits (沪深300-style names).
-        funds, ignored = app._parse_ocr_holdings(PERCENT_TEXT)
+        funds, ignored, named = app._parse_ocr_holdings(PERCENT_TEXT)
         self.assertEqual(ignored, 0)
         self.assertEqual(funds, [
             {"fund_code": "000001", "name": "华夏成长混合",
@@ -194,8 +262,37 @@ class OcrHoldingsTestCase(unittest.TestCase):
             "华夏沪深300ETF联接")
 
     def test_parse_empty_text(self):
-        self.assertEqual(app._parse_ocr_holdings(""), ([], 0))
-        self.assertEqual(app._parse_ocr_holdings("今天天气不错"), ([], 0))
+        self.assertEqual(app._parse_ocr_holdings(""), ([], 0, []))
+        self.assertEqual(app._parse_ocr_holdings("今天天气不错"), ([], 0, []))
+
+    def test_parse_alipay_name_only(self):
+        # Tristan's real Alipay screenshot: names only, no codes.
+        # The 浦银 line is a cleared position (amount 0) -> ignored.
+        funds, ignored, named = app._parse_ocr_holdings(ALIPAY_NAME_ONLY_TEXT)
+        self.assertEqual(funds, [])
+        self.assertEqual(ignored, 1)
+        self.assertEqual(named, [
+            {"name": "中信保诚稳悦债券C", "amount": "7508.55", "profit": "8.55"},
+            {"name": "泰康香港银行指数C", "amount": "36349.4", "profit": "-659.88"},
+            {"name": "易方达科益混合C", "amount": "24555.91", "profit": "-9650.06"},
+            {"name": "财通品质甄选混合C", "amount": "21610.67", "profit": "-9896.87"},
+        ])
+
+    def test_parse_zero_amount_cleared(self):
+        funds, ignored, named = app._parse_ocr_holdings(
+            "浦银周期优选混合C\n0.00\n清仓\n0.00\n0.00-2,593.80\n")
+        self.assertEqual((funds, ignored, named), ([], 1, []))
+
+    def test_ocr_amounts_jammed_and_detached_signs(self):
+        # OCR jams two columns ("0.00-2,593.80") and detaches signs
+        # ("- 9,650.06"); both must keep the second number signed.
+        self.assertEqual(
+            app._ocr_amounts("0.00-2,593.80"),
+            [(False, Decimal("0")), (True, Decimal("-2593.80"))])
+        self.assertEqual(
+            app._ocr_amounts("+646.39 - 9,650.06 - 9,650.06"),
+            [(True, Decimal("646.39")), (True, Decimal("-9650.06")),
+             (True, Decimal("-9650.06"))])
 
     def test_looks_like_image(self):
         self.assertTrue(app._looks_like_image(PNG))
@@ -241,7 +338,66 @@ class OcrHoldingsTestCase(unittest.TestCase):
         with self._mock_ocr(fake):
             r = self._post_ocr()
         self.assertEqual(r.status_code, 200, r.text)
-        self.assertEqual(r.json(), {"funds": [], "ignored": 0})
+        self.assertEqual(r.json(), {"funds": [], "ignored": 0, "ignored_names": []})
+
+    # -- endpoint: name-only screenshots -------------------------------
+    def test_ocr_name_only_lookup(self):
+        fake = _FakeOcrClient(resp=_ocr_ok(ALIPAY_NAME_ONLY_TEXT))
+        with self._mock_ocr(fake), patch.object(
+                app, "_ocr_lookup_code_by_name", _fake_lookup):
+            r = self._post_ocr()
+        self.assertEqual(r.status_code, 200, r.text)
+        body = r.json()
+        self.assertEqual(body["ignored"], 1)
+        self.assertEqual(body["ignored_names"], [])
+        self.assertEqual(body["funds"], [
+            {"fund_code": "004103", "name": "中信保诚稳悦债券C",
+             "amount": "7508.55", "profit": "8.55", "has_holdings": False},
+            {"fund_code": "006810", "name": "泰康香港银行指数C",
+             "amount": "36349.4", "profit": "-659.88", "has_holdings": False},
+            {"fund_code": "000003", "name": "易方达科益混合C",
+             "amount": "24555.91", "profit": "-9650.06", "has_holdings": False},
+            {"fund_code": "000004", "name": "财通品质甄选混合C",
+             "amount": "21610.67", "profit": "-9896.87", "has_holdings": False},
+        ])
+
+    def test_ocr_name_lookup_unmatched_listed(self):
+        async def _lookup_none(name):
+            return None
+        fake = _FakeOcrClient(resp=_ocr_ok(ALIPAY_NAME_ONLY_TEXT))
+        with self._mock_ocr(fake), patch.object(
+                app, "_ocr_lookup_code_by_name", _lookup_none):
+            r = self._post_ocr()
+        self.assertEqual(r.status_code, 200, r.text)
+        body = r.json()
+        self.assertEqual(body["funds"], [])
+        self.assertEqual(body["ignored_names"], [
+            "中信保诚稳悦债券C", "泰康香港银行指数C",
+            "易方达科益混合C", "财通品质甄选混合C"])
+
+    # -- name lookup ---------------------------------------------------
+    def test_lookup_code_by_name_exact_match(self):
+        async def _fake_upstream(url, *a, **k):
+            return _FakeUpstreamResp({"Datas": [
+                {"CODE": "004103", "NAME": "中信保诚稳悦债券C",
+                 "CATEGORY": 700},
+                {"CODE": "600000", "NAME": "浦发银行", "CATEGORY": 100},
+            ]})
+        with patch.object(app, "upstream_get", _fake_upstream):
+            self.assertEqual(asyncio.run(app._ocr_lookup_code_by_name(
+                "中信保诚稳悦债券C")), "004103")
+            # Exact-name stock entry is not a fund.
+            self.assertIsNone(asyncio.run(
+                app._ocr_lookup_code_by_name("浦发银行")))
+            self.assertIsNone(asyncio.run(
+                app._ocr_lookup_code_by_name("不存在的基金")))
+
+    def test_lookup_code_by_name_upstream_error_none(self):
+        async def _boom(url, *a, **k):
+            raise RuntimeError("down")
+        with patch.object(app, "upstream_get", _boom):
+            self.assertIsNone(asyncio.run(
+                app._ocr_lookup_code_by_name("中信保诚稳悦债券C")))
 
     # -- endpoint: errors --------------------------------------------
     def test_ocr_missing_key_503(self):
