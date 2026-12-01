@@ -160,17 +160,36 @@ class HoldingsPageTestCase(unittest.TestCase):
         # counts are holdings funds per category (group_id, not watchlist
         # category); pill order follows the holdings category list
         # (data.categories from GET /api/holdings), with a first-seen
-        # fallback when the list is absent; 未分组 pill only when some
-        # holding has no group_id.
+        # fallback when the list is absent; every holdings category gets
+        # a pill, even one with no holdings yet (count 0); 未分组 pill
+        # only when some holding has no group_id.
         body = self.js[self.js.index("function renderHoldCatBar"):self.js.index('addEventListener("click"', self.js.index("function renderHoldCatBar"))]
         self.assertIn("const c = f.group_id ||", body)
-        self.assertIn("const order = (data.categories || []).filter(c => counts[c]);", body)
+        self.assertIn("const order = (data.categories || []).slice();", body)
+        self.assertNotIn("filter(c => counts[c])", body)
         self.assertIn("if (c && !order.includes(c)) order.push(c);", body)
         self.assertIn('if (uncat) h += pill("", "未分组", uncat);', body)
         self.assertIn('pill(null, "全部", total);', body)
+        self.assertIn("pill(c, c, counts[c] || 0);", body)
         self.assertIn('class="cat-pill', body)
         self.assertIn('<span class="n">', body)
         self.assertIn('"__ALL__"', body)
+
+    def test_hold_cat_empty_category_shows_empty_state(self):
+        # selecting a holdings category with no funds yet shows an
+        # empty state instead of a blank list.
+        start = self.js.index("function renderHoldings(data)")
+        body = self.js[start:self.js.index("function toggleHoldGroup", start)]
+        self.assertIn("if (!groups.length) { $(\"hold-groups\").innerHTML = '<div class=\"empty-state\">该分类下暂无持仓</div>'; return; }", body)
+
+    def test_hold_cat_empty_selection_kept(self):
+        # an empty category stays selected: the reset in renderHoldCatBar
+        # only fires for categories missing from the full holdings list,
+        # and the list now includes empty categories.
+        body = self.js[self.js.index("function renderHoldCatBar"):self.js.index('addEventListener("click"', self.js.index("function renderHoldCatBar"))]
+        self.assertIn("const order = (data.categories || []).slice();", body)
+        self.assertIn('if (holdActiveCat !== null && holdActiveCat !== "" && !order.includes(holdActiveCat)) { holdActiveCat = null; saveHoldActiveCat(); }', body)
+        self.assertIn('if (holdActiveCat === "" && !uncat) { holdActiveCat = null; saveHoldActiveCat(); }', body)
 
     def test_hold_cat_filter_applies_before_grouping(self):
         # renderHoldings renders the bar, then filters funds by

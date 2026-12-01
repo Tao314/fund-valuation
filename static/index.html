@@ -3089,9 +3089,10 @@ function renderHoldCatBar(data) {
   const counts = {}; let total = 0, uncat = 0;
   funds.forEach(f => { total++; const c = f.group_id || ""; if (c) counts[c] = (counts[c] || 0) + 1; else uncat++; });
   // pill order follows the holdings category list (GET /api/holdings
-  // returns it); categories with no holdings have no pill. Fall back
-  // to first-seen order when the list is absent.
-  const order = (data.categories || []).filter(c => counts[c]);
+  // returns it); every holdings category gets a pill, even one with
+  // no holdings yet (count 0). Fall back to first-seen order when
+  // the list is absent.
+  const order = (data.categories || []).slice();
   funds.forEach(f => { const c = f.group_id || ""; if (c && !order.includes(c)) order.push(c); });
   if (holdActiveCat !== null && holdActiveCat !== "" && !order.includes(holdActiveCat)) { holdActiveCat = null; saveHoldActiveCat(); }
   if (holdActiveCat === "" && !uncat) { holdActiveCat = null; saveHoldActiveCat(); }
@@ -3144,13 +3145,14 @@ function renderHoldings(data) {
   $("hold-cat-bar").style.display = "";
   renderHoldCatBar(data);
   // capsule filter: only the selected category is grouped/shown;
-  // summary above stays global. Filtered-out groups and empty
-  // categories never render (same rule as the unfiltered list).
+  // summary above stays global. Filtered-out groups never render;
+  // selecting an empty category shows an empty state instead.
   const visible = holdActiveCat === null ? funds : funds.filter(f => (f.group_id || "") === holdActiveCat);
   // funds arrive grouped (backend sorts by category order, then MV desc)
   const groups = [];
   visible.forEach(f => { const g = groups.find(x => x.name === f.group_name); if (g) g.items.push(f); else groups.push({ name: f.group_name, uncat: !f.group_id, items: [f] }); });
   holdGroupOrder = groups.map(g => g.name);
+  if (!groups.length) { $("hold-groups").innerHTML = '<div class="empty-state">该分类下暂无持仓</div>'; return; }
   let html = "";
   groups.forEach((g, gi) => {
     const mv = g.items.reduce((a, f) => a + (f.market_value || 0), 0);
