@@ -692,6 +692,9 @@ class AddHoldingBody(BaseModel):
     holding_days: str  # 持有天数，整数天，>= 0（parsed, not Pydantic int,
     # so a bad value is a 400 like every other holdings input)
     dividend_mode: str = "cash"  # 'cash' | 'reinvest'
+    overwrite: bool = False  # True: delete this fund's existing records
+    # (if any) in the same transaction and store the new opening entry;
+    # False keeps the v1 one-record-per-fund rule (duplicate is a 400).
 
 
 class UpdateHoldingBody(BaseModel):
@@ -5687,6 +5690,8 @@ async def add_holding(body: AddHoldingBody, session: Optional[str] = Cookie(defa
     confirmed NAV) into shares / cost / buy_date and stores one opening buy
     record. Holdings and watchlist are independent: no auto-join.
     One opening record per fund per user in v1 (top-ups come later).
+    Pass overwrite=true (screenshot re-import) to replace the fund's
+    existing records with the new entry instead of a 400.
     A fund with no confirmed NAV yet is still accepted: the record is
     stored pending (shares wait for the first official NAV, see
     _backfill_pending_shares) instead of a 400."""
@@ -5720,8 +5725,15 @@ async def add_holding(body: AddHoldingBody, session: Optional[str] = Cookie(defa
         dup = conn.execute(
             "SELECT 1 FROM user_holdings WHERE user_id=? AND fund_code=? LIMIT 1",
             (uid, code)).fetchone()
-        if dup:
+        if dup and not body.overwrite:
             raise HTTPException(400, "该基金已有持仓记录，请在持仓详情页编辑")
+        if dup:
+            # Overwrite (screenshot re-import): drop every old record
+            # of this fund — including pending ones — so only the new
+            # opening entry survives. Same transaction as the insert.
+            conn.execute(
+                "DELETE FROM user_holdings WHERE user_id=? AND fund_code=?",
+                (uid, code))
         cur = conn.execute(
             "INSERT INTO user_holdings(user_id, fund_code, buy_date, shares, cost_amount, shares_pending, pending_amount, created_at, updated_at) "
             "VALUES(?,?,?,?,?,?,?,?,?)",

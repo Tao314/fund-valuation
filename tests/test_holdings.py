@@ -342,6 +342,66 @@ class HoldingsTestCase(unittest.TestCase):
         self.assertEqual(
             len(self.ca.get("/api/holdings").json()["funds"][0]["records"]), 1)
 
+    def test_post_overwrite_replaces_existing_record(self):
+        # Screenshot re-import (2026-12-01): overwrite=true deletes
+        # the fund's old records in the same transaction and stores
+        # the new opening entry; without the flag the duplicate is
+        # still a 400.
+        _seed_nav(CODE_A, 12.0, 11.5)
+        first = {"fund_code": CODE_A, "market_value": "1200",
+                 "profit": "200", "holding_days": "5",
+                 "dividend_mode": "reinvest"}
+        r = self.ca.post("/api/holdings", json=first)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(self.ca.post("/api/holdings", json=first).status_code, 400)
+        self.assertEqual(self.ca.post("/api/holdings", json={**first, "overwrite": False}).status_code, 400)
+        with frozen_time(cn(2026, 11, 30, 10, 0)):
+            r = self.ca.post("/api/holdings", json={
+                "fund_code": CODE_A, "market_value": "2400",
+                "profit": "400", "holding_days": "10",
+                "dividend_mode": "cash", "overwrite": True})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["shares"], "200")
+        self.assertEqual(r.json()["cost_amount"], "2000")
+        self.assertEqual(r.json()["buy_date"], "2026-11-20")
+        self.assertEqual(r.json()["dividend_mode"], "cash")
+        got = self.ca.get("/api/holdings").json()
+        self.assertEqual(got["summary"]["fund_count"], 1)
+        recs = got["funds"][0]["records"]
+        self.assertEqual(len(recs), 1)
+        self.assertEqual(recs[0]["id"], r.json()["id"])
+        self.assertEqual(got["funds"][0]["dividend_mode"], "cash")
+
+    def test_post_overwrite_clears_multiple_and_pending_records(self):
+        # Every old record of the fund is dropped — a seeded second
+        # record and a pending one (entered with no confirmed NAV) —
+        # so only the new entry survives.
+        _seed_holding(self.uid_a, CODE_A, "2026-11-20", "100", "1000")
+        r = self.ca.post("/api/holdings", json={
+            "fund_code": CODE_B, "market_value": "1000",
+            "profit": "100", "holding_days": "2"})
+        self.assertEqual(r.status_code, 200, r.text)  # pending: no NAV
+        self.assertTrue(r.json()["shares_pending"])
+        _seed_nav(CODE_A, 12.0, 11.5)
+        _seed_nav(CODE_B, 10.0, 9.5)
+        with frozen_time(cn(2026, 11, 30, 10, 0)):
+            r = self.ca.post("/api/holdings", json={
+                "fund_code": CODE_A, "market_value": "1200",
+                "profit": "200", "holding_days": "5", "overwrite": True})
+        self.assertEqual(r.status_code, 200, r.text)
+        r = self.ca.post("/api/holdings", json={
+            "fund_code": CODE_B, "market_value": "2000",
+            "profit": "0", "holding_days": "1", "overwrite": True})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertFalse(r.json()["shares_pending"])
+        self.assertEqual(r.json()["shares"], "200")
+        got = self.ca.get("/api/holdings").json()
+        self.assertEqual(got["summary"]["fund_count"], 2)
+        by_code = {f["fund_code"]: f for f in got["funds"]}
+        self.assertEqual(len(by_code[CODE_A]["records"]), 1)
+        self.assertEqual(len(by_code[CODE_B]["records"]), 1)
+        self.assertFalse(by_code[CODE_B]["records"][0]["shares_pending"])
+
     def test_post_validation_rejects_bad_input(self):
         _seed_nav(CODE_A, 12.0, 11.5)
         base = {"fund_code": CODE_A, "market_value": "1000",

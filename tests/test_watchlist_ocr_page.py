@@ -89,6 +89,21 @@ class WatchlistOcrPageTestCase(unittest.TestCase):
         self.assertIn("disabled", render)
         self.assertIn("addedCodes.has", self.js[self.js.index("async function runWlOcr"):self.js.index("function syncWlOcrAll")])
 
+    # -- per-row delete button removed (2026-12-01) ----------------------
+    def test_review_table_no_delete_button(self):
+        render = self._fn("renderWlOcrRows", "async function confirmWlOcr")
+        self.assertNotIn("data-wl-del", render)
+        self.assertNotIn("删除", render)
+        self.assertNotIn("data-wl-del", self.js)
+
+    # -- review rows stack on phones like the holdings table ------------
+    def test_review_table_stacks_on_phones(self):
+        css = self.page[self.page.index(".ocr-table th"):]
+        self.assertIn("@media (max-width: 560px)", css)
+        self.assertIn(".ocr-table thead { display: none; }", css)
+        render = self._fn("renderWlOcrRows", "async function confirmWlOcr")
+        self.assertIn('data-label="基金代码"', render)
+
 
 if __name__ == "__main__":
     unittest.main()

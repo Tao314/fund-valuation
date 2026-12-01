@@ -263,6 +263,27 @@
   .ocr-table input[type="checkbox"] { width: auto; min-height: 0; height: auto; margin: 0; }
   .ocr-table select { width: 108px; margin: 0; }
   .ocr-table .ocr-name { display: inline-block; max-width: 130px; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
+  /* Phones: the 7-column review table cannot fit, so each row becomes
+     a stacked card (checkbox + full name on top, editable fields below
+     with small labels) instead of scrolling sideways and cutting the
+     name and the first columns off. Desktop table untouched. */
+  @media (max-width: 560px) {
+    .ocr-table thead { display: none; }
+    .ocr-table, .ocr-table tbody { display: block; }
+    .ocr-table tr { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--border); }
+    .ocr-table td { display: block; padding: 0; border: 0; }
+    .ocr-table td:nth-child(1) { order: 1; }
+    .ocr-table td:nth-child(3) { order: 2; flex: 1 1 0; min-width: 0; }
+    .ocr-table td:nth-child(2), .ocr-table td:nth-child(4), .ocr-table td:nth-child(5),
+    .ocr-table td:nth-child(6), .ocr-table td:nth-child(7) { order: 3; }
+    .ocr-table td.err { flex: 1 1 100%; }
+    .ocr-table td[data-label]::before { content: attr(data-label); display: block; font-size: 11px; color: var(--text-muted); margin-bottom: 2px; }
+    .ocr-table .ocr-name { max-width: none; overflow: visible; text-overflow: clip; white-space: normal; }
+    .ocr-table input { width: 88px; }
+    .ocr-table input.ocr-code { width: 76px; }
+    .ocr-table input.ocr-days { width: 56px; }
+    .ocr-table select { width: 100px; }
+  }
   .dt-row { display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13px; color: var(--text-primary); align-items: center; }
   .dt-row .dt-chg { font-variant-numeric: tabular-nums; }
   .dt-bar-row { display: flex; align-items: center; gap: 8px; padding: 8px 0; font-size: 13px; }
@@ -947,7 +968,7 @@
     <div id="hold-ocr-review" style="display:none">
       <div class="dt-table" style="overflow-x:auto">
         <table class="ocr-table">
-          <thead><tr><th><input type="checkbox" id="hold-ocr-all" checked></th><th>基金代码</th><th>基金名称</th><th>持有金额（元）</th><th>持有收益（元）</th><th>持有天数</th><th>分红方式</th><th></th></tr></thead>
+          <thead><tr><th><input type="checkbox" id="hold-ocr-all" checked></th><th>基金代码</th><th>基金名称</th><th>持有金额（元）</th><th>持有收益（元）</th><th>持有天数</th><th>分红方式</th></tr></thead>
           <tbody id="hold-ocr-rows"></tbody>
         </table>
       </div>
@@ -969,7 +990,7 @@
     <div id="wl-ocr-review" style="display:none">
       <div class="dt-table" style="overflow-x:auto">
         <table class="ocr-table">
-          <thead><tr><th><input type="checkbox" id="wl-ocr-all" checked></th><th>基金代码</th><th>基金名称</th><th></th></tr></thead>
+          <thead><tr><th><input type="checkbox" id="wl-ocr-all" checked></th><th>基金代码</th><th>基金名称</th></tr></thead>
           <tbody id="wl-ocr-rows"></tbody>
         </table>
       </div>
@@ -3356,13 +3377,7 @@ $("wl-ocr-rows").addEventListener("change", e => {
   if (!r || !t.dataset.wlField) return;
   r[t.dataset.wlField] = t.value;
 });
-$("wl-ocr-rows").addEventListener("click", e => {
-  const b = e.target.closest("[data-wl-del]");
-  if (!b) return;
-  wlOcrRows.splice(Number(b.dataset.wlDel), 1);
-  renderWlOcrRows();
-});
-$("hold-ocr-all").onchange = e => { holdOcrRows.forEach(r => { if (!r.done && !r.has_holdings) r.checked = e.target.checked; }); renderHoldOcrRows(); };
+$("hold-ocr-all").onchange = e => { holdOcrRows.forEach(r => { if (!r.done) r.checked = e.target.checked; }); renderHoldOcrRows(); };
 $("hold-ocr-rows").addEventListener("change", e => {
   const t = e.target;
   if (t.dataset.ocrCheck != null) {
@@ -3373,12 +3388,6 @@ $("hold-ocr-rows").addEventListener("change", e => {
   const r = holdOcrRows[Number(t.dataset.ocrIdx)];
   if (!r || !t.dataset.ocrField) return;
   r[t.dataset.ocrField] = t.value;
-});
-$("hold-ocr-rows").addEventListener("click", e => {
-  const b = e.target.closest("[data-ocr-del]");
-  if (!b) return;
-  holdOcrRows.splice(Number(b.dataset.ocrDel), 1);
-  renderHoldOcrRows();
 });
 async function saveHoldAdd() {
   const err = $("hold-add-err"); err.textContent = "";
@@ -3428,9 +3437,14 @@ function openHoldOcr() {
 }
 function closeHoldOcr() { $("hold-ocr-overlay").style.display = "none"; }
 async function compressOcrImage(file) {
-  // OCR.space free tier caps a file at 1MB: shrink the screenshot on
-  // a canvas (JPEG 0.85, long side <= 2000px) before upload.
-  const MAX_SIDE = 2000, MAX_BYTES = 1048576;
+  // OCR.space free tier caps a file at 1MB. Screenshots straight from
+  // a phone are usually ~300KB: send those untouched -- recompressing
+  // only blurs the text and scrambles OCR's line order (2026-12-01:
+  // a 314KB Alipay shot came back with the profit in the wrong fund's
+  // block after a needless 2000px/0.85 recompress). Only shrink files
+  // that would exceed the cap (JPEG 0.85, long side <= 2000px).
+  const MAX_SIDE = 2000, MAX_BYTES = 1048576, NO_COMPRESS_BYTES = 950 * 1024;
+  if (file.size && file.size <= NO_COMPRESS_BYTES) return file;
   let img;
   try { img = await createImageBitmap(file); }
   catch (e) {
@@ -3476,7 +3490,13 @@ async function runHoldOcr() {
     const funds = data.funds || [];
     const ignoredNames = data.ignored_names || [];
     if (!funds.length) { err.textContent = ignoredNames.length ? "没认出以下基金：" + ignoredNames.join("、") + "，请检查名字或换张截图" : "没认出基金，请换张清晰的截图"; return; }
-    holdOcrRows = funds.map(f => ({ code: f.fund_code, name: f.name || "", amount: f.amount, profit: f.profit || "0", days: "0", div: "cash", has_holdings: !!f.has_holdings, checked: !f.has_holdings, done: false, error: "" }));
+    holdOcrRows = funds.map(f => {
+      // Existing funds keep their current dividend mode; the
+      // screenshot carries no dividend info, so a "cash" default
+      // would silently flip a reinvest fund on overwrite.
+      const cur = holdingsData && (holdingsData.funds || []).find(x => x.fund_code === f.fund_code);
+      return { code: f.fund_code, name: f.name || "", amount: f.amount, profit: f.profit || "0", days: "0", div: (cur && cur.dividend_mode) || "cash", has_holdings: !!f.has_holdings, checked: true, done: false, error: "" };
+    });
     renderHoldOcrRows();
     $("hold-ocr-step1").style.display = "none";
     $("hold-ocr-review").style.display = "";
@@ -3486,7 +3506,7 @@ async function runHoldOcr() {
 }
 function syncHoldOcrAll() {
   const all = $("hold-ocr-all");
-  const eligible = holdOcrRows.filter(r => !r.done && !r.has_holdings);
+  const eligible = holdOcrRows.filter(r => !r.done);
   all.checked = eligible.length > 0 && eligible.every(r => r.checked);
   all.disabled = eligible.length === 0;
 }
@@ -3497,17 +3517,17 @@ function updateHoldOcrCount() {
 function renderHoldOcrRows() {
   let html = "";
   holdOcrRows.forEach((r, i) => {
-    const badges = (r.has_holdings ? '<span class="badge">已有持仓</span>' : "") + (r.done ? '<span class="badge success">已导入</span>' : "");
+    const badges = (r.has_holdings ? '<span class="badge">已存在，导入将覆盖</span>' : "") + (r.done ? '<span class="badge success">已导入</span>' : "");
     const dis = r.done ? " disabled" : "";
-    html += `<tr><td><input type="checkbox" data-ocr-check="${i}"${r.checked ? " checked" : ""}${(r.done || r.has_holdings) ? " disabled" : ""}></td>`
-      + `<td><input class="ocr-code" data-ocr-idx="${i}" data-ocr-field="code" value="${esc(r.code)}"${dis}></td>`
+    html += `<tr><td><input type="checkbox" data-ocr-check="${i}"${r.checked ? " checked" : ""}${r.done ? " disabled" : ""}></td>`
+      + `<td data-label="基金代码"><input class="ocr-code" data-ocr-idx="${i}" data-ocr-field="code" value="${esc(r.code)}"${dis}></td>`
       + `<td><span class="ocr-name" title="${esc(r.name)}">${esc(r.name)}</span> ${badges}</td>`
-      + `<td><input class="ocr-amount" data-ocr-idx="${i}" data-ocr-field="amount" value="${esc(r.amount)}"${dis}></td>`
-      + `<td><input class="ocr-profit" data-ocr-idx="${i}" data-ocr-field="profit" value="${esc(r.profit)}"${dis}></td>`
-      + `<td><input class="ocr-days" data-ocr-idx="${i}" data-ocr-field="days" value="${esc(r.days)}"${dis}></td>`
-      + `<td><select class="select ocr-div" data-ocr-idx="${i}" data-ocr-field="div"${dis}><option value="cash"${r.div === "cash" ? " selected" : ""}>现金分红</option><option value="reinvest"${r.div === "reinvest" ? " selected" : ""}>红利再投</option></select></td>`
-      + `<td><button class="btn-tertiary" data-ocr-del="${i}"${r.done ? " disabled" : ""}>删除</button></td></tr>`;
-    if (r.error) html += `<tr><td colspan="8" class="err">${esc(r.error)}</td></tr>`;
+      + `<td data-label="持有金额（元）"><input class="ocr-amount" data-ocr-idx="${i}" data-ocr-field="amount" value="${esc(r.amount)}"${dis}></td>`
+      + `<td data-label="持有收益（元）"><input class="ocr-profit" data-ocr-idx="${i}" data-ocr-field="profit" value="${esc(r.profit)}"${dis}></td>`
+      + `<td data-label="持有天数"><input class="ocr-days" data-ocr-idx="${i}" data-ocr-field="days" value="${esc(r.days)}"${dis}></td>`
+      + `<td data-label="分红方式"><select class="select ocr-div" data-ocr-idx="${i}" data-ocr-field="div"${dis}><option value="cash"${r.div === "cash" ? " selected" : ""}>现金分红</option><option value="reinvest"${r.div === "reinvest" ? " selected" : ""}>红利再投</option></select></td>`
+      + `</tr>`;
+    if (r.error) html += `<tr><td colspan="7" class="err">${esc(r.error)}</td></tr>`;
   });
   $("hold-ocr-rows").innerHTML = html;
   syncHoldOcrAll();
@@ -3529,7 +3549,7 @@ async function confirmHoldOcr() {
   try {
     for (const r of rows) {
       try {
-        await api("/api/holdings", { method: "POST", body: JSON.stringify({ fund_code: r.code, market_value: r.amount, profit: r.profit, holding_days: r.days, dividend_mode: r.div }) });
+        await api("/api/holdings", { method: "POST", body: JSON.stringify({ fund_code: r.code, market_value: r.amount, profit: r.profit, holding_days: r.days, dividend_mode: r.div, overwrite: r.has_holdings }) });
         r.done = true; r.checked = false; r.error = ""; okN++;
       } catch (e) { r.error = e.message; failN++; }
     }
@@ -3606,10 +3626,10 @@ function renderWlOcrRows() {
     const badges = (r.in_watchlist ? '<span class="badge">已在自选</span>' : "") + (r.done ? '<span class="badge success">已加入</span>' : "");
     const dis = r.done ? " disabled" : "";
     html += `<tr><td><input type="checkbox" data-wl-check="${i}"${r.checked ? " checked" : ""}${(r.done || r.in_watchlist) ? " disabled" : ""}></td>`
-      + `<td><input class="ocr-code" data-wl-idx="${i}" data-wl-field="code" value="${esc(r.code)}"${dis}></td>`
+      + `<td data-label="基金代码"><input class="ocr-code" data-wl-idx="${i}" data-wl-field="code" value="${esc(r.code)}"${dis}></td>`
       + `<td><span class="ocr-name" title="${esc(r.name)}">${esc(r.name)}</span> ${badges}</td>`
-      + `<td><button class="btn-tertiary" data-wl-del="${i}"${r.done ? " disabled" : ""}>删除</button></td></tr>`;
-    if (r.error) html += `<tr><td colspan="4" class="err">${esc(r.error)}</td></tr>`;
+      + `</tr>`;
+    if (r.error) html += `<tr><td colspan="3" class="err">${esc(r.error)}</td></tr>`;
   });
   $("wl-ocr-rows").innerHTML = html;
   syncWlOcrAll();

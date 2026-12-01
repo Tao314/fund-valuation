@@ -343,13 +343,55 @@ class HoldingsOcrImportTestCase(unittest.TestCase):
             self.assertIn(head, self.page)
         self.assertIn("现金分红", self.page)
         self.assertIn("红利再投", self.page)
-        self.assertIn("已有持仓", self.js)
+        self.assertIn("已存在，导入将覆盖", self.js)
         self.assertIn("hold-ocr-all", self.page)
+
+    def test_ocr_existing_rows_checked_and_overwrite(self):
+        # 2026-12-01: rows for funds already held are checked by
+        # default and import with overwrite=true; the badge says the
+        # import will overwrite; the per-row 删除 button is gone
+        # (unchecking the row is the way to skip it).
+        render = self.js[self.js.index("function renderHoldOcrRows"):self.js.index("async function confirmHoldOcr")]
+        self.assertIn("已存在，导入将覆盖", render)
+        self.assertNotIn("已有持仓</span>", render)
+        self.assertNotIn("data-ocr-del", render)
+        self.assertNotIn("删除", render)
+        self.assertNotIn("data-ocr-del", self.js)
+        confirm = self.js[self.js.index("async function confirmHoldOcr"):self.js.index("async function deleteHoldRecord")]
+        self.assertIn("overwrite: r.has_holdings", confirm)
+        run = self.js[self.js.index("async function runHoldOcr"):self.js.index("function syncHoldOcrAll")]
+        self.assertIn("checked: true", run)
+        self.assertIn("dividend_mode", run)
+        sel_all = self.js[self.js.index('$("hold-ocr-all").onchange'):self.js.index('$("hold-ocr-rows").addEventListener("change"')]
+        self.assertNotIn("has_holdings", sel_all)
 
     def test_ocr_client_compress(self):
         for token in ("compressOcrImage", "createImageBitmap", "toBlob",
                       "2000", "0.85", "1048576"):
             self.assertIn(token, self.js)
+
+    def test_ocr_small_files_sent_uncompressed(self):
+        # 2026-12-01: a 314KB Alipay shot was recompressed needlessly
+        # and OCR scrambled the blocks (profit 0, one fund lost), so
+        # files under the cap go up untouched; only big files shrink.
+        fn = self.js[self.js.index("async function compressOcrImage"):self.js.index("async function runHoldOcr")]
+        self.assertIn("950", fn)
+        self.assertIn("return file", fn)
+        self.assertLess(fn.index("return file"), fn.index("createImageBitmap"))
+
+    def test_ocr_review_table_stacks_on_phones(self):
+        # Narrow screens: each review row becomes a stacked card, the
+        # name shows in full, every field stays visible without
+        # sideways scrolling; the cells carry small labels for the
+        # hidden table header.
+        css = self.page[self.page.index(".ocr-table th"):]
+        self.assertIn("@media (max-width: 560px)", css)
+        self.assertIn(".ocr-table thead { display: none; }", css)
+        self.assertIn("td[data-label]::before", css)
+        self.assertIn(".ocr-name { max-width: none;", css)
+        render = self.js[self.js.index("function renderHoldOcrRows"):self.js.index("async function confirmHoldOcr")]
+        for label in ("基金代码", "持有金额（元）", "持有收益（元）", "持有天数", "分红方式"):
+            self.assertIn('data-label="%s"' % label, render)
 
     def test_ocr_api_call_and_errors(self):
         self.assertIn('"/api/holdings/ocr"', self.js)
@@ -363,7 +405,7 @@ class HoldingsOcrImportTestCase(unittest.TestCase):
         start = self.js.index("async function confirmHoldOcr")
         body = self.js[start:self.js.index("async function deleteHoldRecord", start)]
         self.assertIn('"/api/holdings"', body)
-        for key in ("fund_code", "market_value", "profit", "holding_days", "dividend_mode"):
+        for key in ("fund_code", "market_value", "profit", "holding_days", "dividend_mode", "overwrite"):
             self.assertIn(key, body)
         self.assertIn("失败行已保留", body)
 
