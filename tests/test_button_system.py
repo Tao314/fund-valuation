@@ -7,12 +7,12 @@ Static contract of the served page, no backend change:
   (solid blue #2563EB/600/44px), .btn-secondary (gray #F3F4F6),
   .btn-tertiary (transparent gray, link-type blue), .btn-danger
   (solid red #DC2626, irreversible deletes only);
-- selectors: four same-valued variants kept by scene, not merged
+- selectors: three same-valued variants kept by scene, not merged
   (2026-11-30, valuation page is the standard): .tab-btn for nav /
-  detail / evo tabs, .selector for sort, .chip for rank / detail
-  windows / refresh capsules, .cat-pill for categories, .sort-toggle
-  button; all 32px/13px, 8px rounded-square, unselected gray,
-  selected light-blue var(--primary-bg) + blue var(--primary-text);
+  detail / evo tabs, .chip for rank / detail windows / refresh
+  capsules, .cat-pill for categories; all 32px/13px, 8px
+  rounded-square, unselected gray, selected light-blue
+  var(--primary-bg) + blue var(--primary-text);
 - icon buttons 40x40, 8px; pwd-toggle 40x40;
 - .rk-add is secondary small (no per-row primary); .fc-remove is
   tertiary 13px/32px; inputs 44px; .badge light 12px/6px;
@@ -97,14 +97,11 @@ class TestButtonSystem(unittest.TestCase):
 
     def test_selectors_light_blue_8px(self):
         h = self.html
-        self.assertIn(".selector { height: 32px; min-height: 32px;", h)
-        self.assertIn(".selector.active { background: var(--primary-bg); color: var(--primary-text); }", h)
         for rule in (".tab-btn.active { background: var(--primary-bg); color: var(--primary-text);",
                      ".chip.active { background: var(--primary-bg); color: var(--primary-text);",
-                     ".cat-pill.active { background: var(--primary-bg); color: var(--primary-text);",
-                     ".sort-toggle button.active { background: var(--primary-bg); color: var(--primary-text);"):
+                     ".cat-pill.active { background: var(--primary-bg); color: var(--primary-text); }"):
             self.assertIn(rule, h, rule)
-        for rule in (".tab-btn {", ".chip {", ".cat-pill {", ".sort-toggle button {"):
+        for rule in (".tab-btn {", ".chip {", ".cat-pill {"):
             start = h.index(rule)
             self.assertIn("border-radius: 8px;", h[start:start + 400], rule)
 
@@ -139,10 +136,14 @@ class TestButtonSystem(unittest.TestCase):
         self.assertIn('<button class="btn-primary" id="set-bind-btn">绑定邮箱</button>', h)
         self.assertNotIn('id="save-refresh-btn"', h)
 
-    def test_sort_toggle_uses_selector_class(self):
+    def test_sort_toggle_removed(self):
+        # 2026-12-01 Tristan: sort toggle (默认顺序 / 按涨跌幅) removed;
+        # valuation always renders default order, no sort state left.
         h = self.html
-        self.assertIn('$("sort-default").className = "selector" + (mode === "default" ? " active" : "");', h)
-        self.assertNotIn('className = "secondary" + (mode', h)
+        for dead in ("sort-default", "sort-change", "sortMode",
+                     "sortedItems", "setSortMode", "sort-toggle",
+                     "按涨跌幅", "默认顺序"):
+            self.assertNotIn(dead, h, dead)
 
     def test_icon_buttons_square_gray(self):
         h = self.html
@@ -264,14 +265,13 @@ class TestButtonSystem(unittest.TestCase):
         self.assertIn('class="group-title"', h)
 
     def test_row_gaps_unified_6px(self):
-        # Nav row, sort row, category capsule row, chip rows, detail tabs
+        # Nav row, category capsule row, chip rows, detail tabs
         # and admin subtabs all use 6px between buttons (2026-11-30
         # Tristan: all button gaps 6px); the header username / sliders row
         # (.header-user) is also 6px (2026-12-01 header change).
         st = _style(self.html)
         self.assertIn(".toolbar-row1 { display: flex; align-items: center; gap: 6px;", st)
         self.assertIn(".toolbar-row2 { display: flex; align-items: center; gap: 6px;", st)
-        self.assertIn(".toolbar-row2 .sort-toggle { display: flex; gap: 6px;", st)
         self.assertIn(".cat-bar { display: flex; align-items: center; gap: 6px;", st)
         self.assertIn(".cat-pills { display: flex; gap: 6px;", st)
         self.assertIn(".dt-tabs { display: flex; gap: 6px;", st)
@@ -346,7 +346,6 @@ class TestButtonSystem(unittest.TestCase):
             ".dt-times { display: flex; justify-content: space-between; font-size: 11px; color: var(--text-muted); padding-top: 2px; align-items: center; }",
             ".dt-legend { font-size: 12px; color: var(--text-secondary); display: flex; gap: 14px; flex-wrap: wrap; margin: 4px 0 6px; align-items: center; }",
             ".dt-row { display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13px; color: var(--text-primary); align-items: center; }",
-            ".toolbar-row2 .sort-toggle { display: flex; gap: 6px; flex: none; align-items: center; }",
             ".chip-row { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; margin-bottom: 6px; scrollbar-width: none; align-items: center; }",
             ".hold-sum-side .hold-sum-row { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; color: var(--text-secondary); margin-top: 2px; align-items: center; }",
             ".fv-modal-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; align-items: center; }",

@@ -36,7 +36,7 @@
     --space-4: 16px; --space-5: 20px; --space-6: 24px;
     --radius-sm: 6px; --radius-md: 8px; --radius-card: 12px; --radius-lg: 16px;
     --btn-height: 44px; --btn-compact-height: 32px; --icon-btn-size: 40px;
-    --selector-height: 32px; --input-height: 44px;
+    --input-height: 44px;
     --page-padding: 12px; --card-padding: 12px; --card-gap: 12px;
     --row-padding-y: 8px; --row-padding-x: 12px;
   }
@@ -101,10 +101,6 @@
   .btn-sm { min-height: 32px; height: 32px; font-size: 12px; padding: 0 10px; }
   .icon-btn { width: 40px; height: 40px; min-height: 40px; padding: 0; border-radius: 8px; background: var(--bg-secondary); color: #374151; display: inline-flex; align-items: center; justify-content: center; flex: none; }
   .icon-btn:hover { background: var(--bg-hover); }
-  .selector { height: 32px; min-height: 32px; padding: 0 12px; font-size: 13px; font-weight: 500; border-radius: 8px; background: var(--bg-secondary); color: #4B5563; white-space: nowrap; flex: none; }
-  .selector.active { background: var(--primary-bg); color: var(--primary-text); }
-  .selector:hover { background: var(--bg-hover); }
-  .selector.active:hover { background: var(--primary-hover-bg); }
   button:hover { background: var(--bg-hover); }
   button:active { background: var(--bg-hover); }
   button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
@@ -286,17 +282,12 @@
   .fund-card .fc-spark .sp-times .sp-t-first { left: 0; transform: none; }
   .fund-card .fc-spark .sp-times .sp-t-last { right: 0; left: auto; transform: none; }
   .fund-card .fc-spark .sp-dot { position: absolute; width: 5px; height: 5px; border-radius: 50%; transform: translate(-50%, -50%); pointer-events: none; }
-  .sort-toggle button { min-height: 32px; height: 32px; padding: 0 12px; font-size: 13px; font-weight: 500; background: var(--bg-secondary); color: #4B5563; border-radius: 8px; }
-  .sort-toggle button.active { background: var(--primary-bg); color: var(--primary-text); font-weight: 500; }
-  .sort-toggle button:hover { background: var(--bg-hover); }
-  .sort-toggle button.active:hover { background: var(--primary-hover-bg); }
   /* compact top toolbar (v1.2.0): two slim rows instead of big buttons */
   .toolbar-row1 { display: flex; align-items: center; gap: 6px; min-height: 34px; flex-wrap: wrap; }
   /* row1 items keep natural size and wrap to the next line instead of
      shrinking/clipping or pushing the card wider than the viewport */
   .toolbar-row1 > * { flex: none; }
   .toolbar-row2 { display: flex; align-items: center; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
-  .toolbar-row2 .sort-toggle { display: flex; gap: 6px; flex: none; align-items: center; }
   .tab-btn { height: 32px; min-height: 32px; padding: 0 12px; font-size: 13px; font-weight: 500; border-radius: 8px; background: var(--bg-secondary); color: #4B5563; }
   .tab-btn.active { background: var(--primary-bg); color: var(--primary-text); font-weight: 500; }
   .tab-btn:hover { background: var(--bg-hover); }
@@ -489,10 +480,6 @@
       </div>
       <div class="toolbar-row2" id="toolbar-row2">
         <span id="market-status" class="ms-pill"><span class="ms-item"><span class="ms-dot" id="ms-dot-a"></span><span id="ms-text-a"></span></span><span class="ms-item"><span class="ms-dot" id="ms-dot-hk"></span><span id="ms-text-hk"></span></span><span class="ms-item"><span class="ms-dot" id="ms-dot-us"></span><span id="ms-text-us"></span></span></span>
-        <div class="sort-toggle">
-          <button class="selector active" id="sort-default">默认顺序</button>
-          <button class="selector" id="sort-change">按涨跌幅</button>
-        </div>
       </div>
     </div>
 
@@ -2889,7 +2876,7 @@ $("dt-share-btn").onclick = async () => {
     msg.textContent = "生成失败，请重试";
   }
 };
-let refreshing = false, prevSnapshot = null, currentFunds = [], currentGroups = [], sortMode = "default", fadeTimer = null;
+let refreshing = false, prevSnapshot = null, currentFunds = [], currentGroups = [], fadeTimer = null;
 function esc(s) { return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 function buildGroups(data) {
   const funds = data.funds || [];
@@ -3422,10 +3409,6 @@ $("cat-save-btn").onclick = async () => {
   } finally { btn.disabled = false; }
 };
 
-function sortedItems(items) {
-  if (sortMode !== "change") return items;
-  return [...items].sort((a, b) => (b.est_change_pct ?? -Infinity) - (a.est_change_pct ?? -Infinity));
-}
 function renderFunds(data) {
   // Stale-cache paint (yesterday's numbers) gets a full-width banner;
   // fresh data clears it. renderFunds is the single funnel for both
@@ -3448,7 +3431,7 @@ function renderFunds(data) {
   visibleGroups.forEach(g => {
     // Precompute per-fund status/published/big-change so the group header can
     // show count + up/down of the same big change each card displays.
-    const metas = sortedItems(g.items).map(f => {
+    const metas = g.items.map(f => {
       const st = fundMarketStatus(f);
       // Published once the NAV date reaches the expected date (>= also covers
       // funds with overseas holdings that still publish same-day, e.g. 005827).
@@ -3610,14 +3593,6 @@ $("change-password-btn").onclick = async () => {
     setErr("");
   } catch (e) { setErr(e.message); }
 };
-function setSortMode(mode) {
-  sortMode = mode;
-  $("sort-default").className = "selector" + (mode === "default" ? " active" : "");
-  $("sort-change").className = "selector" + (mode === "change" ? " active" : "");
-  if (window.estimateData) renderFunds(window.estimateData);
-}
-$("sort-default").onclick = () => setSortMode("default");
-$("sort-change").onclick = () => setSortMode("change");
 function applyDataFlow(ok) {
   // Footer banner (v1.4.6): shown only when the backend judges every
   // critical data path blocked; hidden again as soon as data flows.

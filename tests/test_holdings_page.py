@@ -172,7 +172,7 @@ class HoldingsPageTestCase(unittest.TestCase):
         # (deleted -> 全部) and reloads holdings when the page is open,
         # so groups/counts follow the edited categories at once.
         start = self.js.index('("cat-save-btn").onclick')
-        body = self.js[start:self.js.index("function sortedItems", start)]
+        body = self.js[start:self.js.index("function renderFunds", start)]
         self.assertIn("holdActiveCat = kept ? kept.name : null;", body)
         self.assertIn("saveHoldActiveCat();", body)
         self.assertIn('if ($("view-holdings").style.display !== "none") await loadHoldings();', body)

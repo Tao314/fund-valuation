@@ -61,10 +61,10 @@
 - 二级：浅灰底 #F3F4F6 深字 #374151，14px/500，高 44px，圆角 8px。常规操作（刷新、编辑、绑定、添加、备份）。
 - 三级：透明底，默认灰字 #6B7280（链接类才蓝字 #1D4ED8），13px/500，高 32px，圆角 8px，水平 padding 12px。轻量操作（移除、取消、展开、查看详情）。
 - 危险：实心红 #DC2626 白字，14px/600，高 32px（弹窗内 44px），圆角 8px。**只给真正不可逆的删除**；恢复备份不算不可逆（恢复前自动备份），用普通确认。
-- 选择器：四套同值，按场景分名，不合并（2026-11-30 以估值页为准）：.tab-btn（导航/详情/演变切换）、.selector（排序）、.chip（排行榜/详情窗口/刷新胶囊）、.cat-pill（分类），另有 .sort-toggle button；全部高 32px，13px，圆角 8px；选中浅蓝底 #DBEAFE 蓝字 #1D4ED8，未选中浅灰底深字。≤359px 时横向滚动或折行，不许只缩 .tab-btn。
+- 选择器：三套同值，按场景分名，不合并（2026-11-30 以估值页为准）：.tab-btn（导航/详情/演变切换）、.chip（排行榜/详情窗口/刷新胶囊）、.cat-pill（分类）；全部高 32px，13px，圆角 8px；选中浅蓝底 #DBEAFE 蓝字 #1D4ED8，未选中浅灰底深字。≤359px 时横向滚动或折行，不许只缩 .tab-btn。（2026-12-01 排序切换「默认顺序 / 按涨跌幅」已删，.selector 与 .sort-toggle 随之删除，估值只留默认顺序。）
 - 图标按钮：40×40px，圆角 8px，图标 18px 灰色 #667085（密码眼睛 .pwd-toggle 从 30×30 改 40×40）；胶囊行里的分类编辑按钮例外：40×32px，与胶囊同高 32px（见十九）。
 - Mini：28px 淘汰，统一 32px 高、12px 字（.btn-secondary.btn-sm 或 .btn-tertiary）。
-- **裸 button 禁令**：所有业务按钮必须显式声明 class（.btn-primary/.btn-secondary/.btn-tertiary/.btn-danger/.icon-btn/.selector），基础 button 只负责结构，不再默认一级蓝。
+- **裸 button 禁令**：所有业务按钮必须显式声明 class（.btn-primary/.btn-secondary/.btn-tertiary/.btn-danger/.icon-btn/.tab-btn/.chip/.cat-pill），基础 button 只负责结构，不再默认一级蓝。
 
 每页一级按钮归属：
 | 页面 | 一级归属 |
@@ -82,7 +82,7 @@
 ## 七、徽章与胶囊
 
 - .badge 统一：12px/500，最小高 24px，圆角 6px，padding 4px 8px，**浅底 + 对应色文字**：信息 #DBEAFE/#1D4ED8、成功 #ECFDF3/#07845B、警告 #FFFBEB/#B45309、错误 #FEF2F2/#DC2626、中性 #F3F4F6/#667085。取消 .ds-badge 绿/红实心；5 处 999px 徽章全部改 6px。
-- 选择器不是徽章，不用 .badge，用 .selector（8px 圆角）。
+- 选择器不是徽章，不用 .badge，用选择器 class（.tab-btn/.chip/.cat-pill，8px 圆角）。
 
 ## 八、输入框与下拉
 
@@ -188,7 +188,7 @@
 
 任务“以估值页为标准统一全站样式”时，估值页实际现状与本规范初稿有出入的，按估值页改规范：
 
-1. 选择器四套保留不合并（.tab-btn/.selector/.chip/.cat-pill，值完全相同，按场景分名）。
+1. 选择器三套保留不合并（.tab-btn/.chip/.cat-pill，值完全相同，按场景分名；2026-12-01 排序切换删除后 .selector 随之删除）。
 2. 输入框字号 16px（防 iOS 聚焦缩放），.select 保持 13px。
 3. 横幅保留两条居中窄版（昨日缓存、数据流异常）与标题栏通知条。
 4. 空状态分两种：列表空态 .empty-state，行内空提示 .muted。
