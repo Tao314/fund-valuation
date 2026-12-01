@@ -5553,6 +5553,15 @@ _OCR_AMOUNT_RE = re.compile(r"(?<![\d.])([+-]?\d[\d,]*\.\d{2})(?![\d%])")
 _OCR_NAME_LABELS = ("持有金额", "持有收益", "持有市值", "累计收益", "当日收益",
                     "基金代码", "市值", "份额", "净值", "日涨幅", "涨跌幅", "累计净值")
 _OCR_FULLWIDTH = str.maketrans({"，": ",", "．": ".", "＋": "+", "－": "-"})
+# Lines that end a fund's block: index / market section headers
+# and action buttons OCR reads after the list (养基宝 puts a
+# Nasdaq strip, Alipay a 管理组合 footer, after the funds).
+# Without this the last fund swallows the tail numbers as its
+# own amount / profit (纳斯达克 24479.21 landing on 易方达's
+# 5,294.25, 上证指数 -22.45 polluting the last fund's profit).
+_OCR_TAIL_MARKERS = ("纳斯达克", "上证指数", "深证成指", "恒生指数",
+                     "道琼斯", "标普500", "批量加减仓", "新增持有",
+                     "管理组合", "添加资产")
 
 
 def _looks_like_image(raw: bytes) -> bool:
@@ -5614,19 +5623,27 @@ def _ocr_name_line(line: str) -> str:
     shows some funds without a class letter: a name ending in a
     close paren (华夏移动互联灵活配置混合（QDII）, >= 6 CJK, no
     digits, so 资产（元） never matches) and a long pure-CJK line
-    (摩根太平洋科技人民币对冲累计, >= 8 CJK). Used for screenshots
-    that show names but no codes (Alipay holdings lists); the code
-    is resolved later by name lookup.
+    (摩根太平洋科技人民币对冲累计, >= 8 CJK). 养基宝 cuts long
+    names with an ellipsis ("华夏移动互联灵活…"), so a trailing
+    … / ... is stripped first and a truncated name (>= 6 pure CJK)
+    anchors too; the lookup then resolves the prefix. Used for
+    screenshots that show names but no codes (Alipay / 养基宝
+    holdings lists); the code is resolved later by name lookup.
     """
     name = _ocr_name(line.replace("清仓", " "))
     if not name:
         return ""
+    truncated = bool(re.search(r"(…|\.\.\.)$", name))
+    if truncated:
+        name = re.sub(r"(…|\.\.\.)+$", "", name)
     cjk = len(re.findall(r"[\u4e00-\u9fff]", name))
     if re.search(r"[A-Za-z]$", name):
         return name if cjk >= 3 else ""
     if name.endswith(("）", ")")) and cjk >= 6 and not re.search(r"\d", name):
         return name
     if re.fullmatch(r"[\u4e00-\u9fff]{8,}", name):
+        return name
+    if truncated and cjk >= 6 and re.fullmatch(r"[\u4e00-\u9fff]+", name):
         return name
     return ""
 
@@ -5672,7 +5689,13 @@ def _parse_ocr_holdings(text: str):
         if end <= li:
             end = li + 1
         amounts = []
-        for ln in lines[li:end]:
+        for j, ln in enumerate(lines[li:end]):
+            # The last fund's block runs to the end of the text, so
+            # stop at the index strip / action buttons after the
+            # list (see _OCR_TAIL_MARKERS); the anchor line itself
+            # (j == 0) is never a tail marker.
+            if j and any(m in ln for m in _OCR_TAIL_MARKERS):
+                break
             amounts.extend(_ocr_amounts(ln))
         if not amounts and li > 0 and not _OCR_CODE_RE.search(lines[li - 1]):
             amounts.extend(_ocr_amounts(lines[li - 1]))
@@ -5715,15 +5738,101 @@ def _ocr_norm_name(name: str, loose: bool = False) -> str:
     return s
 
 
-async def _ocr_lookup_code_by_name(name: str):
+# Qualifier words that may differ between a screenshot's display
+# name and Eastmoney's official NAME (currency, fund type, QDII
+# marker, accumulation suffix). Used only to judge the leftover
+# tail of a longest-common-prefix match, never to equate two full
+# names: "XX混合" and "XX股票" are different funds.
+_OCR_PREFIX_TAIL_TOKENS = ("美元现汇", "美元现钞", "人民币", "美元",
+                           "港币", "灵活配置", "灵活", "混合型", "股票型",
+                           "债券型", "指数型", "货币", "混合", "股票",
+                           "债券", "指数", "(QDII)", "QDII", "累计")
+_OCR_SHARE_CLASSES = ("A", "B", "C", "D", "E", "F", "H", "I", "T")
+
+
+def _ocr_tail_explainable(tail: str) -> bool:
+    """True when a leftover name tail carries no fund-identifying
+    information: only qualifier words (or a truncated one -- the
+    OCR name may end mid-word) or a trailing share-class letter."""
+    s = tail
+    while s:
+        for tok in sorted(_OCR_PREFIX_TAIL_TOKENS, key=len, reverse=True):
+            if s.startswith(tok):
+                s = s[len(tok):]
+                break
+        else:
+            if len(s) == 1 and s in _OCR_SHARE_CLASSES:
+                return True
+            if any(tok.startswith(s) for tok in _OCR_PREFIX_TAIL_TOKENS):
+                return True
+            return False
+    return True
+
+
+def _ocr_prefix_match(ocr_name: str, official_name: str) -> bool:
+    """True when an OCR (possibly truncated) name identifies an
+    official NAME by prefix: either the official name starts with
+    the OCR name, or the two share a >= 6 CJK longest common prefix
+    whose tails on both sides are only qualifier words (华夏's
+    display "灵活" vs the official "混合": both tails explainable).
+    """
+    want = _ocr_norm_name(ocr_name)
+    got = _ocr_norm_name(official_name)
+    if len(want) < 6:
+        return False
+    if got.startswith(want):
+        return True
+    n = 0
+    for a, b in zip(want, got):
+        if a != b:
+            break
+        n += 1
+    lcp = want[:n]
+    if len(re.findall(r"[\u4e00-\u9fff]", lcp)) < 6:
+        return False
+    return (_ocr_tail_explainable(want[n:])
+            and _ocr_tail_explainable(got[n:]))
+
+
+def _ocr_pick_prefix_code(cands, prefer_codes):
+    """Pick one code out of prefix-matched candidates, or None when
+    they cannot be told apart: a single candidate wins; otherwise
+    one the user already holds / watches wins; otherwise candidates
+    that differ only by currency share (one loose name) fall back
+    to the RMB one, like the loose-equality pass. Anything else is
+    genuinely ambiguous and must go to ignored_names, never a
+    silent guess (notably A/C/D/T share classes)."""
+    if not cands:
+        return None
+    if len(cands) == 1:
+        return cands[0]["CODE"]
+    prefer = prefer_codes or set()
+    held = [d for d in cands if d["CODE"] in prefer]
+    if len(held) == 1:
+        return held[0]["CODE"]
+    if len({_ocr_norm_name(d.get("NAME"), loose=True) for d in cands}) == 1:
+        for d in cands:
+            if "人民币" in (d.get("NAME") or ""):
+                return d["CODE"]
+        return cands[0]["CODE"]
+    return None
+
+
+async def _ocr_lookup_code_by_name(name: str, prefer_codes=None):
     """Fund code for a fund NAME via Eastmoney FundSearchAPI, or
     None when no match is a fund (or the service errors). The OCR
     name is compared in canonical form (see _ocr_norm_name), first
     strictly, then loosely with currency/type qualifiers dropped;
     when the loose pass matches several share classes, the RMB
-    one wins (the usual Alipay holding). Used by the OCR import
-    for screenshots that show names but no codes: the name is
-    resolved here, in the endpoint, never inside the sync parser."""
+    one wins (the usual Alipay holding). A truncated display name
+    (养基宝 cuts long names with …) then falls back to prefix
+    matching (see _ocr_prefix_match); ambiguous prefixes resolve
+    to a code the user already holds / watches (prefer_codes),
+    else None -- never a silent guess among share classes. Used by
+    the OCR import for screenshots that show names but no codes:
+    the name is resolved here, in the endpoint, never inside the
+    sync parser.
+    """
     from urllib.parse import quote
     try:
         resp = await upstream_get(
@@ -5741,12 +5850,13 @@ async def _ocr_lookup_code_by_name(name: str):
     want_loose = _ocr_norm_name(name, loose=True)
     loose = [d for d in cands
              if _ocr_norm_name(d.get("NAME"), loose=True) == want_loose]
-    if not loose:
-        return None
-    for d in loose:
-        if "人民币" in (d.get("NAME") or ""):
-            return d["CODE"]
-    return loose[0]["CODE"]
+    if loose:
+        for d in loose:
+            if "人民币" in (d.get("NAME") or ""):
+                return d["CODE"]
+        return loose[0]["CODE"]
+    prefix = [d for d in cands if _ocr_prefix_match(name, d.get("NAME"))]
+    return _ocr_pick_prefix_code(prefix, prefer_codes)
 
 
 async def _ocrspace_text(raw: bytes, filename: str, content_type: str) -> str:
@@ -5907,8 +6017,18 @@ async def ocr_holdings(file: UploadFile = File(...),
     # for the frontend to list instead of silently dropping them.
     ignored_names = []
     known_codes = {f["fund_code"] for f in funds}
+    # Prefix matches (truncated display names) resolve against
+    # funds the user already holds / watches first.
+    prefer_codes = set()
+    with db() as conn:
+        prefer_codes |= {r["fund_code"] for r in conn.execute(
+            "SELECT fund_code FROM user_holdings WHERE user_id=?",
+            (uid,)).fetchall()}
+        prefer_codes |= {r["fund_code"] for r in conn.execute(
+            "SELECT fund_code FROM user_funds WHERE user_id=?",
+            (uid,)).fetchall()}
     for cand in named:
-        code = await _ocr_lookup_code_by_name(cand["name"])
+        code = await _ocr_lookup_code_by_name(cand["name"], prefer_codes)
         if code is None:
             ignored_names.append(cand["name"])
             continue

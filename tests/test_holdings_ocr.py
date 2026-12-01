@@ -5,11 +5,12 @@ it to OCR.space (key from OCRSPACE_API_KEY env only, never in code),
 and returns the funds found for the frontend review table — nothing
 is created here. The OCR.space call is mocked at the _http_client
 boundary (no network in tests); the parse function is unit-tested
-directly against five layout fixtures (Alipay-style, broker-style,
+directly against six layout fixtures (Alipay-style, broker-style,
 plain code+amount list, name-only Alipay list, QDII name-only
-Alipay list). Name-only candidates are resolved by name lookup
-(canonical-form match, mocked here; lookup unit tests mock the
-upstream instead).
+Alipay list, truncated-name 养基宝 list). Name-only candidates
+are resolved by name lookup (canonical-form match, then prefix
+match for truncated names, mocked here; lookup unit tests mock
+the upstream instead).
 """
 import asyncio
 import sqlite3
@@ -150,6 +151,108 @@ Ett 8.29%
 """
 
 
+# Tristan's real 养基宝 全球 screenshot (IMG_5894.png,
+# OCR.space helloworld key, original file uncompressed):
+# every fund name is cut off with … and the list ends with a
+# Nasdaq strip. Before the fix nothing anchored at all.
+YANGJIBAO_GLOBAL_TEXT = """15:19 1
+基金
+账户汇总
+账户资产
+60,485.08
+养荃室
+养基宝
+:!!. 5G
+334'
+达人
+攒金
+股票
+场内
+全部
+全球
+国内
+一 场内穿透
++2,506.31
+？这波反弹结束了吗？来看轮子哥怎么说→
+000
+R
+关联板块
+12-01
+华夏移动互联灵活…
+¥19,913.59 11-30
+0.00%
+海外基金
+天弘全球高端制造…
+¥14,956.84 11-30
+-
+富国全球科技互联…
+·12,723.09 11-30
+摩根太平洋科技人…
+· 7,597.31 11-30
+易方达全球成长精…
+¥5,294.25 11-30
+-
+＋新增持有
+重仓均涨幅
+12-01
+当日涨幅
+一〉
+12-01
++2.74%
+重仓均涨幅
++0.47%
+重仓均涨幅
++2.12%
+重仓均涨幅
++0.79%
+重仓均涨幅
+批量加减仓
+纳斯达克
+持有
+24479.21
++349.71
++1.45%
+自选
+行情
+资讯
+会员
+我
+"""
+
+
+# Eastmoney rows for the 5 养基宝 全球 funds (live FundSearchAPI
+# responses, 2026-12-01): every truncated prefix matches several
+# share classes / currency shares.
+_YANGJIBAO_GLOBAL_ROWS = [
+    {"CODE": "002892", "NAME": "华夏移动互联混合美元现汇", "CATEGORY": 700},
+    {"CODE": "002893", "NAME": "华夏移动互联混合美元现钞", "CATEGORY": 700},
+    {"CODE": "002891", "NAME": "华夏移动互联混合人民币", "CATEGORY": 700},
+    {"CODE": "000697", "NAME": "汇添富移动互联股票A", "CATEGORY": 700},
+    {"CODE": "016664", "NAME": "天弘全球高端制造混合(QDII)A", "CATEGORY": 700},
+    {"CODE": "016665", "NAME": "天弘全球高端制造混合(QDII)C", "CATEGORY": 700},
+    {"CODE": "030184", "NAME": "天弘全球高端制造混合(QDII)T", "CATEGORY": 700},
+    {"CODE": "022184", "NAME": "富国全球科技互联网股票(QDII)C", "CATEGORY": 700},
+    {"CODE": "026228", "NAME": "富国全球科技互联网股票(QDII)D", "CATEGORY": 700},
+    {"CODE": "030625", "NAME": "富国全球科技互联网股票(QDII)T", "CATEGORY": 700},
+    {"CODE": "100055", "NAME": "富国全球科技互联网股票(QDII)A", "CATEGORY": 700},
+    {"CODE": "000157", "NAME": "富国全球科技互联网股票(QDII)A(后端)",
+     "CATEGORY": 700},
+    {"CODE": "968062", "NAME": "摩根太平洋科技人民币", "CATEGORY": 780},
+    {"CODE": "968061", "NAME": "摩根太平洋科技人民币对冲", "CATEGORY": 780},
+    {"CODE": "012920", "NAME": "易方达全球成长精选混合(QDII)人民币A",
+     "CATEGORY": 700},
+    {"CODE": "012922", "NAME": "易方达全球成长精选混合(QDII)人民币C",
+     "CATEGORY": 700},
+    {"CODE": "030425", "NAME": "易方达全球成长精选混合(QDII)人民币T",
+     "CATEGORY": 700},
+    {"CODE": "012921", "NAME": "易方达全球成长精选混合(QDII)美元现汇A",
+     "CATEGORY": 700},
+    {"CODE": "012923", "NAME": "易方达全球成长精选混合(QDII)美元现汇C",
+     "CATEGORY": 700},
+]
+_YANGJIBAO_GLOBAL_PREFER = {"012922", "016665", "022184", "968061", "002891"}
+
+
 def _mk_user(username, password):
     conn = sqlite3.connect(_TMP_DB)
     cur = conn.execute(
@@ -182,6 +285,18 @@ def _seed_holding(uid, code):
     return hid
 
 
+def _seed_watchlist(uid, code, name=""):
+    conn = sqlite3.connect(_TMP_DB)
+    cur = conn.execute(
+        "INSERT INTO user_funds(user_id, fund_code, fund_name, sort_order, "
+        "created_at) VALUES(?,?,?,?,?)",
+        (uid, code, name or code, 0, "2026-11-26T00:00:00"))
+    wid = cur.lastrowid
+    conn.commit()
+    conn.close()
+    return wid
+
+
 class _FakeOcrResp:
     def __init__(self, payload, status=200):
         self._payload = payload
@@ -206,7 +321,7 @@ class _FakeOcrClient:
         return self.resp
 
 
-async def _fake_lookup(name):
+async def _fake_lookup(name, prefer_codes=None):
     """Stands in for _ocr_lookup_code_by_name(): Tristan's real
     codes for the two known funds, test doubles for the other two."""
     return {"中信保诚稳悦债券C": "004103",
@@ -351,6 +466,24 @@ class OcrHoldingsTestCase(unittest.TestCase):
              "profit": "-8092.94"},
         ])
 
+    def test_parse_yangjibao_global_truncated_names(self):
+        # Tristan's real 养基宝 全球 screenshot (IMG_5894.png):
+        # every fund name is cut off with … and the list ends with
+        # a Nasdaq strip. Before the fix nothing anchored at all
+        # (no C/A ending, no ） ending, … is not CJK) and the last
+        # fund would have swallowed the Nasdaq numbers as its own
+        # amount (24,479.21) and profit (+349.71).
+        funds, ignored, named = app._parse_ocr_holdings(YANGJIBAO_GLOBAL_TEXT)
+        self.assertEqual(funds, [])
+        self.assertEqual(ignored, 0)
+        self.assertEqual(named, [
+            {"name": "华夏移动互联灵活", "amount": "19913.59", "profit": "0"},
+            {"name": "天弘全球高端制造", "amount": "14956.84", "profit": "0"},
+            {"name": "富国全球科技互联", "amount": "12723.09", "profit": "0"},
+            {"name": "摩根太平洋科技人", "amount": "7597.31", "profit": "0"},
+            {"name": "易方达全球成长精", "amount": "5294.25", "profit": "0"},
+        ])
+
     def test_parse_zero_amount_cleared(self):
         funds, ignored, named = app._parse_ocr_holdings(
             "浦银周期优选混合C\n0.00\n清仓\n0.00\n0.00-2,593.80\n")
@@ -435,7 +568,7 @@ class OcrHoldingsTestCase(unittest.TestCase):
         ])
 
     def test_ocr_name_lookup_unmatched_listed(self):
-        async def _lookup_none(name):
+        async def _lookup_none(name, prefer_codes=None):
             return None
         fake = _FakeOcrClient(resp=_ocr_ok(ALIPAY_NAME_ONLY_TEXT))
         with self._mock_ocr(fake), patch.object(
@@ -497,6 +630,36 @@ class OcrHoldingsTestCase(unittest.TestCase):
              "name": "华夏移动互联灵活配置混合（QDII）",
              "amount": "19913.59", "profit": "-8092.94",
              "has_holdings": False},
+        ])
+
+    def test_ocr_yangjibao_global_truncated_end_to_end(self):
+        # The full 养基宝 全球 screenshot through the real parse +
+        # lookup path (upstream mocked with live Eastmoney rows):
+        # the 5 truncated names resolve to the C shares the user
+        # already watches; nothing lands in ignored_names.
+        for code in ("002891", "016665", "022184", "968061", "012922"):
+            _seed_watchlist(self.uid_a, code)
+        async def _yangjibao_upstream(url, *a, **k):
+            return _FakeUpstreamResp({"Datas": _YANGJIBAO_GLOBAL_ROWS})
+        fake = _FakeOcrClient(resp=_ocr_ok(YANGJIBAO_GLOBAL_TEXT))
+        with self._mock_ocr(fake), patch.object(
+                app, "upstream_get", _yangjibao_upstream):
+            r = self._post_ocr()
+        self.assertEqual(r.status_code, 200, r.text)
+        body = r.json()
+        self.assertEqual(body["ignored"], 0)
+        self.assertEqual(body["ignored_names"], [])
+        self.assertEqual(body["funds"], [
+            {"fund_code": "002891", "name": "华夏移动互联灵活",
+             "amount": "19913.59", "profit": "0", "has_holdings": False},
+            {"fund_code": "016665", "name": "天弘全球高端制造",
+             "amount": "14956.84", "profit": "0", "has_holdings": False},
+            {"fund_code": "022184", "name": "富国全球科技互联",
+             "amount": "12723.09", "profit": "0", "has_holdings": False},
+            {"fund_code": "968061", "name": "摩根太平洋科技人",
+             "amount": "7597.31", "profit": "0", "has_holdings": False},
+            {"fund_code": "012922", "name": "易方达全球成长精",
+             "amount": "5294.25", "profit": "0", "has_holdings": False},
         ])
 
     # -- name lookup ---------------------------------------------------
@@ -577,6 +740,63 @@ class OcrHoldingsTestCase(unittest.TestCase):
         with patch.object(app, "upstream_get", _fake_upstream):
             self.assertEqual(asyncio.run(app._ocr_lookup_code_by_name(
                 "华夏移动互联灵活配置混合（QDII）")), "002891")
+
+    def test_lookup_prefix_match_truncated_names(self):
+        # 养基宝 truncates every name with …: the lookup resolves
+        # each prefix, preferring the share class the user already
+        # holds / watches.
+        async def _fake_upstream(url, *a, **k):
+            return _FakeUpstreamResp({"Datas": _YANGJIBAO_GLOBAL_ROWS})
+        with patch.object(app, "upstream_get", _fake_upstream):
+            for name, code in [
+                    ("华夏移动互联灵活", "002891"),
+                    ("天弘全球高端制造", "016665"),
+                    ("富国全球科技互联", "022184"),
+                    ("摩根太平洋科技人", "968061"),
+                    ("易方达全球成长精", "012922")]:
+                self.assertEqual(asyncio.run(app._ocr_lookup_code_by_name(
+                    name, _YANGJIBAO_GLOBAL_PREFER)), code)
+
+    def test_lookup_prefix_ambiguous_without_preference(self):
+        # Same prefixes, no holdings / watchlist to break the tie:
+        # share-class ambiguity is never guessed -- only 华夏
+        # resolves, because its candidates differ by currency alone
+        # (RMB wins, like the loose-equality pass).
+        async def _fake_upstream(url, *a, **k):
+            return _FakeUpstreamResp({"Datas": _YANGJIBAO_GLOBAL_ROWS})
+        with patch.object(app, "upstream_get", _fake_upstream):
+            self.assertEqual(asyncio.run(app._ocr_lookup_code_by_name(
+                "华夏移动互联灵活")), "002891")
+            for name in ("天弘全球高端制造", "富国全球科技互联",
+                         "摩根太平洋科技人", "易方达全球成长精"):
+                self.assertIsNone(asyncio.run(
+                    app._ocr_lookup_code_by_name(name)))
+
+    def test_ocr_prefix_match(self):
+        # Rule 1: the official name starts with the OCR prefix.
+        self.assertTrue(app._ocr_prefix_match(
+            "摩根太平洋科技人", "摩根太平洋科技人民币对冲"))
+        self.assertTrue(app._ocr_prefix_match(
+            "易方达全球成长精", "易方达全球成长精选混合(QDII)人民币C"))
+        # Rule 2: >= 6 CJK common prefix, both tails only
+        # qualifier words (display 灵活 vs official 混合).
+        self.assertTrue(app._ocr_prefix_match(
+            "华夏移动互联灵活", "华夏移动互联混合人民币"))
+        self.assertTrue(app._ocr_prefix_match(
+            "华夏移动互联灵活", "华夏移动互联混合美元现汇"))
+        # A different fund sharing the "移动互联" words does not
+        # match: the common prefix is empty.
+        self.assertFalse(app._ocr_prefix_match(
+            "华夏移动互联灵活", "汇添富移动互联股票A"))
+        # Too short a prefix never matches.
+        self.assertFalse(app._ocr_prefix_match(
+            "华夏移动", "华夏移动互联混合人民币"))
+        # A tail carrying real information does not match.
+        self.assertFalse(app._ocr_prefix_match(
+            "华夏移动互联灵活", "华夏移动互联成长混合"))
+        self.assertTrue(app._ocr_tail_explainable("混合人民币"))
+        self.assertTrue(app._ocr_tail_explainable("灵"))
+        self.assertFalse(app._ocr_tail_explainable("对冲"))
 
     def test_ocr_norm_name(self):
         self.assertEqual(app._ocr_norm_name("天弘全球高端制造混合（QDIl）C"),
