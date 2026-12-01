@@ -312,5 +312,64 @@ class HoldingsPageTestCase(unittest.TestCase):
         self.assertIn("持仓与自选独立", self.page)
 
 
+class HoldingsOcrImportTestCase(unittest.TestCase):
+    """Static checks for the holdings screenshot import (2026-12-01):
+    entry button next to 添加持仓, upload + review drawer, per-row
+    editable fields, client-side compression, error copy, batch
+    create reusing POST /api/holdings."""
+
+    def setUp(self):
+        self.page = HTML.read_text(encoding="utf-8")
+        self.js = self.page[self.page.index("<script>"):self.page.index("</script>")]
+        self.readme = (Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8")
+
+    def test_ocr_entry_button_present(self):
+        self.assertIn('id="hold-ocr-btn"', self.page)
+        self.assertIn("截图导入", self.page)
+        row = self.page[self.page.index('id="hold-add-btn"') - 120:self.page.index('id="hold-ocr-btn"') + 40]
+        self.assertIn('class="secondary"', row)
+        self.assertIn('id="hold-add-btn"', row)
+
+    def test_ocr_drawer_and_upload_present(self):
+        for fid in ("hold-ocr-overlay", "hold-ocr-file", "hold-ocr-pick",
+                    "hold-ocr-filename", "hold-ocr-run", "hold-ocr-confirm",
+                    "hold-ocr-rows", "hold-ocr-err", "hold-ocr-result"):
+            self.assertIn(f'id="{fid}"', self.page)
+        self.assertIn('accept="image/*"', self.page)
+        self.assertIn("截图会上传到 OCR.space 识别", self.page)
+
+    def test_ocr_review_table_fields(self):
+        for head in ("基金代码", "基金名称", "持有金额", "持有收益", "持有天数", "分红方式"):
+            self.assertIn(head, self.page)
+        self.assertIn("现金分红", self.page)
+        self.assertIn("红利再投", self.page)
+        self.assertIn("已有持仓", self.js)
+        self.assertIn("hold-ocr-all", self.page)
+
+    def test_ocr_client_compress(self):
+        for token in ("compressOcrImage", "createImageBitmap", "toBlob",
+                      "2000", "0.85", "1048576"):
+            self.assertIn(token, self.js)
+
+    def test_ocr_api_call_and_errors(self):
+        self.assertIn('"/api/holdings/ocr"', self.js)
+        self.assertIn("FormData", self.js)
+        self.assertIn("OCRSPACE_API_KEY", self.js)
+        self.assertIn("没认出基金，请换张清晰的截图", self.js)
+
+    def test_ocr_batch_create_reuses_add_api(self):
+        start = self.js.index("async function confirmHoldOcr")
+        body = self.js[start:self.js.index("async function deleteHoldRecord", start)]
+        self.assertIn('"/api/holdings"', body)
+        for key in ("fund_code", "market_value", "profit", "holding_days", "dividend_mode"):
+            self.assertIn(key, body)
+        self.assertIn("失败行已保留", body)
+
+    def test_ocr_entry_recorded_in_version_notes(self):
+        self.assertIn("截图导入", self.page)
+        v3 = self.readme[self.readme.index("### v3.0.0"):self.readme.index("### v2.1.0")]
+        self.assertIn("截图导入", v3)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -253,6 +253,16 @@
   .dt-times { display: flex; justify-content: space-between; font-size: 11px; color: var(--text-muted); padding-top: 2px; align-items: center; }
   .dt-legend { font-size: 12px; color: var(--text-secondary); display: flex; gap: 14px; flex-wrap: wrap; margin: 4px 0 6px; align-items: center; }
   .dt-table { max-height: 320px; overflow-y: auto; margin-top: 8px; }
+  /* holdings OCR import review table (v3.0.0): cell widths only; inputs
+     keep the site 44px height, the table scrolls sideways on narrow
+     screens instead of shrinking touch targets. */
+  .ocr-table th, .ocr-table td { text-align: left; }
+  .ocr-table input { width: 104px; margin: 0; }
+  .ocr-table input.ocr-code { width: 88px; }
+  .ocr-table input.ocr-days { width: 64px; }
+  .ocr-table input[type="checkbox"] { width: auto; min-height: 0; height: auto; margin: 0; }
+  .ocr-table select { width: 108px; margin: 0; }
+  .ocr-table .ocr-name { display: inline-block; max-width: 130px; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
   .dt-row { display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13px; color: var(--text-primary); align-items: center; }
   .dt-row .dt-chg { font-variant-numeric: tabular-nums; }
   .dt-bar-row { display: flex; align-items: center; gap: 8px; padding: 8px 0; font-size: 13px; }
@@ -533,7 +543,7 @@
         <div class="cat-bar" id="hold-cat-bar"><div class="cat-pills" id="hold-cat-pills"></div><button class="cat-edit-btn icon-btn" id="hold-cat-edit-btn" title="编辑分类" aria-label="编辑分类"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><circle cx="9" cy="6" r="2" fill="#F3F4F6"/><line x1="4" y1="12" x2="20" y2="12"/><circle cx="15" cy="12" r="2" fill="#F3F4F6"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="7" cy="18" r="2" fill="#F3F4F6"/></svg></button></div>
         <div id="hold-groups"></div>
         <div class="empty-state" id="hold-empty" style="display:none">还没有持仓，添加后可在这里查看收益。<div style="margin-top:12px"><button class="btn-primary" id="hold-empty-add-btn">添加持仓</button></div></div>
-        <button class="cat-add-btn" id="hold-add-btn">＋ 添加持仓</button>
+        <div class="row" style="margin-top:10px; gap:6px"><button class="cat-add-btn" id="hold-add-btn" style="flex:1; width:auto; margin-top:0">＋ 添加持仓</button><button class="secondary" id="hold-ocr-btn" style="flex:1">截图导入</button></div>
         <div class="err" id="hold-err"></div>
       </div>
     </div>
@@ -862,7 +872,7 @@
         <div class="admin-subtabs"><button class="tab-btn evo-tab" data-evo-tab="algo">TrueNAV算法演变</button><button class="tab-btn evo-tab active" data-evo-tab="soft">软件版本演变</button></div>
         <h3>软件版本演变</h3>
         <div class="evo-soft">
-                    <div class="es-row"><div class="es-ver">v3.0.0</div><div class="es-main"><div class="es-date">2026-12-01</div><div class="es-desc">新增基金持仓管理，按金额、收益、天数录入，自动算份额与盈亏；新增持仓分类筛选，卡片右上角可修改或删除持仓；优化持仓与自选独立，持仓无需加入自选；优化每只基金可选现金分红或红利再投；新增版本更新提示，发布新版本后底部弹出刷新入口</div></div></div>
+                    <div class="es-row"><div class="es-ver">v3.0.0</div><div class="es-main"><div class="es-date">2026-12-01</div><div class="es-desc">新增基金持仓管理，按金额、收益、天数录入，自动算份额与盈亏；新增持仓分类筛选，卡片右上角可修改或删除持仓；优化持仓与自选独立，持仓无需加入自选；优化每只基金可选现金分红或红利再投；新增版本更新提示，发布新版本后底部弹出刷新入口；新增持仓截图导入，上传截图识别后核对导入</div></div></div>
 <div class="es-row"><div class="es-ver">v2.1.0</div><div class="es-main"><div class="es-date">2026-11-28</div><div class="es-desc">新增估值页分类管理，胶囊筛选、改名排序、快速添加自选；优化设置页与管理页：账户、备份、通知、日志、系统状态分开展示；优化首屏：开盘前预热估值，昨日缓存先显示并提示更新中；优化空曲线提示，美股未开盘显示今晚更新；优化全站样式统一，按钮、卡片、间距按同一规范</div></div></div>
 <div class="es-row"><div class="es-ver">v2.0.0</div><div class="es-main"><div class="es-date">2026-11-27</div><div class="es-desc">优化估值与曲线加载速度，预热更快，多人同时打开更稳</div></div></div>
 <div class="es-row"><div class="es-ver">v1.6.9</div><div class="es-main"><div class="es-date">2026-11-27</div><div class="es-desc">新增节假日表，休市日显示休市、无估值；优化首屏：卡片先出，曲线随后补；优化债券估值按子类型选代理标的；调整自动备份时间到每天凌晨 1 点</div></div></div>
@@ -924,6 +934,28 @@
     <div class="hold-field"><span class="muted">分红方式</span><select class="select" id="hold-add-div-sel"><option value="cash">现金分红</option><option value="reinvest">红利再投</option></select></div>
     <div class="err" id="hold-add-err"></div>
     <div class="row" style="margin-top:12px"><button class="btn-primary" id="hold-add-save">保存</button><button class="secondary" id="hold-add-cancel">取消</button></div>
+  </div>
+</div>
+<div class="cat-overlay" id="hold-ocr-overlay" style="display:none">
+  <div class="cat-drawer" role="dialog" aria-label="截图导入">
+    <div class="cat-drawer-head"><h3 style="margin:0">截图导入</h3><button class="tertiary" id="hold-ocr-close" aria-label="关闭">✕</button></div>
+    <div class="muted" style="margin-top:8px">截图会上传到 OCR.space 识别，识别结果请逐行核对后再导入。</div>
+    <div id="hold-ocr-step1">
+      <div class="row" style="margin-top:12px"><input type="file" id="hold-ocr-file" accept="image/*" style="display:none"><button class="secondary" id="hold-ocr-pick">选择截图</button><span class="muted" id="hold-ocr-filename">未选择图片</span></div>
+      <div class="row" style="margin-top:12px"><button class="btn-primary" id="hold-ocr-run">开始识别</button><button class="secondary" id="hold-ocr-cancel">取消</button></div>
+    </div>
+    <div id="hold-ocr-review" style="display:none">
+      <div class="dt-table" style="overflow-x:auto">
+        <table class="ocr-table">
+          <thead><tr><th><input type="checkbox" id="hold-ocr-all" checked></th><th>基金代码</th><th>基金名称</th><th>持有金额（元）</th><th>持有收益（元）</th><th>持有天数</th><th>分红方式</th><th></th></tr></thead>
+          <tbody id="hold-ocr-rows"></tbody>
+        </table>
+      </div>
+      <div class="muted" id="hold-ocr-count" style="margin-top:8px"></div>
+      <div class="row" style="margin-top:12px"><button class="btn-primary" id="hold-ocr-confirm">确认导入</button><button class="secondary" id="hold-ocr-cancel2">取消</button></div>
+    </div>
+    <div class="err" id="hold-ocr-err"></div>
+    <div class="muted" id="hold-ocr-result"></div>
   </div>
 </div>
 <div class="cat-overlay" id="hold-detail-overlay" style="display:none">
@@ -3272,6 +3304,33 @@ $("hold-detail-overlay").addEventListener("click", e => { if (e.target === $("ho
 $("hold-add-btn").onclick = () => openHoldAdd("add");
 $("hold-empty-add-btn").onclick = () => openHoldAdd("add");
 $("hold-add-save").onclick = saveHoldAdd;
+$("hold-ocr-btn").onclick = openHoldOcr;
+$("hold-ocr-close").onclick = closeHoldOcr;
+$("hold-ocr-cancel").onclick = closeHoldOcr;
+$("hold-ocr-cancel2").onclick = closeHoldOcr;
+$("hold-ocr-overlay").addEventListener("click", e => { if (e.target === $("hold-ocr-overlay")) closeHoldOcr(); });
+$("hold-ocr-pick").onclick = () => $("hold-ocr-file").click();
+$("hold-ocr-file").onchange = e => { const f = e.target.files && e.target.files[0]; $("hold-ocr-filename").textContent = f ? f.name : "未选择图片"; };
+$("hold-ocr-run").onclick = runHoldOcr;
+$("hold-ocr-confirm").onclick = confirmHoldOcr;
+$("hold-ocr-all").onchange = e => { holdOcrRows.forEach(r => { if (!r.done && !r.has_holdings) r.checked = e.target.checked; }); renderHoldOcrRows(); };
+$("hold-ocr-rows").addEventListener("change", e => {
+  const t = e.target;
+  if (t.dataset.ocrCheck != null) {
+    const r = holdOcrRows[Number(t.dataset.ocrCheck)];
+    if (r) { r.checked = t.checked; syncHoldOcrAll(); updateHoldOcrCount(); }
+    return;
+  }
+  const r = holdOcrRows[Number(t.dataset.ocrIdx)];
+  if (!r || !t.dataset.ocrField) return;
+  r[t.dataset.ocrField] = t.value;
+});
+$("hold-ocr-rows").addEventListener("click", e => {
+  const b = e.target.closest("[data-ocr-del]");
+  if (!b) return;
+  holdOcrRows.splice(Number(b.dataset.ocrDel), 1);
+  renderHoldOcrRows();
+});
 async function saveHoldAdd() {
   const err = $("hold-add-err"); err.textContent = "";
   if (!holdAddFund) { err.textContent = "请先搜索并选择一只基金"; return; }
@@ -3300,6 +3359,140 @@ async function saveHoldAdd() {
     else if (holdDetailCode) { const f = (holdingsData.funds || []).find(x => x.fund_code === holdDetailCode); if (f) openHoldDetail(holdDetailCode); else closeHoldDetail(); }
   } catch (e) { err.textContent = e.message; }
   finally { btn.disabled = false; }
+}
+/* ---- holdings screenshot import (v3.0.0): upload -> OCR.space via
+   POST /api/holdings/ocr -> review table -> batch create with the same
+   POST /api/holdings as the manual add drawer. Nothing is created
+   until the user confirms in the review table. ---- */
+let holdOcrRows = [];
+let holdOcrBusy = false;
+function openHoldOcr() {
+  closeHoldDetail();
+  holdOcrRows = [];
+  $("hold-ocr-file").value = "";
+  $("hold-ocr-filename").textContent = "未选择图片";
+  $("hold-ocr-err").textContent = "";
+  $("hold-ocr-result").textContent = "";
+  $("hold-ocr-step1").style.display = "";
+  $("hold-ocr-review").style.display = "none";
+  $("hold-ocr-overlay").style.display = "";
+}
+function closeHoldOcr() { $("hold-ocr-overlay").style.display = "none"; }
+async function compressOcrImage(file) {
+  // OCR.space free tier caps a file at 1MB: shrink the screenshot on
+  // a canvas (JPEG 0.85, long side <= 2000px) before upload.
+  const MAX_SIDE = 2000, MAX_BYTES = 1048576;
+  let img;
+  try { img = await createImageBitmap(file); }
+  catch (e) {
+    img = await new Promise((resolve, reject) => {
+      const im = new Image();
+      im.onload = () => resolve(im);
+      im.onerror = () => reject(new Error("无法读取这张图片，请换一张 PNG 或 JPG 截图"));
+      im.src = URL.createObjectURL(file);
+    });
+  }
+  const w = img.width || 0, h = img.height || 0;
+  if (!w || !h) throw new Error("无法读取这张图片，请换一张 PNG 或 JPG 截图");
+  let scale = Math.min(1, MAX_SIDE / Math.max(w, h));
+  let quality = 0.85, blob = null;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const cw = Math.max(1, Math.round(w * scale)), ch = Math.max(1, Math.round(h * scale));
+    const cv = document.createElement("canvas");
+    cv.width = cw; cv.height = ch;
+    cv.getContext("2d").drawImage(img, 0, 0, cw, ch);
+    blob = await new Promise(res => cv.toBlob(res, "image/jpeg", quality));
+    if (!blob) throw new Error("图片压缩失败，请换一张截图再试");
+    if (blob.size <= MAX_BYTES) return blob;
+    if (quality > 0.4) quality -= 0.15; else scale *= 0.7;
+  }
+  throw new Error("图片太大（上限 1MB），请换张小一点的截图");
+}
+async function runHoldOcr() {
+  const err = $("hold-ocr-err"); err.textContent = "";
+  const file = $("hold-ocr-file").files && $("hold-ocr-file").files[0];
+  if (!file) { err.textContent = "请先选择一张截图"; return; }
+  if (holdOcrBusy) return; holdOcrBusy = true;
+  const btn = $("hold-ocr-run"); btn.disabled = true; btn.textContent = "识别中…";
+  try {
+    const blob = await compressOcrImage(file);
+    const fd = new FormData();
+    fd.append("file", blob, "screenshot.jpg");
+    const r = await fetch("/api/holdings/ocr", { method: "POST", body: fd });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      if (r.status === 503) throw new Error("未配置 OCR 识别服务，请在服务器环境文件里配置 OCRSPACE_API_KEY");
+      throw new Error(data.detail || ("识别失败 " + r.status));
+    }
+    const funds = data.funds || [];
+    if (!funds.length) { err.textContent = "没认出基金，请换张清晰的截图"; return; }
+    holdOcrRows = funds.map(f => ({ code: f.fund_code, name: f.name || "", amount: f.amount, profit: f.profit || "0", days: "0", div: "cash", has_holdings: !!f.has_holdings, checked: !f.has_holdings, done: false, error: "" }));
+    renderHoldOcrRows();
+    $("hold-ocr-step1").style.display = "none";
+    $("hold-ocr-review").style.display = "";
+    $("hold-ocr-result").textContent = "共识别出 " + funds.length + " 只基金，请逐行核对。";
+  } catch (e) { err.textContent = e.message; }
+  finally { holdOcrBusy = false; btn.disabled = false; btn.textContent = "开始识别"; }
+}
+function syncHoldOcrAll() {
+  const all = $("hold-ocr-all");
+  const eligible = holdOcrRows.filter(r => !r.done && !r.has_holdings);
+  all.checked = eligible.length > 0 && eligible.every(r => r.checked);
+  all.disabled = eligible.length === 0;
+}
+function updateHoldOcrCount() {
+  const sel = holdOcrRows.filter(r => r.checked && !r.done).length;
+  $("hold-ocr-count").textContent = "已选 " + sel + " 只 · 共 " + holdOcrRows.length + " 只";
+}
+function renderHoldOcrRows() {
+  let html = "";
+  holdOcrRows.forEach((r, i) => {
+    const badges = (r.has_holdings ? '<span class="badge">已有持仓</span>' : "") + (r.done ? '<span class="badge success">已导入</span>' : "");
+    const dis = r.done ? " disabled" : "";
+    html += `<tr><td><input type="checkbox" data-ocr-check="${i}"${r.checked ? " checked" : ""}${(r.done || r.has_holdings) ? " disabled" : ""}></td>`
+      + `<td><input class="ocr-code" data-ocr-idx="${i}" data-ocr-field="code" value="${esc(r.code)}"${dis}></td>`
+      + `<td><span class="ocr-name" title="${esc(r.name)}">${esc(r.name)}</span> ${badges}</td>`
+      + `<td><input class="ocr-amount" data-ocr-idx="${i}" data-ocr-field="amount" value="${esc(r.amount)}"${dis}></td>`
+      + `<td><input class="ocr-profit" data-ocr-idx="${i}" data-ocr-field="profit" value="${esc(r.profit)}"${dis}></td>`
+      + `<td><input class="ocr-days" data-ocr-idx="${i}" data-ocr-field="days" value="${esc(r.days)}"${dis}></td>`
+      + `<td><select class="select ocr-div" data-ocr-idx="${i}" data-ocr-field="div"${dis}><option value="cash"${r.div === "cash" ? " selected" : ""}>现金分红</option><option value="reinvest"${r.div === "reinvest" ? " selected" : ""}>红利再投</option></select></td>`
+      + `<td><button class="btn-tertiary" data-ocr-del="${i}"${r.done ? " disabled" : ""}>删除</button></td></tr>`;
+    if (r.error) html += `<tr><td colspan="8" class="err">${esc(r.error)}</td></tr>`;
+  });
+  $("hold-ocr-rows").innerHTML = html;
+  syncHoldOcrAll();
+  updateHoldOcrCount();
+}
+async function confirmHoldOcr() {
+  const err = $("hold-ocr-err"); err.textContent = "";
+  const rows = holdOcrRows.map((r, i) => ({ ...r, i })).filter(r => r.checked && !r.done);
+  if (!rows.length) { err.textContent = "请先勾选要导入的基金"; return; }
+  for (const r of rows) {
+    if (!/^\d{6}$/.test(r.code)) { err.textContent = "第 " + (r.i + 1) + " 行基金代码须为 6 位数字"; return; }
+    if (!/^\d+(\.\d{1,2})?$/.test(r.amount) || Number(r.amount) <= 0) { err.textContent = "第 " + (r.i + 1) + " 行持有金额须大于 0 的金额"; return; }
+    if (!/^-?\d+(\.\d{1,2})?$/.test(r.profit)) { err.textContent = "第 " + (r.i + 1) + " 行持有收益须为金额（亏损填负数）"; return; }
+    if (!/^\d+$/.test(r.days) || Number(r.days) > 36500) { err.textContent = "第 " + (r.i + 1) + " 行持有时间须为 0–36500 天的整数"; return; }
+  }
+  if (holdOcrBusy) return; holdOcrBusy = true;
+  const btn = $("hold-ocr-confirm"); btn.disabled = true; btn.textContent = "导入中…";
+  let okN = 0, failN = 0;
+  try {
+    for (const r of rows) {
+      try {
+        await api("/api/holdings", { method: "POST", body: JSON.stringify({ fund_code: r.code, market_value: r.amount, profit: r.profit, holding_days: r.days, dividend_mode: r.div }) });
+        r.done = true; r.checked = false; r.error = ""; okN++;
+      } catch (e) { r.error = e.message; failN++; }
+    }
+    renderHoldOcrRows();
+    await loadHoldings();
+    if (failN === 0) {
+      showToast("已导入 " + okN + " 只基金");
+      closeHoldOcr();
+    } else {
+      $("hold-ocr-result").textContent = "成功导入 " + okN + " 只，失败 " + failN + " 只，失败行已保留，可修改后重试。";
+      showToast("成功 " + okN + " 只，失败 " + failN + " 只");
+    }
+  } finally { holdOcrBusy = false; btn.disabled = false; btn.textContent = "确认导入"; }
 }
 async function deleteHoldRecord(id) {
   const ok = await showConfirmModal({ title: "删除买入记录", body: "删除这条买入记录？删除后该基金的持有份额与成本会相应减少。", confirmText: "删除", danger: true });

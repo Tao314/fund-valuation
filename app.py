@@ -68,6 +68,15 @@ if PREWARM_PER_MIN <= 0:
 FUYAO_API_KEY = os.environ.get("FUYAO_API_KEY", "").strip()
 FUYAO_ENABLED = bool(FUYAO_API_KEY)
 FUYAO_BASE = "https://fuyao.aicubes.cn"
+# OCR.space screenshot recognition for holdings import (2026-12-01):
+# POST /api/holdings/ocr sends the uploaded screenshot to OCR.space
+# and parses fund codes / amounts / profits out of the recognized
+# text. The key comes from the environment only (never committed);
+# unset = the endpoint answers 503. Free tier: 25,000 calls/month,
+# 500/day/IP, 1MB per file.
+OCRSPACE_API_KEY = os.environ.get("OCRSPACE_API_KEY", "").strip()
+OCRSPACE_API_URL = "https://api.ocr.space/parse/image"
+OCRSPACE_MAX_FILE_BYTES = 1 * 1024 * 1024  # free-tier per-file limit
 # SMTP config comes from environment variables only (never committed).
 # When SMTP_HOST is empty the app runs in LOG MODE: codes are written to
 # the server log instead of being emailed, so the flow is testable before
@@ -5461,6 +5470,131 @@ def _aggregate_holdings(uid, now=None):
     return funds, summary
 
 
+# --- Holdings screenshot OCR (OCR.space) ---------------------------------
+_OCR_CODE_RE = re.compile(r"(?<!\d)(\d{6})(?!\d)")
+# A money amount: optional sign, optional thousands separators, exactly
+# 2 decimals. The lookarounds keep NAVs (1.2345) and percentages
+# (+2.45%) out: a 2-decimal match must not be followed by another digit
+# or '%', and must not start mid-number.
+_OCR_AMOUNT_RE = re.compile(r"(?<![\d.])([+-]?\d[\d,]*\.\d{2})(?![\d%])")
+_OCR_NAME_LABELS = ("持有金额", "持有收益", "持有市值", "累计收益", "当日收益",
+                    "基金代码", "市值", "份额", "净值", "日涨幅", "涨跌幅", "累计净值")
+_OCR_FULLWIDTH = str.maketrans({"，": ",", "．": ".", "＋": "+", "－": "-"})
+
+
+def _looks_like_image(raw: bytes) -> bool:
+    """True for PNG / JPEG / GIF / BMP / WebP by magic bytes."""
+    if raw[:8] == b"\x89PNG\r\n\x1a\n":
+        return True
+    if raw[:3] == b"\xff\xd8\xff":
+        return True
+    if raw[:6] in (b"GIF87a", b"GIF89a"):
+        return True
+    if raw[:2] == b"BM":
+        return True
+    if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return True
+    return False
+
+
+def _ocr_amounts(line: str):
+    """[(signed, Decimal)] money amounts found on one OCR text line."""
+    out = []
+    for m in _OCR_AMOUNT_RE.finditer(line):
+        tok = m.group(1)
+        try:
+            out.append((tok[0] in "+-", Decimal(tok.replace(",", ""))))
+        except InvalidOperation:
+            continue
+    return out
+
+
+def _ocr_name(line: str) -> str:
+    """Fund name guess from a code line: code, amounts and common
+    labels stripped, the rest collapsed. Tokens that are purely
+    numeric (a NAV like 1.2345, a percentage like +2.45%) are dropped;
+    names that legitimately contain digits (e.g. 沪深300) are kept.
+    May be empty."""
+    s = _OCR_CODE_RE.sub(" ", line)
+    s = _OCR_AMOUNT_RE.sub(" ", s)
+    for lab in _OCR_NAME_LABELS:
+        s = s.replace(lab, " ")
+    s = re.sub(r"[:：·•\-–—|/\\]+", " ", s)
+    words = [w for w in re.split(r"\s+", s)
+             if w and not re.fullmatch(r"[+-]?[\d,]*\.?\d+%?", w)]
+    return " ".join(words)
+
+
+def _parse_ocr_holdings(text: str):
+    """(funds, ignored) parsed out of OCR.space recognized text.
+
+    One fund per 6-digit code: the block for a code runs from its line
+    until the next code's line (amounts may sit on the same line or
+    the lines below it, e.g. Alipay-style lists). Inside a block the
+    largest unsigned amount is the holding amount, the first signed
+    amount (+/-) is the holding profit, missing profit defaults to
+    "0". Codes with no amount in their block (or on the line directly
+    above it) and duplicate codes are dropped and counted in
+    ``ignored``. Names come from the code line with numbers stripped.
+    """
+    lines = (text or "").translate(_OCR_FULLWIDTH).splitlines()
+    occurrences = []  # (line_idx, code) in document order
+    for i, line in enumerate(lines):
+        for m in _OCR_CODE_RE.finditer(line):
+            occurrences.append((i, m.group(1)))
+    funds, seen, ignored = [], set(), 0
+    for pos, (li, code) in enumerate(occurrences):
+        if code in seen:
+            ignored += 1
+            continue
+        end = occurrences[pos + 1][0] if pos + 1 < len(occurrences) else len(lines)
+        if end <= li:
+            end = li + 1
+        amounts = []
+        for ln in lines[li:end]:
+            amounts.extend(_ocr_amounts(ln))
+        if not amounts and li > 0 and not _OCR_CODE_RE.search(lines[li - 1]):
+            amounts.extend(_ocr_amounts(lines[li - 1]))
+        unsigned = [v for signed, v in amounts if not signed]
+        if not unsigned:
+            ignored += 1
+            continue
+        signed = [v for signed, v in amounts if signed]
+        seen.add(code)
+        funds.append({"fund_code": code, "name": _ocr_name(lines[li]),
+                      "amount": _dec_str(max(unsigned)),
+                      "profit": _dec_str(signed[0]) if signed else "0"})
+    return funds, ignored
+
+
+async def _ocrspace_text(raw: bytes, filename: str, content_type: str) -> str:
+    """Recognized text for an image via OCR.space, or 502 when the
+    service errors / times out. Callers only ever see a short Chinese
+    message, never the raw upstream error."""
+    try:
+        resp = await _http_client().post(
+            OCRSPACE_API_URL,
+            data={"apikey": OCRSPACE_API_KEY, "language": "chs",
+                  "OCREngine": "2", "isOverlayRequired": "false"},
+            files={"file": (filename or "upload.png", raw,
+                            content_type or "application/octet-stream")},
+            timeout=30.0)
+    except httpx.HTTPError:
+        raise HTTPException(502, "识别服务暂时不可用，请稍后再试")
+    if resp.status_code != 200:
+        raise HTTPException(502, "识别服务暂时不可用，请稍后再试")
+    try:
+        payload = resp.json()
+    except ValueError:
+        raise HTTPException(502, "识别服务返回异常，请稍后再试")
+    if payload.get("IsErroredOnProcessing"):
+        raise HTTPException(502, "识别失败，请换一张更清晰的截图再试")
+    results = payload.get("ParsedResults") or []
+    if not results:
+        return ""
+    return results[0].get("ParsedText") or ""
+
+
 @app.get("/api/holdings")
 async def get_holdings(session: Optional[str] = Cookie(default=None)):
     uid = current_user_id(session)
@@ -5544,6 +5678,44 @@ async def add_holding(body: AddHoldingBody, session: Optional[str] = Cookie(defa
             "shares": None if pending else shares, "shares_pending": pending,
             "cost_amount": cost_s,
             "buy_date": buy_date, "nav_type": nav_type, "dividend_mode": mode}
+
+
+@app.post("/api/holdings/ocr")
+async def ocr_holdings(file: UploadFile = File(...),
+                       session: Optional[str] = Cookie(default=None)):
+    """Recognize funds from a holdings screenshot (OCR.space).
+
+    Upload one screenshot (<= 1MB, the free-tier limit); the response
+    lists the funds found (fund_code / name / amount / profit as
+    strings, has_holdings for funds already held) for the frontend
+    review table — nothing is created here, batch creation reuses
+    POST /api/holdings. Codes are only checked for the 6-digit shape,
+    never for existence, like every other holdings input; this path
+    never triggers a valuation cold compute.
+    """
+    uid = current_user_id(session)
+    if not OCRSPACE_API_KEY:
+        raise HTTPException(503, "未配置 OCR 识别服务，请联系管理员")
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(400, "图片文件为空")
+    if len(raw) > OCRSPACE_MAX_FILE_BYTES:
+        raise HTTPException(400, "图片过大（上限 1MB）")
+    if not _looks_like_image(raw):
+        raise HTTPException(400, "不是有效的图片文件")
+    text = await _ocrspace_text(raw, file.filename or "upload.png",
+                                file.content_type or "")
+    funds, ignored = _parse_ocr_holdings(text)
+    held = set()
+    if funds:
+        with db() as conn:
+            q = ("SELECT fund_code FROM user_holdings WHERE user_id=? "
+                 "AND fund_code IN (%s)" % ",".join("?" * len(funds)))
+            held = {r["fund_code"] for r in conn.execute(
+                q, (uid, *[f["fund_code"] for f in funds])).fetchall()}
+    for f in funds:
+        f["has_holdings"] = f["fund_code"] in held
+    return {"funds": funds, "ignored": ignored}
 
 
 @app.put("/api/holdings/{holding_id}")
