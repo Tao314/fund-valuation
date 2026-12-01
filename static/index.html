@@ -3120,6 +3120,12 @@ function openHoldAdd(mode, code, recordId) {
     $("hold-add-amount").value = ""; $("hold-add-profit").value = ""; $("hold-add-days").value = "";
   }
   syncHoldAddDivSel();
+  // Edit opens from the detail drawer: close it first so only one
+  // drawer is ever on screen (both share .cat-overlay z-index 60 and
+  // the detail overlay is later in the DOM, so it would cover this one).
+  // closeHoldDetail() also clears holdDetailCode, so save/cancel lands
+  // back on the holdings list instead of reopening the detail drawer.
+  if (mode === "edit") closeHoldDetail();
   $("hold-add-overlay").style.display = "";
 }
 function closeHoldAdd() { $("hold-add-overlay").style.display = "none"; }

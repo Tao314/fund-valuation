@@ -68,6 +68,25 @@ class HoldingsPageTestCase(unittest.TestCase):
         self.assertIn('method: "PUT"', self.js)
         self.assertIn("dividend_mode: divMode", self.js)
 
+    def test_edit_opens_alone_detail_closed(self):
+        # The edit drawer opens from the detail drawer; both share
+        # .cat-overlay z-index 60 and the detail overlay is later in
+        # the DOM, so openHoldAdd('edit') must close the detail drawer
+        # first (after the missing-record guard) and only then show
+        # the edit overlay. closeHoldDetail() clears holdDetailCode,
+        # so save/cancel lands back on the holdings list instead of
+        # reopening the detail drawer (saveHoldAdd only reopens when
+        # holdDetailCode / holdAddReturnCode is set).
+        start = self.js.index("function openHoldAdd")
+        body = self.js[start:self.js.index("function closeHoldAdd", start)]
+        self.assertIn('if (mode === "edit") closeHoldDetail();', body)
+        self.assertLess(body.index("if (!f || !r) return;"),
+                        body.index("closeHoldDetail();"))
+        self.assertLess(body.index("closeHoldDetail();"),
+                        body.index('\"hold-add-overlay\").style.display = \"\";'))
+        save = self.js[self.js.index("async function saveHoldAdd"):]
+        self.assertIn("else if (holdDetailCode)", save)
+
     def test_drawer_markup_once(self):
         # Drawers share .cat-drawer and are identified by aria-label.
         self.assertEqual(self._count('aria-label="添加持仓"'), 1)
