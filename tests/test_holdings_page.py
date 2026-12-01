@@ -94,6 +94,153 @@ class HoldingsPageTestCase(unittest.TestCase):
         self.assertEqual(self._count('id="hold-add-div-sel"'), 1)
         self.assertEqual(self._count('id="hold-div-sel"'), 1)
 
+
+    # -- category capsule bar (valuation-style, 2026-12-01) --------------
+    def test_hold_cat_bar_present(self):
+        self.assertIn('id="hold-cat-bar"', self.page)
+        self.assertIn('class="cat-bar" id="hold-cat-bar"', self.page)
+        self.assertIn('id="hold-cat-pills"', self.page)
+        self.assertIn('class="cat-pills" id="hold-cat-pills"', self.page)
+        self.assertIn('id="hold-cat-edit-btn"', self.page)
+        self.assertIn('class="cat-edit-btn icon-btn" id="hold-cat-edit-btn"', self.page)
+        self.assertIn('aria-label="编辑分类"', self.page)
+        # the sliders button reuses the valuation bar's exact svg
+        # (the generic svg opening also matches a third icon elsewhere,
+        # so count the sliders-specific circle + the two edit buttons)
+        self.assertEqual(self._count('circle cx="9" cy="6" r="2" fill="#F3F4F6"'), 2)
+        self.assertEqual(self._count('class="cat-edit-btn icon-btn"'), 2)
+
+    def test_hold_cat_counts_from_group_id(self):
+        # counts are holdings funds per category (group_id, not watchlist
+        # category); order follows the backend sort (first occurrence);
+        # 未分组 pill only when some holding has no group_id.
+        body = self.js[self.js.index("function renderHoldCatBar"):self.js.index('addEventListener("click"', self.js.index("function renderHoldCatBar"))]
+        self.assertIn("const c = f.group_id ||", body)
+        self.assertIn('if (c) { if (!counts[c]) order.push(c);', body)
+        self.assertIn('if (uncat) h += pill("", "未分组", uncat);', body)
+        self.assertIn('pill(null, "全部", total);', body)
+        self.assertIn('class="cat-pill', body)
+        self.assertIn('<span class="n">', body)
+        self.assertIn('"__ALL__"', body)
+
+    def test_hold_cat_filter_applies_before_grouping(self):
+        # renderHoldings renders the bar, then filters funds by
+        # holdActiveCat before building groups; summary above stays
+        # global and the grouped list never shows filtered-out groups.
+        start = self.js.index("function renderHoldings(data)")
+        body = self.js[start:self.js.index("function toggleHoldGroup", start)]
+        self.assertIn("renderHoldCatBar(data);", body)
+        self.assertIn('const visible = holdActiveCat === null ? funds : funds.filter(f => (f.group_id || "") === holdActiveCat);', body)
+        self.assertLess(body.index("renderHoldCatBar(data);"),
+                        body.index("const visible ="))
+        self.assertLess(body.index("const visible ="),
+                        body.index("visible.forEach(f =>"))
+        self.assertIn('$("hold-sum-total").textContent', body)
+
+    def test_hold_cat_state_separate_from_valuation(self):
+        # holdings filter has its own state + storage key; tapping a
+        # holdings pill must not touch the valuation activeCat, and
+        # re-render is local (no refetch).
+        self.assertIn("fv-hold-active-cat:", self.js)
+        self.assertIn("let holdActiveCat = null;", self.js)
+        start = self.js.index('addEventListener("click", e => {', self.js.index("function renderHoldCatBar"))
+        body = self.js[start:self.js.index('("hold-cat-edit-btn")', start)]
+        self.assertIn("holdActiveCat = k ===", body)
+        self.assertNotIn("activeCat =", body)
+        self.assertIn("renderHoldings(holdingsData);", body)
+        self.assertNotIn("loadHoldings()", body)
+
+    def test_hold_cat_edit_opens_shared_drawer(self):
+        # one shared category editor drawer (same overlay as valuation);
+        # no second drawer markup, no copied management logic.
+        self.assertIn('$("hold-cat-edit-btn").onclick = openCatDrawer;', self.js)
+        self.assertEqual(self._count('id="cat-overlay"'), 1)
+        # aria-label="编辑分类" is on both edit buttons + the one drawer
+        # dialog; the drawer itself must still be exactly one.
+        self.assertEqual(self._count('aria-label="编辑分类"'), 3)
+        self.assertEqual(self._count('<div class="cat-drawer" role="dialog" aria-label="编辑分类">'), 1)
+        self.assertEqual(self._count("function openCatDrawer"), 1)
+
+    def test_hold_cat_bar_hidden_when_empty(self):
+        start = self.js.index("function renderHoldings(data)")
+        body = self.js[start:self.js.index("function toggleHoldGroup", start)]
+        self.assertIn('$("hold-cat-bar").style.display = "none";', body)
+        self.assertIn('$("hold-cat-bar").style.display = "";', body)
+
+    def test_hold_cat_save_remap_and_refresh(self):
+        # saving categories remaps the holdings filter on rename
+        # (deleted -> 全部) and reloads holdings when the page is open,
+        # so groups/counts follow the edited categories at once.
+        start = self.js.index('("cat-save-btn").onclick')
+        body = self.js[start:self.js.index("function sortedItems", start)]
+        self.assertIn("holdActiveCat = kept ? kept.name : null;", body)
+        self.assertIn("saveHoldActiveCat();", body)
+        self.assertIn('if ($("view-holdings").style.display !== "none") await loadHoldings();', body)
+        self.assertLess(body.index("await loadEstimates();"),
+                        body.index("await loadHoldings();"))
+
+    # -- card gear menu (modify / delete, 2026-12-01) -----------------
+    def test_hold_card_gear_menu_present(self):
+        # every holdings card has a gear at top-right (inside .fc-head)
+        # that toggles a small menu with 修改 / 删除; the gear click
+        # must not bubble to the card (which opens the detail drawer).
+        body = self.js[self.js.index("function holdCardHtml"):self.js.index("let holdDetailCode")]
+        self.assertIn('class="fund-card hold-card"', body)
+        self.assertIn('class="icon-btn hold-gear"', body)
+        self.assertIn('aria-label="设置"', body)
+        self.assertIn("toggleHoldMenu(this)", body)
+        self.assertIn("event.stopPropagation(); toggleHoldMenu", body)
+        self.assertIn('class="hold-menu"', body)
+        self.assertIn("holdMenuEdit(", body)
+        self.assertIn("deleteHoldFund(", body)
+        self.assertIn("修改", body)
+        self.assertIn("删除", body)
+        # gear reuses the header settings svg (Feather, stroke 2.2)
+        self.assertIn('<circle cx="12" cy="12" r="3"/>', body)
+        # menu items must not bubble to the card either
+        self.assertIn("event.stopPropagation(); holdMenuEdit(", body)
+        self.assertIn("event.stopPropagation(); deleteHoldFund(", body)
+
+    def test_hold_menu_toggle_single_open(self):
+        start = self.js.index("function toggleHoldMenu")
+        body = self.js[start:self.js.index("function holdMenuEdit", start)]
+        self.assertIn("closeHoldMenus();", body)
+        self.assertIn('menu.classList.add("open")', body)
+        self.assertIn('menu.classList.contains("open")', body)
+        # outside click / scroll closes the menu
+        self.assertIn('!e.target.closest(".hold-menu")', self.js)
+        self.assertIn('!e.target.closest(".hold-gear")', self.js)
+        self.assertIn('window.addEventListener("scroll", closeHoldMenus, true);', self.js)
+
+    def test_hold_menu_css(self):
+        css = self.page[:self.page.index("<script>")]
+        self.assertIn(".hold-card { position: relative; }", css)
+        self.assertIn(".hold-menu { position: absolute; top: 52px; right: 12px;", css)
+        self.assertIn(".hold-menu.open { display: block; }", css)
+        self.assertIn(".hold-menu-del { color: var(--danger); }", css)
+        # menu items reuse .btn-tertiary (no new button style)
+        self.assertIn(".hold-menu .btn-tertiary { display: block; width: 100%; text-align: left; }", css)
+
+    def test_hold_menu_edit_opens_edit_drawer(self):
+        start = self.js.index("function holdMenuEdit")
+        body = self.js[start:self.js.index("async function deleteHoldFund", start)]
+        self.assertIn('openHoldAdd("edit", code, f.records[0].id);', body)
+        self.assertIn("closeHoldMenus();", body)
+        self.assertIn("if (!f || !f.records || !f.records.length) return;", body)
+
+    def test_hold_menu_delete_whole_fund(self):
+        start = self.js.index("async function deleteHoldFund")
+        body = self.js[start:self.js.index('document.addEventListener("click"', start)]
+        # danger confirm first, then delete every record of the fund
+        # through the existing per-record endpoint, then reload (which
+        # re-renders the list and the capsule counts).
+        self.assertIn('showConfirmModal({ title: "删除持仓"', body)
+        self.assertIn("danger: true", body)
+        self.assertIn("全部持仓记录", body)
+        self.assertIn('await api("/api/holdings/" + r.id, { method: "DELETE" });', body)
+        self.assertIn("await loadHoldings();", body)
+        self.assertIn('showToast("已删除")', body)
+
     # -- evolution page -------------------------------------------------
     def test_evolution_entry_records_rework(self):
         self.assertIn("金额/收益/天数", self.page)
