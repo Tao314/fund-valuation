@@ -267,6 +267,10 @@ def init_db():
         CREATE TABLE IF NOT EXISTS market_cn_turnover(
             date TEXT PRIMARY KEY,
             amount_yi REAL NOT NULL);
+        CREATE TABLE IF NOT EXISTS market_us_series(
+            date TEXT PRIMARY KEY,
+            vxn REAL NOT NULL,
+            ndx REAL NOT NULL);
         CREATE TABLE IF NOT EXISTS prewarm_queue(
             fund_code TEXT PRIMARY KEY,
             status TEXT NOT NULL DEFAULT 'pending',
@@ -7889,6 +7893,71 @@ async def _fetch_yahoo_daily_closes(secid: str, days: int = 240) -> dict:
 # ---- Market page: US (VXN + Nasdaq-100), 2026-12-02 ----
 _MARKET_US_TTL = 3600  # daily lines change once a day; 1h is plenty
 _MARKET_US_CACHE = {"payload": None, "fetched_at": 0.0}
+_MARKET_US_SEED = BASE_DIR / "data" / "market_us_seed.json"
+
+
+def _market_us_load_series():
+    """(dates, vxn, ndx) of 1y daily closes from market_us_series;
+    seeds from the bundled Yahoo series (2025-12-02 to 2026-12-01) when
+    the table is empty. Sync: call via to_thread."""
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT date, vxn, ndx FROM market_us_series ORDER BY date").fetchall()
+        if not rows:
+            try:
+                seed = json.loads(_MARKET_US_SEED.read_text())
+            except Exception:
+                seed = []
+            if seed:
+                conn.executemany(
+                    "INSERT OR IGNORE INTO market_us_series(date, vxn, ndx) VALUES(?,?,?)",
+                    [(r["date"], float(r["vxn"]), float(r["ndx"])) for r in seed])
+                rows = conn.execute(
+                    "SELECT date, vxn, ndx FROM market_us_series ORDER BY date").fetchall()
+    return [r[0] for r in rows], [float(r[1]) for r in rows], [float(r[2]) for r in rows]
+
+
+async def _market_us_refresh_series(dates, vxn, ndx):
+    """Best-effort refresh: fetch both Yahoo 1y series and upsert.
+    Returns (dates, vxn, ndx, fresh): fresh is False when Yahoo failed
+    and the stored series is served stale. Any failure keeps the stored
+    series."""
+    try:
+        fresh_v = await _fetch_yahoo_index_daily("^VXN")
+        fresh_n = await _fetch_yahoo_index_daily("^NDX")
+        if len(fresh_v) < 2 or len(fresh_n) < 2:
+            return dates, vxn, ndx, False
+    except Exception:
+        return dates, vxn, ndx, False
+    merged = dict(zip(dates, zip(vxn, ndx)))
+    for d in sorted(set(fresh_v) & set(fresh_n)):
+        merged[d] = (fresh_v[d], fresh_n[d])
+    items = sorted(merged.items())
+
+    def _upsert():
+        with db() as conn:
+            conn.executemany(
+                "INSERT OR REPLACE INTO market_us_series(date, vxn, ndx) VALUES(?,?,?)",
+                [(d, a, b) for d, (a, b) in items])
+
+    await asyncio.to_thread(_upsert)
+    return ([d for d, _ in items], [a for _, (a, _) in items],
+            [b for _, (_, b) in items], True)
+
+
+def _market_us_build_payload(vxn: dict, ndx: dict) -> dict:
+    """Payload from {date: close} dicts. Raises ValueError when either
+    series is too short."""
+    if len(vxn) < 2 or len(ndx) < 2:
+        raise ValueError("yahoo index series too short")
+    vxn_p = _market_us_series_payload(vxn)
+    ndx_p = _market_us_series_payload(ndx)
+    return {
+        "as_of": max(vxn_p["date"], ndx_p["date"]),
+        "vxn": vxn_p, "ndx": ndx_p,
+        "band": _vxn_band(vxn_p["latest"]),
+        "bands": _VXN_BANDS,
+    }
 
 _VXN_BANDS = [
     {"key": "calm", "label": "平静", "range": "20 以下",
@@ -7968,32 +8037,34 @@ def _market_us_series_payload(series: dict) -> dict:
 
 
 async def _market_us_payload() -> tuple:
-    """(payload, stale) for /api/market/us. Global cache, 1h TTL; on
-    failure serve the stale payload, and 503 only when nothing was ever
-    fetched. Never triggers a cold compute."""
+    """(payload, stale) for /api/market/us. Global cache, 1h TTL; the
+    1y series is persisted in market_us_series (seeded from the bundled
+    Yahoo series), so a restart never leaves the page empty: on fetch
+    failure the last stored series is served stale, and 503 only when
+    nothing was ever stored. Never triggers a cold compute."""
     now = time.time()
     hit = _MARKET_US_CACHE
     if hit["payload"] is not None and now - hit["fetched_at"] < _MARKET_US_TTL:
         return hit["payload"], False
     try:
-        vxn = await _fetch_yahoo_index_daily("^VXN")
-        ndx = await _fetch_yahoo_index_daily("^NDX")
-        if len(vxn) < 2 or len(ndx) < 2:
-            raise ValueError("yahoo index series too short")
-        vxn_p = _market_us_series_payload(vxn)
-        ndx_p = _market_us_series_payload(ndx)
-        payload = {
-            "as_of": max(vxn_p["date"], ndx_p["date"]),
-            "vxn": vxn_p, "ndx": ndx_p,
-            "band": _vxn_band(vxn_p["latest"]),
-            "bands": _VXN_BANDS,
-        }
-        hit["payload"] = payload
-        hit["fetched_at"] = now
-        return payload, False
+        dates, v, n = await asyncio.to_thread(_market_us_load_series)
+        dates, v, n, fresh = await _market_us_refresh_series(dates, v, n)
+        payload = _market_us_build_payload(dict(zip(dates, v)), dict(zip(dates, n)))
+        if fresh:
+            # Only verified-fresh payloads enter the memory cache; a stale
+            # serve must not be re-reported as fresh within the TTL.
+            hit["payload"] = payload
+            hit["fetched_at"] = now
+        return payload, not fresh
     except Exception:
         if hit["payload"] is not None:
             return hit["payload"], True
+        try:
+            dates, v, n = await asyncio.to_thread(_market_us_load_series)
+            payload = _market_us_build_payload(dict(zip(dates, v)), dict(zip(dates, n)))
+            return payload, True
+        except Exception:
+            pass
         raise HTTPException(503, "美股行情暂不可用，请稍后重试")
 
 

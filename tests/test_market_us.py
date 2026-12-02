@@ -24,6 +24,10 @@ def setUpModule():
     _TMPDIR = tempfile.TemporaryDirectory()
     _TMP_DB = Path(_TMPDIR.name) / "test.db"
     patch.object(app, "DB_PATH", _TMP_DB).start()
+    # No bundled seed in these tests: the DB starts empty so the
+    # no-data 503 path stays testable (seed loading has its own test).
+    patch.object(app, "_MARKET_US_SEED",
+                 Path(_TMPDIR.name) / "no-seed.json").start()
     app.init_db()
     now = datetime.now(timezone.utc).isoformat()
     with app.db() as conn:
@@ -128,6 +132,8 @@ class TestFetchYahooIndexDaily(unittest.IsolatedAsyncioTestCase):
 class TestMarketUsEndpoint(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         _reset_cache()
+        with app.db() as conn:
+            conn.execute("DELETE FROM market_us_series")
 
     async def test_returns_series_band_and_change(self):
         with patch.object(app, "upstream_get",
@@ -182,6 +188,88 @@ class TestMarketUsEndpoint(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(app.HTTPException) as cm:
             await app.market_us(session=None)
         self.assertEqual(cm.exception.status_code, 401)
+
+
+def _yahoo_chart_pairs(symbol, pairs):
+    """Canned Yahoo chart result from explicit [(date, close)] pairs."""
+    ts = [int(et(int(d[:4]), int(d[5:7]), int(d[8:10]), 12).timestamp())
+          for d, _ in pairs]
+    closes = [c for _, c in pairs]
+    return json.dumps({"chart": {"result": [{
+        "meta": {"symbol": symbol, "regularMarketPrice": 0.0,
+                 "chartPreviousClose": 1.0},
+        "timestamp": ts,
+        "indicators": {"quote": [{"close": closes}]},
+    }], "error": None}})
+
+
+_FOUR_DAYS = [("2026-11-27", 32.10), ("2026-11-30", 30.46),
+              ("2026-12-01", 27.26), ("2026-12-02", 25.10)]
+_FOUR_DAYS_NDX = [("2026-11-27", 26100.5), ("2026-11-30", 27065.43),
+                  ("2026-12-01", 27523.77), ("2026-12-02", 27900.0)]
+
+
+def _upstream_4d(url, **kw):
+    if "^VXN" in url or "%5EVXN" in url:
+        return FakeResp(_yahoo_chart_pairs("^VXN", _FOUR_DAYS))
+    if "^NDX" in url or "%5ENDX" in url:
+        return FakeResp(_yahoo_chart_pairs("^NDX", _FOUR_DAYS_NDX))
+    raise AssertionError(f"unexpected url {url}")
+
+
+class TestMarketUsPersistence(unittest.IsolatedAsyncioTestCase):
+    """Bug 1 (2026-12-02): the series must survive a restart in the DB,
+    not just the in-memory cache; Yahoo down after a restart serves the
+    last stored series stale, and 503 only when nothing was ever stored."""
+
+    def setUp(self):
+        _reset_cache()
+        with app.db() as conn:
+            conn.execute("DELETE FROM market_us_series")
+
+    def test_seed_loads_when_table_empty(self):
+        seed = Path(app.__file__).resolve().parent / "data" / "market_us_seed.json"
+        with patch.object(app, "_MARKET_US_SEED", seed):
+            dates, v, n = app._market_us_load_series()
+        self.assertEqual(len(dates), 251)
+        self.assertEqual(dates[0], "2025-12-02")
+        self.assertEqual(dates[-1], "2026-12-01")
+        self.assertEqual(v[-1], 27.26)
+        self.assertEqual(n[-1], 27523.77)
+        # Second call reads the DB, not the file.
+        dates2, _, _ = app._market_us_load_series()
+        self.assertEqual(dates2, dates)
+
+    async def test_restart_serves_persisted_series_stale(self):
+        with patch.object(app, "upstream_get",
+                          AsyncMock(side_effect=_upstream_ok)):
+            first = await app.market_us(session="t1")
+        # Simulate a restart: memory cache gone, DB keeps the rows.
+        _reset_cache()
+
+        async def _down(url, **kw):
+            raise httpx.ConnectError("down")
+
+        with patch.object(app, "upstream_get", AsyncMock(side_effect=_down)):
+            data = await app.market_us(session="t1")
+        self.assertTrue(data["stale"])
+        self.assertEqual(data["as_of"], "2026-12-01")
+        self.assertEqual(data["vxn"]["latest"], first["vxn"]["latest"])
+        self.assertEqual(data["ndx"]["latest"], first["ndx"]["latest"])
+
+    async def test_refresh_appends_new_day(self):
+        with patch.object(app, "upstream_get",
+                          AsyncMock(side_effect=_upstream_ok)):
+            first = await app.market_us(session="t1")
+        self.assertEqual(first["as_of"], "2026-12-01")
+        app._MARKET_US_CACHE["fetched_at"] = 0.0
+        with patch.object(app, "upstream_get",
+                          AsyncMock(side_effect=_upstream_4d)):
+            data = await app.market_us(session="t1")
+        self.assertFalse(data["stale"])
+        self.assertEqual(data["as_of"], "2026-12-02")
+        self.assertEqual(len(data["vxn"]["dates"]), 4)
+        self.assertEqual(data["vxn"]["latest"], 25.10)
 
 
 if __name__ == "__main__":

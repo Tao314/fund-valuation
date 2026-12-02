@@ -253,6 +253,7 @@
   .dt-times { display: flex; justify-content: space-between; font-size: 11px; color: var(--text-muted); padding-top: 2px; align-items: center; }
   .dt-legend { font-size: 12px; color: var(--text-secondary); display: flex; gap: 14px; flex-wrap: wrap; margin: 4px 0 6px; align-items: center; }
   .dt-table { max-height: 320px; overflow-y: auto; margin-top: 8px; }
+  .tbl-scroll { overflow-x: auto; }
   /* holdings OCR import review table (v3.0.0): cell widths only; inputs
      keep the site 44px height, the table scrolls sideways on narrow
      screens instead of shrinking touch targets. */
@@ -369,7 +370,7 @@
   .mk-band-name { font-size: 13px; font-weight: 600; color: var(--text-primary); white-space: nowrap; }
   .mk-band-adv { font-size: 13px; color: var(--text-primary); }
   .mk-concl { font-size: 13px; font-weight: 600; color: var(--text-primary); margin: 12px 0 8px; }
-  .mk-div-label { position: absolute; right: 13.24%; top: 0; font-size: 11px; color: #64748B; }
+  .mk-div-label { position: absolute; right: 14.71%; top: 0; font-size: 11px; color: #64748B; }
   .mk-yl { position: absolute; left: 4px; font-size: 11px; color: var(--text-muted); transform: translateY(-50%); }
   .rk-note { font-size: 12px; color: var(--text-muted); line-height: 1.5; margin: 0 0 8px; }
   .rk-explain { font-size: 12px; color: var(--text-secondary); background: var(--bg-secondary); border: 0; border-radius: 8px; padding: 10px 12px; line-height: 1.5; margin: 0 0 12px; }
@@ -455,7 +456,7 @@
   .cat-add-card { margin-top: 10px; border: 1px solid var(--primary-bg); border-radius: 12px; padding: 12px; background: var(--primary-bg); }
   .cat-add-card .row input { margin: 0; }
   .cat-add-card .search-results { margin-top: 4px; }
-  @media (max-width: 720px) { th.hide-m, td.hide-m { display: none; } table { font-size: 13px; } }
+  @media (max-width: 720px) { th.hide-m, td.hide-m { display: none; } table { font-size: 13px; } .mk-table { font-size: 12px; } .mk-table th, .mk-table td { padding: 9px 4px; } }
   /* Gemini mobile breakpoints: <=359 超窄 / 360-389 紧凑 / 390-429 标准 / >=430 大屏 (main max-width 1100px already caps desktop) */
   /* toolbar row1 (6 tabs) must fit one line at
      390px and wrap cleanly below that instead of overflowing the card
@@ -639,7 +640,7 @@
         </div>
         <div class="card">
           <h3>未来 5 日预测（亿元）</h3>
-          <table><thead><tr><th>日期</th><th>方法A</th><th>方法B</th><th>混合</th></tr></thead><tbody id="mk-cn-table"></tbody></table>
+          <div class="tbl-scroll"><table class="mk-table"><thead><tr><th>日期</th><th>方法A</th><th>方法B</th><th>混合</th></tr></thead><tbody id="mk-cn-table"></tbody></table></div>
           <div class="mk-concl" id="mk-cn-concl"></div>
           <div class="muted" id="mk-cn-backtest"></div>
           <div class="muted">只看量能区间，不判断涨跌，仅供参考，不构成投资建议。</div>
@@ -1468,7 +1469,9 @@ function renderMarket(d) {
   renderMarketChart();
   $("mk-bands").innerHTML = (d.bands || []).map(b =>
     `<div class="mk-band${d.band && d.band.key === b.key ? " active" : ""}"><span class="mk-band-name">${esc(b.label)} · ${esc(b.range)}</span><span class="mk-band-adv">${esc(b.advice)}</span>${d.band && d.band.key === b.key ? '<span class="badge">当前</span>' : ""}</div>`).join("");
-  $("market-updated").textContent = "截至 " + d.as_of + (d.stale ? "（数据可能过期）" : "") + " · 数据来源 Yahoo Finance";
+  $("market-updated").textContent = d.stale
+    ? "截至上个交易日 " + d.as_of.slice(5) + "（数据可能过期） · 数据来源 Yahoo Finance"
+    : "截至 " + d.as_of + " · 数据来源 Yahoo Finance";
 }
 function marketChart(v, n) {
   // Dual-axis overlay: each series normalized to its own min/max and
@@ -1520,10 +1523,13 @@ function marketCnChart(d) {
   const ymin = Math.floor(lo * 0.92 / 500) * 500;
   const ymax = Math.ceil(hi * 1.06 / 500) * 500;
   const Y = v => PAD + (1 - (v - ymin) / (ymax - ymin)) * (H - 2 * PAD);
-  const X = i => i / 34 * W;
+  // Leave breathing room at both edges: the first bar is fully visible
+  // and the last band no longer sits flush at the card edge (390px
+  // overflow report, 2026-12-02). X range is 2..98, not 0..100.
+  const X = i => 2 + i / 34 * 96;
   const COLORS = { A: "#2563EB", B: "#D97706", M: "#7C3AED" };
   let svg = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">`
-    + `<rect x="${X(29.5).toFixed(2)}" y="${PAD}" width="${(W - X(29.5)).toFixed(2)}" height="${(H - 2 * PAD).toFixed(2)}" fill="#E8EEF4" opacity="0.55"/>`;
+    + `<rect x="${X(29.5).toFixed(2)}" y="${PAD}" width="${(98 - X(29.5)).toFixed(2)}" height="${(H - 2 * PAD).toFixed(2)}" fill="#E8EEF4" opacity="0.55"/>`;
   ["B", "M", "A"].forEach(k => {
     const fwd = bands[k].lo.map((v, i) => X(i).toFixed(2) + "," + Y(v).toFixed(2));
     const rev = bands[k].hi.map((v, i) => X(i).toFixed(2) + "," + Y(v).toFixed(2)).reverse();
@@ -1536,7 +1542,7 @@ function marketCnChart(d) {
   });
   svg += `<polyline points="${ma20.map((v, i) => X(i).toFixed(2) + "," + Y(v).toFixed(2)).join(" ")}" fill="none" stroke="#98A2B3" stroke-width="1" stroke-dasharray="2 2" vector-effect="non-scaling-stroke"/>`;
   svg += `<line x1="${X(29.5).toFixed(2)}" y1="${PAD}" x2="${X(29.5).toFixed(2)}" y2="${(H - PAD).toFixed(2)}" stroke="#94A3B8" stroke-width="1.2" stroke-dasharray="4 3" vector-effect="non-scaling-stroke"/>`;
-  svg += `<line x1="0" y1="${H}" x2="${W}" y2="${H}" stroke="#EAECF0" stroke-width="0.6" vector-effect="non-scaling-stroke"/>`;
+  svg += `<line x1="0" y1="${H}" x2="98" y2="${H}" stroke="#EAECF0" stroke-width="0.6" vector-effect="non-scaling-stroke"/>`;
   svg += `</svg>`;
   const labels = `<span class="mk-div-label">预测起点</span>`
     + `<span class="mk-yl" style="top:2%">${fmtYi(ymax)}</span>`
