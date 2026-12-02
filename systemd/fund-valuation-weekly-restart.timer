@@ -1,0 +1,15 @@
+# Companion timer for fund-valuation-weekly-restart.service (2026-12-02
+# memory fix). OnCalendar uses the system local time; sj2 runs
+# Asia/Shanghai, so this fires Sunday 04:00 CST when traffic is lowest.
+# Persistent=true runs it once after boot if a Sunday 04:00 was missed
+# while the machine was down.
+[Unit]
+Description=Restart fund-valuation every Sunday 04:00 (clear Python arenas)
+
+[Timer]
+OnCalendar=Sun *-*-* 04:00:00
+Persistent=true
+Unit=fund-valuation-weekly-restart.service
+
+[Install]
+WantedBy=timers.target

@@ -8559,6 +8559,18 @@ _prewarm_paused_until = 0.0
 _prewarm_consec_fail = 0
 
 
+# Cache of ranking-board pool codes by rank_cache key (2026-12-02 memory
+# fix): the 10-minute prewarm sync used to json.loads ~33MB of board JSON
+# every tick just to take each board's top-30. A board payload is now only
+# re-parsed when its fetched_at changed (boards recompute at most every
+# 12h). The value is ONE comma-joined string per board, not a set of
+# ~200 small strings: measured 2026-12-02, keeping the small strings
+# alive pinned ~13MB of CPython arenas (RSS 68MB vs 55MB without the
+# cache), while a single >512B string is a plain malloc block and pins
+# nothing. key -> (fetched_at, "code,code,...")
+_prewarm_pool_cache: dict = {}
+
+
 def _prewarm_pool_codes() -> set:
     """Union of fund codes currently shown across all ranking boards,
     derived from cached board payloads only (no upstream calls):
@@ -8566,26 +8578,45 @@ def _prewarm_pool_codes() -> set:
     vol/ratio boards their whole pool, qdii-us its top-30 list.
     Plus every fund any customer has in their watchlist (v1.5.0):
     a customer's own funds get prewarmed first so their detail page
-    opens instantly."""
+    opens instantly.
+    Board payloads are only re-parsed when their fetched_at changed;
+    unchanged boards reuse the cached code set (2026-12-02 memory fix)."""
     codes = set()
     with db() as conn:
-        rows = conn.execute("SELECT key, payload FROM rank_cache").fetchall()
+        rows = conn.execute("SELECT key, payload, fetched_at FROM rank_cache").fetchall()
         codes.update(r[0] for r in conn.execute(
             "SELECT DISTINCT fund_code FROM user_funds").fetchall())
+    seen_keys = set()
     for r in rows:
         key = r["key"]
+        fetched_at = r["fetched_at"]
+        seen_keys.add(key)
+        cached = _prewarm_pool_cache.get(key)
+        if cached is not None and cached[0] == fetched_at:
+            if cached[1]:
+                codes.update(cached[1].split(","))
+            continue
         try:
             payload = json.loads(r["payload"])
         except Exception:
+            # Corrupt payload: remember it as empty so it is not re-parsed
+            # every 10 min; a rewrite bumps fetched_at and re-parses.
+            _prewarm_pool_cache[key] = (fetched_at, "")
             continue
+        key_codes = set()
         if key.startswith("returns_"):
             all_rows = payload.get("rows") or []
             for field in PERIOD_FIELDS.values():
                 top = sorted(all_rows,
                              key=lambda x: (x.get(field) is None, -(x.get(field) or 0)))[:30]
-                codes.update(x["code"] for x in top if x.get("code"))
+                key_codes.update(x["code"] for x in top if x.get("code"))
         elif key.startswith("vol3_") or key == "qdii_us_v3":
-            codes.update(x["code"] for x in (payload.get("items") or []) if x.get("code"))
+            key_codes.update(x["code"] for x in (payload.get("items") or []) if x.get("code"))
+        _prewarm_pool_cache[key] = (fetched_at, ",".join(sorted(key_codes)))
+        codes.update(key_codes)
+    # Drop boards that left rank_cache so stale codes cannot linger.
+    for stale in set(_prewarm_pool_cache) - seen_keys:
+        del _prewarm_pool_cache[stale]
     return codes
 
 

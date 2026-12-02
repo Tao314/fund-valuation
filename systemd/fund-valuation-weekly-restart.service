@@ -1,0 +1,15 @@
+# Weekly restart of fund-valuation (2026-12-02 memory fix).
+#
+# Triggered by fund-valuation-weekly-restart.timer every Sunday 04:00.
+# Restarting clears the CPython arena high-water: the ranking-board sync
+# used to re-parse ~33MB of JSON every 10 minutes and the freed arenas
+# were never returned to the OS, so RSS only went up. Downtime is the
+# restart itself (~2s, same as a normal deploy restart).
+[Unit]
+Description=Weekly restart of fund-valuation (clear Python arenas)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl restart fund-valuation.service
