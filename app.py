@@ -47,7 +47,7 @@ for _k in ("NO_PROXY", "no_proxy"):
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = BASE_DIR / "fund.db"
 STATIC_DIR = BASE_DIR / "static"
-APP_VERSION = "v3.2.0"  # keep in sync with the footer in static/index.html
+APP_VERSION = "v3.3.0"  # keep in sync with the footer in static/index.html
 
 # --- Email verification codes (v1.4.0, feature-flagged in v1.4.0) ---
 # EMAIL_AUTH=1 enables email-code registration / reset / bind. Default OFF:
@@ -7883,6 +7883,117 @@ async def _fetch_yahoo_daily_closes(secid: str, days: int = 240) -> dict:
     return out
 
 
+# ---- Market page: US (VXN + Nasdaq-100), 2026-12-02 ----
+_MARKET_US_TTL = 3600  # daily lines change once a day; 1h is plenty
+_MARKET_US_CACHE = {"payload": None, "fetched_at": 0.0}
+
+_VXN_BANDS = [
+    {"key": "calm", "label": "平静", "range": "20 以下",
+     "advice": "正常做，趋势健康时拿着就行"},
+    {"key": "tense", "label": "紧张", "range": "20–30",
+     "advice": "收紧仓位，别追科技热门股"},
+    {"key": "panic", "label": "恐慌", "range": "30–40",
+     "advice": "别割肉，分批看机会，等企稳再动手"},
+    {"key": "extreme", "label": "极度恐慌", "range": "40 以上",
+     "advice": "极端恐慌区，止跌企稳后再分批，别一把梭"},
+]
+
+
+def _vxn_band(v: Optional[float]) -> Optional[dict]:
+    """VXN band (2026-12-02, Tristan): <20 calm, 20-30 tense, 30-40
+    panic, >=40 extreme panic. Advice is guidance, not a signal."""
+    if v is None:
+        return None
+    if v < 20:
+        return _VXN_BANDS[0]
+    if v < 30:
+        return _VXN_BANDS[1]
+    if v < 40:
+        return _VXN_BANDS[2]
+    return _VXN_BANDS[3]
+
+
+async def _fetch_yahoo_index_daily(symbol: str) -> dict:
+    """{date: close} 1y daily closes for a Yahoo index symbol (^VXN,
+    ^NDX) via the chart API. The close series itself is authoritative:
+    Yahoo meta fields are unreliable for indices (2026-12-02 live check:
+    ^VXN regularMarketPrice 33.34 / chartPreviousClose 22.06 while the
+    series closed 27.26 on 12-01). {} on any failure."""
+    result = None
+    for host in ("query1", "query2"):
+        try:
+            resp = await upstream_get(
+                f"https://{host}.finance.yahoo.com/v8/finance/chart/{symbol}"
+                "?range=1y&interval=1d", timeout=15)
+            found = (resp.json().get("chart") or {}).get("result")
+            if found:
+                result = found[0]
+                break
+        except Exception:
+            continue
+    if not result:
+        return {}
+    timestamps = result.get("timestamp") or []
+    quote = ((result.get("indicators") or {}).get("quote") or [{}])[0]
+    closes = quote.get("close") or []
+    out, last = {}, None
+    for ts, close in zip(timestamps, closes):
+        c = _fnum(close)
+        if c is None:
+            if last is None:
+                continue
+            c = last
+        last = c
+        if c <= 0:
+            continue
+        out[datetime.fromtimestamp(int(ts), tz=ET_TZ).strftime("%Y-%m-%d")] = c
+    if len(out) < 2:
+        return {}
+    return out
+
+
+def _market_us_series_payload(series: dict) -> dict:
+    dates = sorted(series)
+    closes = [series[d] for d in dates]
+    latest, prev = closes[-1], closes[-2]
+    return {
+        "dates": dates, "closes": closes,
+        "latest": latest, "prev": prev,
+        "change_pct": round((latest - prev) / prev * 100, 2) if prev else None,
+        "date": dates[-1],
+    }
+
+
+async def _market_us_payload() -> tuple:
+    """(payload, stale) for /api/market/us. Global cache, 1h TTL; on
+    failure serve the stale payload, and 503 only when nothing was ever
+    fetched. Never triggers a cold compute."""
+    now = time.time()
+    hit = _MARKET_US_CACHE
+    if hit["payload"] is not None and now - hit["fetched_at"] < _MARKET_US_TTL:
+        return hit["payload"], False
+    try:
+        vxn = await _fetch_yahoo_index_daily("^VXN")
+        ndx = await _fetch_yahoo_index_daily("^NDX")
+        if len(vxn) < 2 or len(ndx) < 2:
+            raise ValueError("yahoo index series too short")
+        vxn_p = _market_us_series_payload(vxn)
+        ndx_p = _market_us_series_payload(ndx)
+        payload = {
+            "as_of": max(vxn_p["date"], ndx_p["date"]),
+            "vxn": vxn_p, "ndx": ndx_p,
+            "band": _vxn_band(vxn_p["latest"]),
+            "bands": _VXN_BANDS,
+        }
+        hit["payload"] = payload
+        hit["fetched_at"] = now
+        return payload, False
+    except Exception:
+        if hit["payload"] is not None:
+            return hit["payload"], True
+        raise HTTPException(503, "美股行情暂不可用，请稍后重试")
+
+
 async def fetch_daily_closes(secid: str, days: int = 240) -> dict:
     """{date: close} daily closes for one secid from the Eastmoney kline
     API (klt=101, fqt=1), DB-cached in stock_daily_cache. A cache younger
@@ -9414,6 +9525,13 @@ async def _compute_sector_flow() -> dict:
     if not items:
         raise ValueError("empty sector flow")
     return {"items": items, "updated_at": now_iso()}
+
+
+@app.get("/api/market/us")
+async def market_us(session: Optional[str] = Cookie(default=None)):
+    current_user_id(session)  # 401 when unauthenticated
+    payload, stale = await _market_us_payload()
+    return {**payload, "stale": stale}
 
 
 @app.get("/api/rank/sector-flow")
