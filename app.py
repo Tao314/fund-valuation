@@ -47,7 +47,7 @@ for _k in ("NO_PROXY", "no_proxy"):
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = BASE_DIR / "fund.db"
 STATIC_DIR = BASE_DIR / "static"
-APP_VERSION = "v3.3.0"  # keep in sync with the footer in static/index.html
+APP_VERSION = "v3.4.0"  # keep in sync with the footer in static/index.html
 
 # --- Email verification codes (v1.4.0, feature-flagged in v1.4.0) ---
 # EMAIL_AUTH=1 enables email-code registration / reset / bind. Default OFF:
@@ -264,6 +264,9 @@ def init_db():
             close REAL NOT NULL,
             fetched_at REAL NOT NULL,
             PRIMARY KEY(secid, date));
+        CREATE TABLE IF NOT EXISTS market_cn_turnover(
+            date TEXT PRIMARY KEY,
+            amount_yi REAL NOT NULL);
         CREATE TABLE IF NOT EXISTS prewarm_queue(
             fund_code TEXT PRIMARY KEY,
             status TEXT NOT NULL DEFAULT 'pending',
@@ -7994,6 +7997,259 @@ async def _market_us_payload() -> tuple:
         raise HTTPException(503, "美股行情暂不可用，请稍后重试")
 
 
+# ---- Market page: CN (VolumeTide 量潮模型), 2026-12-02 ----
+# A-share total-market turnover (SH + SZ) interval forecast. Method A:
+# log-turnover trend regression (trailing 120d) + AR(1); method B: 20-day
+# MA slope extrapolation; mixed = average of A and B. Interval = point
+# forecast +/- rolling 1-step backtest MAE (trailing 120d, x sqrt(h)).
+# Pure stdlib: no numpy/pandas in this service (requirements are
+# fastapi/uvicorn/httpx only). The 524-day seed series (2024-10-08 to
+# 2026-12-01) is Baostock sh.000001 + sz.399106 daily amounts, verified
+# against 3 checkpoints; daily appends come from the Eastmoney kline API.
+_MARKET_CN_TTL = 3600  # series changes once a day after close; 1h is plenty
+_MARKET_CN_CACHE = {"payload": None, "fetched_at": 0.0}
+_MARKET_CN_SEED = BASE_DIR / "data" / "market_cn_turnover_seed.json"
+_MARKET_CN_MIN_ROWS = 270  # 120 (fit) + 120 (backtest) + 30 (display)
+_MARKET_CN_BACKTEST = {"mixed_next_day": 85.0, "mixed_5d": 85.3,
+                       "window": "120 天回测（截至 2026-12-01）"}
+
+
+def _vt_ols(xs, ys):
+    n = len(xs)
+    sx = sum(xs)
+    sy = sum(ys)
+    sxx = sum(x * x for x in xs)
+    sxy = sum(x * y for x, y in zip(xs, ys))
+    den = n * sxx - sx * sx
+    b1 = (n * sxy - sx * sy) / den if den else 0.0
+    return (sy - b1 * sx) / n, b1
+
+
+def _vt_forecast_A(hist, h=1):
+    """hist: trailing 120 values ending the day before target."""
+    n = len(hist)
+    ly = [math.log(v) for v in hist]
+    b0, b1 = _vt_ols(list(range(n)), ly)
+    resid = [ly[i] - (b0 + b1 * i) for i in range(n)]
+    den = sum(r * r for r in resid[:-1])
+    rho = sum(resid[i + 1] * resid[i] for i in range(n - 1)) / den if den > 0 else 0.0
+    rho = max(-0.95, min(0.95, rho))
+    return math.exp(b0 + b1 * (n - 1 + h) + (rho ** h) * resid[-1])
+
+
+def _vt_ma20(hist):
+    out, s = [], sum(hist[:20])
+    out.append(s / 20)
+    for i in range(20, len(hist)):
+        s += hist[i] - hist[i - 20]
+        out.append(s / 20)
+    return out
+
+
+def _vt_forecast_B(hist, h=1):
+    """20-day MA slope extrapolation: OLS slope of last 20 MA20 values."""
+    ma = _vt_ma20(hist)
+    last20 = ma[-20:]
+    _, b1 = _vt_ols(list(range(20)), last20)
+    return last20[-1] + b1 * h
+
+
+def _vt_mae_1step(y, end_idx, window=120):
+    """Rolling 1-step backtest MAE over `window` days ending at end_idx-1.
+    For each backtest day b, the forecast uses the 120 days before b only."""
+    errs = {"A": [], "B": [], "M": []}
+    for b in range(end_idx - window, end_idx):
+        hist = y[b - 120:b]
+        fa, fb = _vt_forecast_A(hist, 1), _vt_forecast_B(hist, 1)
+        fm = 0.5 * (fa + fb)
+        errs["A"].append(abs(fa - y[b]))
+        errs["B"].append(abs(fb - y[b]))
+        errs["M"].append(abs(fm - y[b]))
+    return {k: sum(v) / len(v) for k, v in errs.items()}
+
+
+def _is_cn_trading_day(d) -> bool:
+    return d.weekday() < 5 and d not in CN_HOLIDAYS
+
+
+def _vt_next_trading_days(last_d, n=5):
+    """Next n A-share trading days after last_d (weekday + CN_HOLIDAYS;
+    unknown years degrade to weekday-only)."""
+    out, d = [], last_d
+    while len(out) < n:
+        d = d + timedelta(days=1)
+        if _is_cn_trading_day(d):
+            out.append(d)
+    return out
+
+
+def _market_cn_load_series():
+    """(dates, values) of total-market turnover in 亿元 from the DB table;
+    seeds from the bundled Baostock series (2024-10-08 to 2026-12-01) when
+    the table is empty. Sync: call via to_thread."""
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT date, amount_yi FROM market_cn_turnover ORDER BY date").fetchall()
+        if not rows:
+            try:
+                seed = json.loads(_MARKET_CN_SEED.read_text())
+            except Exception:
+                seed = []
+            if seed:
+                conn.executemany(
+                    "INSERT OR IGNORE INTO market_cn_turnover(date, amount_yi) VALUES(?,?)",
+                    [(r["date"], float(r["amount_yi"])) for r in seed])
+                rows = conn.execute(
+                    "SELECT date, amount_yi FROM market_cn_turnover ORDER BY date").fetchall()
+    return [r[0] for r in rows], [float(r[1]) for r in rows]
+
+
+async def _fetch_em_index_amount(secid: str, beg: str, end: str) -> dict:
+    """{date: amount_yi} for one index secid from the Eastmoney kline API
+    (klt=101, fqt=1, fields f51 date / f57 amount in yuan). {} on failure."""
+    try:
+        resp = await upstream_get(
+            "https://push2.eastmoney.com/api/qt/stock/kline/get"
+            f"?secid={secid}&klt=101&fqt=1&beg={beg}&end={end}"
+            "&fields1=f1,f2,f3,f4,f5&fields2=f51,f57", timeout=15)
+        data = resp.json().get("data") or {}
+        out = {}
+        for kl in data.get("klines") or []:
+            parts = kl.split(",")
+            if len(parts) < 2:
+                continue
+            amt = _fnum(parts[1])
+            if amt is not None and amt > 0:
+                out[parts[0]] = amt / 1e8
+        return out
+    except Exception:
+        return {}
+
+
+async def _market_cn_refresh_series(dates, values):
+    """Best-effort daily append: fetch SH+SZ index amounts after the last
+    stored date from Eastmoney and upsert. Any failure keeps the stored
+    series (the page serves it with a stale marker)."""
+    if not dates:
+        return dates, values
+    last = datetime.strptime(dates[-1], "%Y-%m-%d").date()
+    today = datetime.now(CN_TZ).date()
+    if last >= today:
+        return dates, values
+    beg = (last + timedelta(days=1)).strftime("%Y%m%d")
+    end = today.strftime("%Y%m%d")
+    sh = await _fetch_em_index_amount("1.000001", beg, end)
+    sz = await _fetch_em_index_amount("0.399106", beg, end)
+    new_dates = sorted(set(sh) & set(sz))
+    if not new_dates:
+        return dates, values
+    rows = [(d, round(sh[d] + sz[d], 1)) for d in new_dates]
+
+    def _upsert():
+        with db() as conn:
+            conn.executemany(
+                "INSERT OR REPLACE INTO market_cn_turnover(date, amount_yi) VALUES(?,?)",
+                rows)
+
+    await asyncio.to_thread(_upsert)
+    merged = dict(zip(dates, values))
+    merged.update(dict(rows))
+    items = sorted(merged.items())
+    return [d for d, _ in items], [v for _, v in items]
+
+
+def _market_cn_compute(dates, values) -> dict:
+    """VolumeTide payload from the full series. Pure function (no I/O):
+    past-30d rolling bands use only data before each day; future 5d use
+    the trailing 120d + last MAE x sqrt(h)."""
+    n = len(values)
+    if n < _MARKET_CN_MIN_ROWS:
+        raise ValueError("turnover series too short")
+    y = values
+    idx30 = list(range(n - 30, n))
+    past = {"A": [], "B": [], "M": []}
+    coverage = {"A": 0, "B": 0, "M": 0}
+    for i in idx30:
+        hist = y[i - 120:i]
+        mae = _vt_mae_1step(y, i)
+        fa, fb = _vt_forecast_A(hist, 1), _vt_forecast_B(hist, 1)
+        fm = 0.5 * (fa + fb)
+        for k, f, m in (("A", fa, mae["A"]), ("B", fb, mae["B"]), ("M", fm, mae["M"])):
+            past[k].append((f - m, f, f + m))
+            if f - m <= y[i] <= f + m:
+                coverage[k] += 1
+    mae_last = _vt_mae_1step(y, n)
+    fut_dates = _vt_next_trading_days(
+        datetime.strptime(dates[-1], "%Y-%m-%d").date(), 5)
+    fut = {"A": [], "B": [], "M": []}
+    for h in range(1, 6):
+        fa, fb = _vt_forecast_A(y[-120:], h), _vt_forecast_B(y[-120:], h)
+        fm = 0.5 * (fa + fb)
+        r = math.sqrt(h)
+        fut["A"].append((fa - mae_last["A"] * r, fa + mae_last["A"] * r))
+        fut["B"].append((fb - mae_last["B"] * r, fb + mae_last["B"] * r))
+        fut["M"].append((fm - mae_last["M"] * r, fm + mae_last["M"] * r))
+    bands = {}
+    for k in ("A", "B", "M"):
+        bands[k] = {
+            "lo": [round(p[0]) for p in past[k]] + [round(v[0]) for v in fut[k]],
+            "mid": [round(p[1]) for p in past[k]] + [round((v[0] + v[1]) / 2) for v in fut[k]],
+            "hi": [round(p[2]) for p in past[k]] + [round(v[1]) for v in fut[k]],
+        }
+    ma20 = _vt_ma20(y)[-30:]
+    mids5 = bands["M"]["mid"][30:]
+    m5 = sum(mids5) / len(mids5)
+    last = y[-1]
+    last_md = dates[-1][5:]
+    if m5 < last * 0.95:
+        concl = {"key": "down",
+                 "text": f"缩量回落：未来 5 日混合中枢约 {m5 / 10000:.2f} 万亿，低于 {last_md} 的 {last / 10000:.2f} 万亿"}
+    elif m5 > last * 1.05:
+        concl = {"key": "up",
+                 "text": f"放量上行：未来 5 日混合中枢约 {m5 / 10000:.2f} 万亿，高于 {last_md} 的 {last / 10000:.2f} 万亿"}
+    else:
+        concl = {"key": "flat",
+                 "text": f"量能持平：未来 5 日混合中枢约 {m5 / 10000:.2f} 万亿，与 {last_md} 的 {last / 10000:.2f} 万亿接近"}
+    return {
+        "as_of": dates[-1],
+        "latest": round(last, 1), "prev": round(y[-2], 1),
+        "change_pct": round((last - y[-2]) / y[-2] * 100, 2) if y[-2] else None,
+        "ma20_last": round(ma20[-1], 1),
+        "dates": dates[-30:], "actual": [round(v, 1) for v in y[-30:]],
+        "ma20": [round(v, 1) for v in ma20],
+        "future_dates": [d.strftime("%Y-%m-%d") for d in fut_dates],
+        "bands": bands,
+        "mae": {k: round(v, 1) for k, v in mae_last.items()},
+        "conclusion": concl,
+        "coverage30": coverage,
+        "backtest": _MARKET_CN_BACKTEST,
+        "source": "上证+深证成交额（Baostock 种子数据，东财日更）",
+    }
+
+
+async def _market_cn_payload() -> tuple:
+    """(payload, stale) for /api/market/cn. Global cache, 1h TTL; the
+    series is refreshed (best effort) on recompute, so a new trading day
+    lands within an hour of close. On failure serve the stale payload,
+    and 503 only when nothing was ever computed. Never triggers a cold
+    compute."""
+    now = time.time()
+    hit = _MARKET_CN_CACHE
+    if hit["payload"] is not None and now - hit["fetched_at"] < _MARKET_CN_TTL:
+        return hit["payload"], False
+    try:
+        dates, values = await asyncio.to_thread(_market_cn_load_series)
+        dates, values = await _market_cn_refresh_series(dates, values)
+        payload = _market_cn_compute(dates, values)
+        hit["payload"] = payload
+        hit["fetched_at"] = now
+        return payload, False
+    except Exception:
+        if hit["payload"] is not None:
+            return hit["payload"], True
+        raise HTTPException(503, "A股量潮数据暂不可用，请稍后重试")
+
+
 async def fetch_daily_closes(secid: str, days: int = 240) -> dict:
     """{date: close} daily closes for one secid from the Eastmoney kline
     API (klt=101, fqt=1), DB-cached in stock_daily_cache. A cache younger
@@ -9562,6 +9818,13 @@ async def _compute_sector_flow() -> dict:
 async def market_us(session: Optional[str] = Cookie(default=None)):
     current_user_id(session)  # 401 when unauthenticated
     payload, stale = await _market_us_payload()
+    return {**payload, "stale": stale}
+
+
+@app.get("/api/market/cn")
+async def market_cn(session: Optional[str] = Cookie(default=None)):
+    current_user_id(session)  # 401 when unauthenticated
+    payload, stale = await _market_cn_payload()
     return {**payload, "stale": stale}
 
 
