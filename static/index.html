@@ -602,7 +602,14 @@
             <div class="mk-stat"><div class="mk-label">VXN（纳指恐慌指数）</div><div class="mk-num" id="mk-vxn-num">--</div><div class="mk-sub" id="mk-vxn-sub"></div></div>
             <div class="mk-stat"><div class="mk-label">纳斯达克 100</div><div class="mk-num" id="mk-ndx-num">--</div><div class="mk-sub" id="mk-ndx-sub"></div></div>
           </div>
-          <div class="mk-legend"><span><span class="mk-dot" style="background:#B45309"></span>VXN</span><span><span class="mk-dot" style="background:#2563EB"></span>纳斯达克 100</span><span>过去一年日线</span></div>
+          <div class="chip-row" id="market-ranges">
+            <button class="chip" data-market-range="1w">一周</button>
+            <button class="chip" data-market-range="1m">一个月</button>
+            <button class="chip" data-market-range="3m">三个月</button>
+            <button class="chip" data-market-range="6m">六个月</button>
+            <button class="chip active" data-market-range="1y">一年</button>
+          </div>
+          <div class="mk-legend"><span><span class="mk-dot" style="background:#B45309"></span>VXN</span><span><span class="mk-dot" style="background:#2563EB"></span>纳斯达克 100</span><span id="mk-range-label">过去一年日线</span></div>
           <div class="mk-chart" id="mk-chart"></div>
           <div class="mk-axis"><span id="mk-x-start"></span><span id="mk-x-end"></span></div>
           <div class="err" id="market-err"></div>
@@ -1371,6 +1378,44 @@ document.querySelectorAll(".evo-tab").forEach(b => { b.onclick = () => showEvoTa
 /* ---- market page (2026-12-02): US VXN + Nasdaq-100, CN placeholder ---- */
 let marketMem = null;
 let marketTab = "us";
+let marketRange = "1y";
+const MARKET_RANGES = {
+  "1w": { days: 7, label: "近一周日线" },
+  "1m": { days: 30, label: "近一个月日线" },
+  "3m": { days: 90, label: "近三个月日线" },
+  "6m": { days: 180, label: "近六个月日线" },
+  "1y": { days: 365, label: "过去一年日线" },
+};
+function marketSliceRange(series, days) {
+  // Slice a {dates, closes} series to the last `days` calendar days,
+  // counted back from its last date. Pure: no DOM, no fetch.
+  const dates = series.dates || [];
+  if (!dates.length) return { dates: [], closes: [] };
+  const last = new Date(dates[dates.length - 1] + "T00:00:00Z");
+  const cut = new Date(last.getTime() - days * 86400000).toISOString().slice(0, 10);
+  const out = { dates: [], closes: [] };
+  dates.forEach((d, i) => { if (d >= cut) { out.dates.push(d); out.closes.push(series.closes[i]); } });
+  return out;
+}
+function renderMarketChart() {
+  // Frontend-only: filter the cached 1y series, no backend call.
+  if (!marketMem) return;
+  const r = MARKET_RANGES[marketRange] || MARKET_RANGES["1y"];
+  const sv = marketSliceRange(marketMem.vxn, r.days);
+  const sn = marketSliceRange(marketMem.ndx, r.days);
+  const ch = marketChart(sv, sn);
+  $("mk-chart").innerHTML = ch.svg + ch.labels;
+  $("mk-x-start").textContent = ch.start;
+  $("mk-x-end").textContent = ch.end;
+  $("mk-range-label").textContent = r.label;
+}
+document.querySelectorAll("#market-ranges .chip").forEach(b => {
+  b.onclick = () => {
+    marketRange = b.dataset.marketRange;
+    document.querySelectorAll("#market-ranges .chip").forEach(x => x.classList.toggle("active", x === b));
+    renderMarketChart();
+  };
+});
 function showMarketTab(which) {
   marketTab = which;
   $("market-us").style.display = which === "us" ? "" : "none";
@@ -1398,10 +1443,7 @@ function renderMarket(d) {
   $("mk-vxn-sub").innerHTML = v.change_pct != null ? fmtPct(v.change_pct) + " · " + v.date : v.date;
   $("mk-ndx-num").textContent = n.latest != null ? n.latest.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "--";
   $("mk-ndx-sub").innerHTML = n.change_pct != null ? fmtPct(n.change_pct) + " · " + n.date : n.date;
-  $("mk-x-start").textContent = v.dates[0] || "";
-  $("mk-x-end").textContent = v.dates[v.dates.length - 1] || "";
-  const ch = marketChart(v, n);
-  $("mk-chart").innerHTML = ch.svg + ch.labels;
+  renderMarketChart();
   $("mk-bands").innerHTML = (d.bands || []).map(b =>
     `<div class="mk-band${d.band && d.band.key === b.key ? " active" : ""}"><span class="mk-band-name">${esc(b.label)} · ${esc(b.range)}</span><span class="mk-band-adv">${esc(b.advice)}</span>${d.band && d.band.key === b.key ? '<span class="badge">当前</span>' : ""}</div>`).join("");
   $("market-updated").textContent = "截至 " + d.as_of + (d.stale ? "（数据可能过期）" : "") + " · 数据来源 Yahoo Finance";
@@ -1442,7 +1484,7 @@ function marketChart(v, n) {
     + `<polyline points="${line(vc, vn)}" fill="none" stroke="#B45309" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>`
     + `<polyline points="${line(nc, nn)}" fill="none" stroke="#2563EB" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>`
     + `</svg>`;
-  return { svg, labels: labels.join("") };
+  return { svg, labels: labels.join(""), start: dates[0] || "", end: dates[dates.length - 1] || "" };
 }
 /* ---- modal + toast (design system v1.0, replaces native confirm/alert/prompt) ---- */
 function showToast(msg, ms) {
