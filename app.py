@@ -47,7 +47,7 @@ for _k in ("NO_PROXY", "no_proxy"):
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = BASE_DIR / "fund.db"
 STATIC_DIR = BASE_DIR / "static"
-APP_VERSION = "v3.1.0"  # keep in sync with the footer in static/index.html
+APP_VERSION = "v3.2.0"  # keep in sync with the footer in static/index.html
 
 # --- Email verification codes (v1.4.0, feature-flagged in v1.4.0) ---
 # EMAIL_AUTH=1 enables email-code registration / reset / bind. Default OFF:
@@ -171,6 +171,21 @@ def init_db():
             holdings_json TEXT NOT NULL,
             report_label TEXT,
             report_date TEXT,
+            source TEXT,
+            fetched_at REAL NOT NULL);
+        CREATE TABLE IF NOT EXISTS overseas_fund_map(
+            fund_code TEXT PRIMARY KEY,
+            hkfcode TEXT NOT NULL,
+            last_checked_at REAL,
+            last_status TEXT,
+            fetched_at REAL NOT NULL);
+        CREATE TABLE IF NOT EXISTS overseas_stock_map(
+            name_key TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            code TEXT NOT NULL,
+            market TEXT NOT NULL,
+            source TEXT NOT NULL,
+            confirmed INTEGER NOT NULL DEFAULT 0,
             fetched_at REAL NOT NULL);
         CREATE TABLE IF NOT EXISTS nav_cache(
             fund_code TEXT PRIMARY KEY,
@@ -267,6 +282,26 @@ def init_db():
     cols = [r[1] for r in conn.execute("PRAGMA table_info(user_funds)").fetchall()]
     if "category" not in cols:
         conn.execute("ALTER TABLE user_funds ADD COLUMN category TEXT NOT NULL DEFAULT ''")
+    # Migration: holdings_cache.source (added 2026-12-01, TrueNAV 1.2 QDII
+    # 适配) — which source produced the cached holdings (jjcc/fuyao/
+    # overseas); NULL for rows cached before this column existed.
+    hcols = [r[1] for r in conn.execute("PRAGMA table_info(holdings_cache)").fetchall()]
+    if "source" not in hcols:
+        conn.execute("ALTER TABLE holdings_cache ADD COLUMN source TEXT")
+    # Seed the overseas-archive pilot maps (human-verified 2026-12-01
+    # against the 2026-09-30 top-10 + known listings). INSERT OR IGNORE:
+    # a hand-corrected row is never overwritten by the seed.
+    for _fc, _hk in OVERSEAS_HKFCODE_SEED.items():
+        conn.execute(
+            "INSERT OR IGNORE INTO overseas_fund_map"
+            "(fund_code, hkfcode, last_checked_at, last_status, fetched_at) "
+            "VALUES(?,?,NULL,NULL,?)", (_fc, _hk, time.time()))
+    for _nk, (_cd, _mk) in OVERSEAS_STOCK_SEED.items():
+        conn.execute(
+            "INSERT OR IGNORE INTO overseas_stock_map"
+            "(name_key, name, code, market, source, confirmed, fetched_at) "
+            "VALUES(?,?,?,?,'seed',1,?)",
+            (_nk, _nk, _cd, _mk, time.time()))
     # Migration: users.refresh_seconds (added 2026-11-20)
     ucols = [r[1] for r in conn.execute("PRAGMA table_info(users)").fetchall()]
     if "refresh_seconds" not in ucols:
@@ -1881,7 +1916,11 @@ _SOURCE_CATALOG = [
     ("em_trends", "东财分时 trends2", "东方财富",
      "股票分钟分时（估值曲线）；push2his 主机、push2delay 备用主机", "主源"),
     ("em_ulist", "东财批量行情 ulist", "东方财富",
-     "日/韩/台股持仓批量行情（新浪不覆盖）", "主源"),
+     "日/韩股持仓批量行情（新浪不覆盖）", "主源"),
+    ("twse", "台湾证交所/柜买 OpenAPI", "台湾证交所",
+     "台股最新一日行情（TWSE 上市 + TPEx 上柜，零鉴权；QDII 台股持仓兜底）", "兜底"),
+    ("yahoo_quotes", "Yahoo 日韩行情", "Yahoo Finance",
+     "日/韩股最新一日行情（东财 ulist 失败时兜底，仅 176/177）", "兜底"),
     ("em_f10", "东财 F10 行业", "东方财富",
      "A股持仓行业（板块识别，证监会行业）", "主源"),
     ("em_kline", "东财股票日线", "东方财富",
@@ -1906,6 +1945,8 @@ _SOURCE_CATALOG = [
      "基金官方净值（东财 lsjz 失败时兜底，涨跌幅按相邻净值自算）", "兜底"),
     ("fuyao_holdings", "同花顺持仓", "同花顺",
      "基金前十大持仓（东财 jjcc 失败时兜底）", "兜底"),
+    ("overseas_holdings", "天天基金海外档案", "天天基金",
+     "QDII 海外持仓（东财 jjcc 与同花顺均为空时兜底，仅试点基金）", "兜底"),
     ("fuyao_asset", "同花顺资产配置", "同花顺",
      "股票仓位（东财 pingzhongdata 失败时兜底）", "兜底"),
     ("fuyao_kline", "同花顺日线", "同花顺",
@@ -1920,10 +1961,10 @@ _SOURCE_KEYS = [c[0] for c in _SOURCE_CATALOG]
 # primary + fallback sources together so missing fallbacks are visible.
 _SOURCE_GROUPS = [
     ("基金净值", ["em_nav", "fuyao_nav", "yahoo_nav"]),
-    ("基金持仓", ["em_holdings", "fuyao_holdings"]),
+    ("基金持仓", ["em_holdings", "fuyao_holdings", "overseas_holdings"]),
     ("股票仓位", ["em_pingzhong", "fuyao_asset"]),
     ("分时曲线", ["em_trends", "yahoo_trends", "tencent"]),
-    ("股票行情", ["sina", "em_ulist", "fuyao_snapshot"]),
+    ("股票行情", ["sina", "em_ulist", "twse", "yahoo_quotes", "fuyao_snapshot"]),
     ("股票日线", ["em_kline", "fuyao_kline"]),
     ("基金搜索", ["em_search"]),
     ("排行榜", ["em_rank", "em_sector_flow"]),
@@ -1969,6 +2010,8 @@ def _classify_source(url: str) -> str:
     if "hq.sinajs.cn" in u:
         return "sina"
     if "finance.yahoo.com" in u:
+        if "interval=1d" in u and urlparse(u).path.endswith((".T", ".KS")):
+            return "yahoo_quotes"  # JP/KR daily chart (ulist fallback)
         return "yahoo_trends" if "interval=1m" in u else "yahoo_nav"
     if "ifzq.gtimg.cn" in u:
         return "tencent"
@@ -1988,6 +2031,10 @@ def _classify_source(url: str) -> str:
         if "portfolio/industry-allocation" in u:
             return "fuyao_industry"
         return "other"
+    if "overseas.1234567.com.cn" in u:
+        return "overseas_holdings"
+    if "openapi.twse.com.tw" in u or "www.tpex.org.tw/openapi" in u:
+        return "twse"
     return "other"
 
 
@@ -2114,6 +2161,15 @@ def _validate_upstream_payload(url: str, resp, now: Optional[datetime] = None):
             if isinstance(diff, list) and diff:
                 return True, None
             return False, _EMPTY_PAYLOAD_ERR
+        if key == "twse":
+            # TWSE/TPEx daily file is a JSON list of rows; an empty list
+            # (or non-JSON) means no data published, not a success.
+            data = _resp_json(resp)
+            if data is _JSON_INVALID or not isinstance(data, list):
+                return False, _BAD_JSON_ERR
+            if data:
+                return True, None
+            return False, _EMPTY_PAYLOAD_ERR
         if key == "em_f10":
             data = _resp_json(resp)
             if data is _JSON_INVALID:
@@ -2153,6 +2209,15 @@ def _validate_upstream_payload(url: str, resp, now: Optional[datetime] = None):
                 if isinstance(data, dict) and isinstance(data.get("quotes"), list):
                     return True, None  # empty list = legitimate no match
                 return False, _EMPTY_PAYLOAD_ERR
+            chart = (data or {}).get("chart") if isinstance(data, dict) else None
+            result = chart.get("result") if isinstance(chart, dict) else None
+            if isinstance(result, list) and result:
+                return True, None
+            return False, _EMPTY_PAYLOAD_ERR
+        if key == "yahoo_quotes":
+            data = _resp_json(resp)
+            if data is _JSON_INVALID:
+                return False, _BAD_JSON_ERR
             chart = (data or {}).get("chart") if isinstance(data, dict) else None
             result = chart.get("result") if isinstance(chart, dict) else None
             if isinstance(result, list) and result:
@@ -2202,6 +2267,16 @@ def _validate_upstream_payload(url: str, resp, now: Optional[datetime] = None):
             if isinstance(items, list) and items:
                 return True, None
             return False, _EMPTY_PAYLOAD_ERR
+        if key == "overseas_holdings":
+            # JSONP xxx({...}): Code "1" + Data list. An empty Data list
+            # is a legitimate answer (no disclosure for that quarter-end);
+            # the caller then tries an older quarter-end.
+            data = _parse_jsonp(text)
+            if not isinstance(data, dict):
+                return False, _BAD_JSON_ERR
+            if data.get("Code") != "1" or not isinstance(data.get("Data"), list):
+                return False, _EMPTY_PAYLOAD_ERR
+            return True, None
         # em_jbgk / ipapi / other: the page may legitimately lack the
         # field being looked for; any non-empty body means it answered.
         return True, None
@@ -2273,10 +2348,11 @@ async def _close_http_client() -> None:
 # Per-source timeout caps (seconds): the caller's timeout is honoured up
 # to the cap, so a slow source can't stall a whole valuation.
 _UPSTREAM_TIMEOUT_CAPS = {
-    "sina": 10, "em_trends": 15, "em_ulist": 15, "em_nav": 15,
+    "sina": 10, "em_trends": 15, "em_ulist": 15, "twse": 15, "em_nav": 15,
     "em_holdings": 15, "em_pingzhong": 30, "em_f10": 10, "em_kline": 15,
     "em_rank": 30, "em_sector_flow": 15, "em_search": 10, "em_suggest": 10,
-    "em_jbgk": 15, "yahoo_nav": 15, "yahoo_trends": 15, "tencent": 10,
+    "em_jbgk": 15, "yahoo_nav": 15, "yahoo_trends": 15,
+    "yahoo_quotes": 15, "tencent": 10,
     "fuyao_nav": 15, "fuyao_holdings": 15, "fuyao_asset": 15,
     "fuyao_kline": 15, "fuyao_snapshot": 15, "fuyao_industry": 15,
     "ipapi": 5,
@@ -3036,7 +3112,7 @@ async def fetch_holdings(code: str) -> dict:
         row = conn.execute("SELECT * FROM holdings_cache WHERE fund_code=?", (code,)).fetchone()
     if row and time.time() - row["fetched_at"] < HOLDINGS_TTL:
         payload = {"holdings": json.loads(row["holdings_json"]), "report_label": row["report_label"],
-                   "report_date": row["report_date"], "stale": False}
+                   "report_date": row["report_date"], "source": _holding_row_source(row), "stale": False}
         _holdings_memo[code] = (payload, time.time())
         return payload
     try:
@@ -3049,11 +3125,11 @@ async def fetch_holdings(code: str) -> dict:
             raise ValueError("no holdings parsed")
         with db() as conn:
             conn.execute(
-                "INSERT INTO holdings_cache(fund_code, holdings_json, report_label, report_date, fetched_at) VALUES(?,?,?,?,?) "
-                "ON CONFLICT(fund_code) DO UPDATE SET holdings_json=excluded.holdings_json, report_label=excluded.report_label, report_date=excluded.report_date, fetched_at=excluded.fetched_at",
-                (code, json.dumps(parsed["holdings"], ensure_ascii=False), parsed["report_label"], parsed["report_date"], time.time()),
+                "INSERT INTO holdings_cache(fund_code, holdings_json, report_label, report_date, source, fetched_at) VALUES(?,?,?,?,?,?) "
+                "ON CONFLICT(fund_code) DO UPDATE SET holdings_json=excluded.holdings_json, report_label=excluded.report_label, report_date=excluded.report_date, source=excluded.source, fetched_at=excluded.fetched_at",
+                (code, json.dumps(parsed["holdings"], ensure_ascii=False), parsed["report_label"], parsed["report_date"], "jjcc", time.time()),
             )
-        payload = {**parsed, "stale": False}
+        payload = {**parsed, "stale": False, "source": "jjcc"}
         _holdings_memo[code] = (payload, time.time())
         return payload
     except Exception:
@@ -3064,17 +3140,384 @@ async def fetch_holdings(code: str) -> dict:
             if parsed and parsed["holdings"]:
                 with db() as conn:
                     conn.execute(
-                        "INSERT INTO holdings_cache(fund_code, holdings_json, report_label, report_date, fetched_at) VALUES(?,?,?,?,?) "
-                        "ON CONFLICT(fund_code) DO UPDATE SET holdings_json=excluded.holdings_json, report_label=excluded.report_label, report_date=excluded.report_date, fetched_at=excluded.fetched_at",
-                        (code, json.dumps(parsed["holdings"], ensure_ascii=False), parsed["report_label"], parsed["report_date"], time.time()),
+                        "INSERT INTO holdings_cache(fund_code, holdings_json, report_label, report_date, source, fetched_at) VALUES(?,?,?,?,?,?) "
+                        "ON CONFLICT(fund_code) DO UPDATE SET holdings_json=excluded.holdings_json, report_label=excluded.report_label, report_date=excluded.report_date, source=excluded.source, fetched_at=excluded.fetched_at",
+                        (code, json.dumps(parsed["holdings"], ensure_ascii=False), parsed["report_label"], parsed["report_date"], "fuyao", time.time()),
                     )
-                payload = {**parsed, "stale": False}
+                payload = {**parsed, "stale": False, "source": "fuyao"}
                 _holdings_memo[code] = (payload, time.time())
                 return payload
+        # QDII overseas fallback (TrueNAV 1.2 QDII 适配): jjcc and fuyao
+        # both empty (e.g. 968061 — QDII holdings are not in jjcc).
+        # Only a validated overseas result replaces the cache; a failure
+        # never clears cached holdings (stale row below).
+        overseas, _overseas_status = await fetch_overseas_holdings(code)
+        if overseas and overseas["holdings"]:
+            _cache_holdings(code, overseas, "overseas", row)
+            payload = {**overseas, "stale": False}
+            _holdings_memo[code] = (payload, time.time())
+            return payload
         if row:
             return {"holdings": json.loads(row["holdings_json"]), "report_label": row["report_label"],
-                    "report_date": row["report_date"], "stale": True}
-        return {"holdings": [], "report_label": None, "report_date": None, "stale": True}
+                    "report_date": row["report_date"], "source": _holding_row_source(row), "stale": True}
+        return {"holdings": [], "report_label": None, "report_date": None, "source": None, "stale": True}
+
+
+# ---------------------------------------------------------------- QDII overseas fallback (TrueNAV 1.2 QDII 适配)
+# 2026-12-01: some QDII funds disclose no holdings in Eastmoney jjcc
+# (verified: 968061/968062/968063 return content:"" while 024481 works)
+# and no fuyao holdings either. For the pilot funds below, fall back to
+# the Tiantian overseas archive (overseas.1234567.com.cn, no login):
+# JSONP MethodJJZH gives the top-10 by English name + region + weight
+# for a quarter-end date. English names carry no stock code, so the
+# name -> code mapping is persisted (overseas_stock_map, human-verified
+# seed) and reused; quotes come from Sina (A/HK), Eastmoney ulist
+# (JP/KR/TW) with TWSE for TW (178) and Yahoo chart for JP/KR (176/177)
+# when ulist fails. The estimate is local-currency
+# stock moves only — no FX overlay — which matches the pilot's
+# RMB-hedged share class (968061); the unhedged siblings share the
+# holdings but not the hedge. When the fallback cannot produce a
+# trustworthy estimate the fund degrades to official-NAV-only (see
+# _overseas_estimate_ok). Coverage extension under TrueNAV 1.2, not an
+# accuracy change: no beta / MAE change, no version bump.
+OVERSEAS_HKFCODE_SEED = {"968061": "1002075741", "968062": "1002075741",
+                         "968063": "1002075741"}
+# name_key (lowercased English name) -> (local code, market). Verified
+# 2026-12-01 against the 2026-09-30 top-10 + known listings. Samsung
+# is the COMMON share 005930, never the 005935 preferred share.
+OVERSEAS_STOCK_SEED = {
+    "taiwan semiconductor manufacturing": ("2330", "TW"),
+    "samsung electronics": ("005930", "KR"),
+    "sk hynix": ("000660", "KR"),
+    "nintendo": ("7974", "JP"),
+    "kioxia holdings": ("285A", "JP"),
+    "tencent holdings": ("00700", "HK"),
+    "zhongji innolight": ("300308", "A"),
+    "shengyi technology": ("600183", "A"),
+    "netease": ("09999", "HK"),
+    "recruit holdings": ("6098", "JP"),
+}
+OVERSEAS_MARKET_BY_REGION = {"日本": "JP", "韩国": "KR", "中国台湾": "TW"}
+OVERSEAS_MAX_REPORT_AGE_DAYS = 180   # older reports degrade to NAV-only
+OVERSEAS_MIN_QUOTED_SHARE = 0.5      # quoted weight / disclosed coverage
+OVERSEAS_CHECK_TTL = 86400           # at most one overseas check per fund per day
+OVERSEAS_PAGESIZE = 5
+
+
+class _OverseasHttpLimited(Exception):
+    """Overseas archive answered 429/403 (or its circuit breaker is open)."""
+
+
+def _parse_jsonp(text: str):
+    """JSONP body xxx({...}) -> parsed dict, or None when unparseable."""
+    try:
+        text = (text or "").strip()
+        m = re.match(r"^[A-Za-z_$][\w$]*\((.*)\)\s*;?\s*$", text, re.S)
+        if not m:
+            return None
+        return json.loads(m.group(1))
+    except Exception:
+        return None
+
+
+def parse_overseas_holdings(text: str) -> Optional[dict]:
+    """Parse one overseas-archive JSONP page -> {holdings, report_date,
+    page_count, total_count}, or None when the payload is unusable (bad
+    JSONP / Code != "1"). An empty Data list is a valid empty page (no
+    disclosure for that quarter-end), not a parse failure. Rows:
+    ITEMNAME (English name), IREGION (region), PCTNV (weight %)."""
+    data = _parse_jsonp(text)
+    if not isinstance(data, dict) or data.get("Code") != "1":
+        return None
+    rows = data.get("Data") or []
+    holdings = []
+    for r in rows:
+        try:
+            w = float(r.get("PCTNV"))
+        except (TypeError, ValueError):
+            continue
+        name = str(r.get("ITEMNAME") or "").strip()
+        if not name or w <= 0:
+            continue
+        holdings.append({"name": name, "weight": w,
+                         "region": str(r.get("IREGION") or "").strip(),
+                         "report_date": str(r.get("ENDDATE") or "").strip() or None})
+    try:
+        page_count = int(data.get("PageCount") or 1)
+    except (TypeError, ValueError):
+        page_count = 1
+    try:
+        total_count = int(data.get("TotalCount") or len(holdings))
+    except (TypeError, ValueError):
+        total_count = len(holdings)
+    return {"holdings": holdings,
+            "report_date": str(data.get("Date") or "").strip() or None,
+            "page_count": max(page_count, 1), "total_count": total_count}
+
+
+def _overseas_quarter_label(report_date: Optional[str]) -> Optional[str]:
+    try:
+        y, m, _d = (int(x) for x in (report_date or "").split("-"))
+        return f"{y}年{(m - 1) // 3 + 1}季度"
+    except Exception:
+        return None
+
+
+def _overseas_quarter_ends(today=None, n: int = 4):
+    """Most recent n quarter-end dates (YYYY-MM-DD) on/before today.
+    Holdings disclose quarterly and the JSONP call needs an exact report
+    cutoff (2026-09 returns empty; 2026-09-30 works). The latest
+    quarter-end is only tried after its disclosure would exist — e.g.
+    on 2026-09-30 itself the latest candidate is 2026-06-30."""
+    today = today or datetime.now(CN_TZ).date()
+    y, m = today.year, today.month
+    if m <= 3:
+        yy, mm = y - 1, 12
+    elif m <= 6:
+        yy, mm = y, 3
+    elif m <= 9:
+        yy, mm = y, 6
+    else:
+        yy, mm = y, 9
+    ends = []
+    for _ in range(n):
+        last_day = {3: 31, 6: 30, 9: 30, 12: 31}[mm]
+        ends.append(f"{yy:04d}-{mm:02d}-{last_day:02d}")
+        mm -= 3
+        if mm <= 0:
+            mm += 12
+            yy -= 1
+    return ends
+
+
+def _overseas_name_key(name: str) -> str:
+    return re.sub(r"\s+", " ", (name or "").strip().lower())
+
+
+def _overseas_hkfcode(code: str) -> Optional[str]:
+    """Overseas-archive fund id for a fund code: pilot seed first, then
+    the persisted map (future funds can be added without a code change)."""
+    code = (code or "").strip()
+    if code in OVERSEAS_HKFCODE_SEED:
+        return OVERSEAS_HKFCODE_SEED[code]
+    try:
+        with db() as conn:
+            row = conn.execute(
+                "SELECT hkfcode FROM overseas_fund_map WHERE fund_code=?",
+                (code,)).fetchone()
+        return row["hkfcode"] if row else None
+    except Exception:
+        return None
+
+
+def _overseas_lookup_map(name_en: str):
+    """(code, market) for an overseas holding name, or None. Seed rows
+    are human-verified; suggest-learned rows are used too (exact-name
+    match only — see _suggest_stock_secid)."""
+    key = _overseas_name_key(name_en)
+    if not key:
+        return None
+    try:
+        with db() as conn:
+            row = conn.execute(
+                "SELECT code, market FROM overseas_stock_map WHERE name_key=?",
+                (key,)).fetchone()
+        if row:
+            return row["code"], row["market"]
+    except Exception:
+        pass
+    return OVERSEAS_STOCK_SEED.get(key)
+
+
+def _overseas_map_holding(h: dict) -> dict:
+    """Attach the unified holding model to one overseas row: code +
+    market from the persisted map when known, else the region (JP/KR/TW
+    only — 中国内地/中国香港 name companies, not listings, so no market
+    is guessed there). Unmapped rows keep their weight with an empty
+    code: no quote is invented for them, and the estimate quality gate
+    counts them as unquoted."""
+    m = _overseas_lookup_map(h.get("name") or "")
+    if m:
+        code, market = m
+    else:
+        market = OVERSEAS_MARKET_BY_REGION.get((h.get("region") or "").strip())
+        code = ""
+    return {"code": code, "name": h.get("name") or "", "weight": h.get("weight") or 0.0,
+            "market": market, "region": h.get("region") or ""}
+
+
+async def _overseas_holdings_page(hkfcode: str, date_str: str, pageindex: int):
+    """One JSONP page from the overseas archive. Raises
+    _OverseasHttpLimited on 429/403 (or a tripped breaker); other
+    upstream errors propagate; unusable payloads return None."""
+    url = ("https://overseas.1234567.com.cn/overseasapi/OpenApiHander.ashx"
+           f"?api=HKFDApi&m=MethodJJZH&action=1&hkfcode={hkfcode}"
+           f"&date={date_str}&pageindex={pageindex}"
+           f"&pagesize={OVERSEAS_PAGESIZE}&callback=xxx")
+    try:
+        resp = await upstream_get(
+            url, referer="https://overseas.1234567.com.cn/", timeout=15)
+    except httpx.HTTPStatusError as e:
+        if e.response is not None and e.response.status_code in (429, 403):
+            raise _OverseasHttpLimited(f"HTTP {e.response.status_code}")
+        raise
+    except RuntimeError as e:
+        if "circuit open" in str(e):
+            raise _OverseasHttpLimited(str(e))
+        raise
+    return parse_overseas_holdings(resp.text)
+
+
+async def fetch_overseas_holdings(code: str):
+    """(payload|None, status) from the Tiantian overseas archive.
+
+    Status: ok | not_pilot | parse_fail | empty_table | http_limited |
+    http_error | stale_report. Checked at most once a day per fund
+    (overseas_fund_map.last_checked_at); a failure never clears cached
+    holdings — the caller falls back to the stale row. Never raises:
+    any unexpected error is reported as http_error.
+    """
+    hkfcode = _overseas_hkfcode(code)
+    if not hkfcode:
+        return None, "not_pilot"
+    try:
+        with db() as conn:
+            mrow = conn.execute(
+                "SELECT last_checked_at, last_status FROM overseas_fund_map "
+                "WHERE fund_code=?", (code,)).fetchone()
+        if mrow and mrow["last_checked_at"] and \
+                time.time() - mrow["last_checked_at"] < OVERSEAS_CHECK_TTL and \
+                mrow["last_status"] not in (None, "ok"):
+            return None, mrow["last_status"]
+    except Exception:
+        pass
+    status, payload = "empty_table", None
+    try:
+        for qdate in _overseas_quarter_ends():
+            try:
+                page0 = await _overseas_holdings_page(hkfcode, qdate, 0)
+            except _OverseasHttpLimited:
+                status = "http_limited"
+                break
+            except Exception:
+                status = "http_error"
+                break
+            if page0 is None:
+                status = "parse_fail"
+                break
+            if not page0["holdings"]:
+                continue  # no disclosure for this quarter-end; try older
+            holdings = list(page0["holdings"])
+            for pi in range(1, page0["page_count"]):
+                try:
+                    pg = await _overseas_holdings_page(hkfcode, qdate, pi)
+                except Exception:
+                    break  # keep page 0; the coverage gate judges the rest
+                if pg:
+                    holdings.extend(pg["holdings"])
+            report_date = page0["report_date"] or qdate
+            try:
+                age = (datetime.now(CN_TZ).date()
+                       - date.fromisoformat(report_date)).days
+            except Exception:
+                age = OVERSEAS_MAX_REPORT_AGE_DAYS + 1
+            if age > OVERSEAS_MAX_REPORT_AGE_DAYS:
+                status = "stale_report"
+                break
+            mapped = [_overseas_map_holding(h) for h in holdings[:10]]
+            if not any(h["weight"] > 0 for h in mapped):
+                status = "empty_table"
+                continue
+            payload = {"holdings": mapped,
+                       "report_label": _overseas_quarter_label(report_date),
+                       "report_date": report_date, "source": "overseas"}
+            status = "ok"
+            break
+    except Exception:
+        status, payload = "http_error", None
+    try:
+        with db() as conn:
+            conn.execute(
+                "UPDATE overseas_fund_map SET last_checked_at=?, last_status=? "
+                "WHERE fund_code=?", (time.time(), status, code))
+    except Exception:
+        pass
+    return payload, status
+
+
+_EM_PREFIX_BY_MARKET = {"JP": "176", "KR": "177", "TW": "178"}
+
+
+def _direct_em_secid(code: str, market: Optional[str]) -> Optional[str]:
+    """Eastmoney secid built directly from an exact local code + market.
+    No suggest lookup: the code is exact (overseas-archive mapping), so
+    a name-prefix search can never substitute a different listing —
+    e.g. Samsung Electronics preferred 005935 for common 005930 — and a
+    4-digit code never lands on the wrong market's 2330."""
+    prefix = _EM_PREFIX_BY_MARKET.get((market or "").upper())
+    if not prefix:
+        return None
+    c = (code or "").strip().upper()
+    if not re.fullmatch(r"[0-9]{4}[A-Z]?|[0-9]{3}[A-Z]|[0-9]{6}", c):
+        return None
+    return f"{prefix}.{c}"
+
+
+def _overseas_quote_symbol(code: str, market: Optional[str]) -> Optional[str]:
+    """Quote-cache symbol for a holding with a known market: the
+    Eastmoney secid for JP/KR/TW, the Sina symbol for A/HK/US."""
+    m = (market or "").upper()
+    if m in ("JP", "KR", "TW"):
+        return _direct_em_secid(code, m)
+    if m in ("HK", "A", "US"):
+        return to_sina_symbol(code)
+    return None
+
+
+def _overseas_estimate_ok(coverage, quoted_w, report_date, today=None):
+    """Quality gate for an overseas-sourced estimate. Returns
+    (ok, reason): reason is None when ok, else a short Chinese note for
+    the card. A thin or stale disclosure degrades to official-NAV-only
+    instead of publishing a partial-coverage number as if it were the
+    whole fund's move."""
+    if not coverage or coverage <= 0:
+        return False, "暂无持仓数据，仅显示官方净值"
+    if quoted_w < OVERSEAS_MIN_QUOTED_SHARE * coverage:
+        return False, "行情不足，仅显示官方净值"
+    if report_date:
+        try:
+            rd = date.fromisoformat(report_date)
+            today = today or datetime.now(CN_TZ).date()
+            if (today - rd).days > OVERSEAS_MAX_REPORT_AGE_DAYS:
+                return False, "持仓报告过旧，仅显示官方净值"
+        except ValueError:
+            return False, "持仓报告日期异常，仅显示官方净值"
+    return True, None
+
+
+def _holding_row_source(row) -> Optional[str]:
+    try:
+        return row["source"]
+    except Exception:
+        return None
+
+
+def _cache_holdings(code: str, parsed: dict, source: str, old_row=None) -> bool:
+    """Write a holdings payload to holdings_cache. A new result only
+    replaces the cache when its report_date is not older than the cached
+    one (overseas quarters arrive late; never regress to an older
+    disclosure). Returns True when written."""
+    new_date = parsed.get("report_date")
+    if old_row is not None and old_row["report_date"] and new_date:
+        if new_date < old_row["report_date"]:
+            return False
+    with db() as conn:
+        conn.execute(
+            "INSERT INTO holdings_cache(fund_code, holdings_json, report_label, report_date, source, fetched_at) VALUES(?,?,?,?,?,?) "
+            "ON CONFLICT(fund_code) DO UPDATE SET holdings_json=excluded.holdings_json, report_label=excluded.report_label, report_date=excluded.report_date, source=excluded.source, fetched_at=excluded.fetched_at",
+            (code, json.dumps(parsed["holdings"], ensure_ascii=False), parsed["report_label"], parsed["report_date"], source, time.time()),
+        )
+    return True
 
 
 def to_sina_symbol(code: str) -> Optional[str]:
@@ -3136,6 +3579,9 @@ MANUAL_SECTOR = {
     "00941": "通信",
     "01876": "消费", "02020": "消费", "09992": "消费",
     "02476": "半导体",
+    # JP/KR/TW (overseas-archive pilot 968061 top-10, 2026-12-01)
+    "2330": "半导体", "005930": "半导体", "000660": "半导体",
+    "285A": "半导体", "7974": "消费电子",
 }
 
 # Short display names for CSRC level-2 industries (F10 INDUSTRYCSRC1 part
@@ -3573,6 +4019,190 @@ async def _fetch_em_quotes(secids: list[str]) -> dict:
     return out
 
 
+# Taiwan TWSE/TPEx official OpenAPI (Layer 14 of simonlin1212/global-
+# stock-data, S-tier, zero-auth): the TW quote leg now that Eastmoney
+# ulist 502s. Only the latest trading day is published — no history,
+# no intraday — so a row whose Date is not today is expired and yields
+# no quote (yesterday's move is never replayed as today's). One
+# full-market file per exchange, cached 10 min (the file itself changes
+# once a day); a failed fetch just leaves the symbol unquoted.
+_TWSE_API = {
+    "twse": ("https://openapi.twse.com.tw/v1",
+             "/exchangeReport/STOCK_DAY_ALL",
+             {"code": "Code", "name": "Name", "close": "ClosingPrice",
+              "change": "Change"}),
+    "tpex": ("https://www.tpex.org.tw/openapi/v1",
+             "/tpex_mainboard_daily_close_quotes",
+             {"code": "SecuritiesCompanyCode", "name": "CompanyName",
+              "close": "Close", "change": "Change"}),
+}
+_TWSE_SNAPSHOT_TTL = 600  # seconds; file changes once a day
+_twse_snapshot_cache: dict = {}  # url -> (fetched_at, rows)
+
+
+def _tw_roc_to_iso(s) -> Optional[str]:
+    """ROC date 1151201 -> 2026-12-01; 11509 -> 2026-09; else None."""
+    s = (s or "").strip()
+    if s.isdigit() and len(s) in (7, 5):
+        y = int(s[:3]) + 1911
+        return f"{y}-{s[3:5]}-{s[5:]}" if len(s) == 7 else f"{y}-{s[3:5]}"
+    return None
+
+
+def _tw_num(s):
+    """TWSE numbers are plain strings ('2280.00', '0.0000'); commas are
+    stripped defensively, blanks/dashes are None."""
+    if s is None:
+        return None
+    s = str(s).strip().replace(",", "")
+    if s in ("", "-", "--", "N/A", "X"):
+        return None
+    return _fnum(s)
+
+
+async def _fetch_twse_snapshot(url: str) -> list:
+    """One TWSE/TPEx full-market daily file, cached 10 min. Any failure
+    (HTTP, bad JSON, non-list) returns [] — the caller treats the
+    symbol as unquoted, never as a fabricated price."""
+    hit = _twse_snapshot_cache.get(url)
+    if hit and time.time() - hit[0] < _TWSE_SNAPSHOT_TTL:
+        return hit[1]
+    try:
+        resp = await upstream_get(url, timeout=15)
+        rows = resp.json()
+    except Exception:
+        return []
+    if not isinstance(rows, list) or not rows:
+        return []
+    _twse_snapshot_cache[url] = (time.time(), rows)
+    return rows
+
+
+async def _fetch_twse_quotes(secids: list[str], today=None) -> dict:
+    """Batch quotes for TW Eastmoney secids (178.xxxx) via TWSE/TPEx
+    OpenAPI. Returns {secid: {name, prev_close, current, change_pct,
+    quote_time}} in the same shape as _fetch_em_quotes. TWSE is tried
+    first, TPEx (OTC) only when the code is not listed; a row is used
+    only when its Date is today — otherwise the symbol stays unquoted.
+    `today` is injectable for tests; production passes nothing."""
+    out = {}
+    if not secids:
+        return out
+    today = today or datetime.now(CN_TZ).date()
+    qtime = datetime.now(CN_TZ).strftime("%Y-%m-%d %H:%M:%S")
+    for secid in secids:
+        code = secid.split(".", 1)[1] if "." in secid else secid
+        for market in ("twse", "tpex"):
+            base, path, fields = _TWSE_API[market]
+            rows = await _fetch_twse_snapshot(base + path)
+            row = next((r for r in rows
+                        if str(r.get(fields["code"]) or "").strip().upper()
+                        == code.upper()), None)
+            if row is None:
+                continue
+            if _tw_roc_to_iso(row.get("Date")) != today.isoformat():
+                break  # listed, but the file is not today's: expired
+            close = _tw_num(row.get(fields["close"]))
+            chg = _tw_num(row.get(fields["change"]))
+            if close is None or close <= 0 or chg is None:
+                break
+            prev = close - chg
+            if prev <= 0:
+                break
+            out[secid] = {
+                "name": (row.get(fields["name"]) or "").strip() or None,
+                "prev_close": prev, "current": close,
+                "change_pct": chg / prev * 100, "quote_time": qtime}
+            break
+    return out
+
+
+
+# Yahoo chart as the JP/KR quote fallback (TrueNAV 1.2 QDII 适配,
+# 2026-12-02): Eastmoney ulist 502s since 2026-12-01, so the five JP/KR
+# names in the 968061 top-10 have no quote. One chart call per symbol
+# across query1/query2 (same hosts + UA + 15s timeout as the HK/US
+# Yahoo leg, verified live 2026-12-02: 7974.T 8612, 005930.KS 197900,
+# 285A.T 10200, 000660.KS 1302000, 6098.T 17745). Only the latest
+# trading day counts — a regularMarketTime from an earlier date is
+# stale, never replayed as today's move. A failed fetch just leaves
+# the symbol unquoted; the quality gate judges the rest. Yahoo is
+# throttled often in production, so this leg only runs for secids
+# ulist missed, and results ride the normal 45s quote cache plus the
+# per-source breaker — no extra calls.
+_YAHOO_EM_SUFFIX = {"176": ".T", "177": ".KS"}
+_JP_KR_TZ = ZoneInfo("Asia/Tokyo")  # JST == KST, both UTC+9, no DST
+
+
+def _yahoo_em_symbol(secid: str) -> Optional[str]:
+    """Yahoo Finance symbol for a JP/KR Eastmoney secid (176.7974 ->
+    7974.T, 177.005930 -> 005930.KS), or None for any other prefix.
+    TW (178) stays on the TWSE leg; A/HK/US go through Sina/Yahoo by
+    their own paths. Kept separate from _yahoo_symbol (trends/kline/
+    MRF): those paths must not silently gain JP/KR coverage."""
+    prefix, _, code = (secid or "").partition(".")
+    suffix = _YAHOO_EM_SUFFIX.get(prefix)
+    if not suffix or not code:
+        return None
+    return code.upper() + suffix
+
+
+async def _fetch_yahoo_em_quotes(secids: list[str], today=None) -> dict:
+    """Batch quotes for JP/KR Eastmoney secids (176.*/177.*) via Yahoo
+    chart meta (regularMarketPrice / chartPreviousClose, previousClose
+    as fallback). Returns {secid: {name, prev_close, current,
+    change_pct, quote_time}} in the same shape as _fetch_em_quotes.
+    A row is used only when regularMarketTime falls on `today` in the
+    market timezone (UTC+9) — an older quote is expired and yields no
+    quote, and a missing timestamp cannot prove freshness either.
+    `today` is injectable for tests; production passes nothing."""
+    out = {}
+    if not secids:
+        return out
+    today = today or datetime.now(CN_TZ).date()
+    qtime = datetime.now(CN_TZ).strftime("%Y-%m-%d %H:%M:%S")
+
+    async def one(secid: str):
+        ysym = _yahoo_em_symbol(secid)
+        if not ysym:
+            return secid, None
+        for host in ("query1", "query2"):
+            try:
+                resp = await upstream_get(
+                    f"https://{host}.finance.yahoo.com/v8/finance/chart/{ysym}"
+                    "?range=1d&interval=1d",
+                    timeout=15)
+                found = (resp.json().get("chart") or {}).get("result")
+                if not found:
+                    continue
+                meta = found[0].get("meta") or {}
+                cur = _fnum(meta.get("regularMarketPrice"))
+                prev = (_fnum(meta.get("chartPreviousClose"))
+                        or _fnum(meta.get("previousClose")))
+                if not cur or not prev or prev <= 0 or cur <= 0:
+                    return secid, None
+                rmt = meta.get("regularMarketTime")
+                if not rmt:
+                    return secid, None  # no timestamp: cannot prove fresh
+                qdate = datetime.fromtimestamp(rmt, tz=_JP_KR_TZ).date()
+                if qdate != today:
+                    return secid, None  # expired: never replayed
+                return secid, {"name": meta.get("shortName") or meta.get("longName"),
+                               "prev_close": prev, "current": cur,
+                               "change_pct": (cur - prev) / prev * 100,
+                               "quote_time": qtime}
+            except Exception:
+                continue
+        return secid, None
+
+    for secid, quote in await asyncio.gather(*(one(s) for s in secids)):
+        if quote:
+            out[secid] = quote
+    if out:
+        print(f"[quotes] {sorted(out)} via yahoo-jpkr", flush=True)
+    return out
+
+
 def _sina_to_secid(sym: str) -> Optional[str]:
     """Eastmoney secid for a Sina HK/US symbol (hk00700 -> 116.00700,
     gb_nvda -> 105.NVDA). None for A-shares (sh/sz)."""
@@ -3642,8 +4272,9 @@ async def _fetch_yahoo_quotes(symbols: list[str]) -> dict:
 
 
 async def _refresh_quotes(symbols: list[str]) -> dict:
-    """Fetch quotes (Sina for A/HK/US, Eastmoney ulist for JP/KR/TW secids)
-    and merge into the cache. Caller holds the lock."""
+    """Fetch quotes (Sina for A/HK/US, Eastmoney ulist for JP/KR/TW secids,
+    TWSE for TW, Yahoo chart for JP/KR secids ulist missed) and merge into
+    the cache. Caller holds the lock."""
     symbols = sorted(set(symbols))
     if not symbols:
         return {}
@@ -3654,7 +4285,22 @@ async def _refresh_quotes(symbols: list[str]) -> dict:
     em_syms = [s for s in symbols if "." in s]
     quotes = {}
     if em_syms:
-        quotes.update(await _fetch_em_quotes(em_syms))
+        # TW secids (178.*) go to TWSE/TPEx OpenAPI — ulist 502s and the
+        # TW leg is now served officially. JP/KR stay on ulist, Yahoo
+        # below only for the ones ulist missed.
+        tw_syms = [s for s in em_syms if s.split(".", 1)[0] == "178"]
+        if tw_syms:
+            quotes.update(await _fetch_twse_quotes(tw_syms))
+        other_em = [s for s in em_syms if s.split(".", 1)[0] != "178"]
+        if other_em:
+            quotes.update(await _fetch_em_quotes(other_em))
+            # JP/KR secids ulist missed (502/throttle/partial) fall back
+            # to Yahoo chart; ulist hits are never re-fetched.
+            missing_jpkr = [s for s in other_em
+                            if s.split(".", 1)[0] in ("176", "177")
+                            and s not in quotes]
+            if missing_jpkr:
+                quotes.update(await _fetch_yahoo_em_quotes(missing_jpkr))
     if not sina_syms:
         _quote_cache.update(at=now, quotes={**cached, **quotes})
         return {s: _quote_cache["quotes"][s] for s in symbols if s in _quote_cache["quotes"]}
@@ -3897,9 +4543,35 @@ def _em_want_types(code: str, market_map: Optional[dict]) -> Optional[list]:
     return None
 
 
+_PREFERRED_SHARE_RE = re.compile(r"优先|preferred|\bpref\b", re.I)
+
+
+def _norm_stock_name(s: str) -> str:
+    """Name key for exact matching: lowercased, all spaces/punctuation
+    stripped (CJK kept). "Samsung Electronics" and "SamsungElectronics"
+    are the same name; "Samsung Electronics Preferred" is not."""
+    return re.sub(r"[^\w]", "", (s or "").lower(), flags=re.UNICODE)
+
+
+def _name_exact(holding_name: str, cand_name: str) -> bool:
+    a, b = _norm_stock_name(holding_name), _norm_stock_name(cand_name)
+    return bool(a and b) and a == b
+
+
 def _name_match(holding_name: str, cand_name: str) -> bool:
+    """Exact match, or a prefix match that is not a preferred share.
+    A bare prefix match mis-resolves Samsung Electronics (005930 common)
+    to its preferred listing (005935, "Samsung Electronics Preferred" /
+    "三星电子优先股") whenever the preferred row comes first — verified
+    live 2026-12-01 via the suggest API."""
     a, b = (holding_name or "").strip(), (cand_name or "").strip()
-    return bool(a and b) and (a == b or a.startswith(b) or b.startswith(a))
+    if not a or not b:
+        return False
+    if a == b or _name_exact(a, b):
+        return True
+    if _PREFERRED_SHARE_RE.search(cand_name) or _PREFERRED_SHARE_RE.search(holding_name):
+        return False
+    return a.startswith(b) or b.startswith(a)
 
 
 async def _suggest_stock_secid(code: str, name: str, want_types: list) -> Optional[str]:
@@ -3907,7 +4579,8 @@ async def _suggest_stock_secid(code: str, name: str, want_types: list) -> Option
     API. ISINs are not searchable (verified empty), so search by stock
     name with progressive shortening; bare local codes are also tried as
     the query. A row is accepted only when its SecurityTypeName is in
-    want_types and its name prefix-matches the holding name."""
+    want_types and its name matches the holding name (exact first, then
+    prefix — preferred shares never match a common-share name)."""
     from urllib.parse import quote
     queries = []
     c = (code or "").strip().upper()
@@ -3928,12 +4601,17 @@ async def _suggest_stock_secid(code: str, name: str, want_types: list) -> Option
                 f"&type=14&count=10&token={SUGGEST_TOKEN}",
                 referer="https://quote.eastmoney.com/", timeout=10)
             rows = (resp.json().get("QuotationCodeTable") or {}).get("Data") or []
-            for r in rows:
-                qid = str(r.get("QuoteID") or "")
-                if str(r.get("SecurityTypeName") or "") in want_types and \
-                        re.fullmatch(r"(176|177|178)\..+", qid) and \
-                        _name_match(n, str(r.get("Name") or "")):
-                    return qid
+            # Two passes per query: exact names first, then prefix
+            # matches (preferred shares excluded inside _name_match).
+            # A single prefix pass returns whichever row the API lists
+            # first — for Samsung that was the 005935 preferred share.
+            for matcher in (_name_exact, _name_match):
+                for r in rows:
+                    qid = str(r.get("QuoteID") or "")
+                    if str(r.get("SecurityTypeName") or "") in want_types and \
+                            re.fullmatch(r"(176|177|178)\..+", qid) and \
+                            matcher(n, str(r.get("Name") or "")):
+                        return qid
         except Exception:
             continue
     return None
@@ -3966,7 +4644,14 @@ async def resolve_em_secid(code: str, name: Optional[str],
 
 async def holding_quote_symbol(h: dict, market_map: Optional[dict]) -> Optional[str]:
     """Quote-cache symbol for one holding: Sina symbol for A/HK/US, or the
-    Eastmoney secid (contains '.') for JP/KR/TW, or None."""
+    Eastmoney secid (contains '.') for JP/KR/TW, or None. Holdings with a
+    known market (overseas archive) build the symbol directly from
+    code + market — no suggest lookup, so a 4-digit TW code (2330) can
+    never resolve to its JP namesake and a KR code never falls through
+    to a bogus sz-prefixed Sina symbol."""
+    market = (h.get("market") or "").upper() or None
+    if market:
+        return _overseas_quote_symbol(h["code"], market)
     if _em_want_types(h["code"], market_map):
         return await resolve_em_secid(h["code"], h.get("name"), market_map)
     return to_sina_symbol(h["code"])
@@ -3989,8 +4674,9 @@ def _tencent_code(secid: str) -> Optional[str]:
 
 def _yahoo_symbol(secid: str) -> Optional[str]:
     """Yahoo Finance symbol for an Eastmoney secid, or None when Yahoo
-    has no reliable equivalent (JP/KR/TW 176/177/178, CSI indices 2.,
-    Beijing 4/8/92 under prefix 0.). US: bare ticker with Yahoo's dash
+    has no reliable equivalent (TW 178, CSI indices 2.,
+    Beijing 4/8/92 under prefix 0.; JP/KR 176/177 map in
+    _yahoo_em_symbol, quotes only). US: bare ticker with Yahoo's dash
     convention (BRK.B -> BRK-B); HK: 4-digit padded + .HK (00700 ->
     0700.HK, 09988 -> 9988.HK); SH 1. -> .SS; SZ 0/3 under 0. -> .SZ."""
     prefix, _, code = secid.partition(".")
@@ -4214,16 +4900,28 @@ async def fetch_stock_trends(secid: str, date_str: str) -> Optional[dict]:
 
 
 async def fetch_holding_trends(code: str, market_map: Optional[dict], date_str: str,
-                               name: Optional[str] = None) -> Optional[dict]:
+                               name: Optional[str] = None,
+                               market: Optional[str] = None) -> Optional[dict]:
     """Trends for one holding, trying secid candidates in order; remembers
     the working prefix per ticker and backs off TRENDS_TTL after a total
     failure so a bad code doesn't hammer upstream on every page refresh.
     JP/KR/TW holdings (ISIN / bare local codes) resolve via the suggest
-    API instead (see resolve_em_secid)."""
+    API instead (see resolve_em_secid); holdings with a known market
+    (overseas archive) build the secid directly from code + market."""
     c = (code or "").strip().upper()
     if time.time() - _secid_fail_at.get(c, 0) < _trends_ttl():
         return None
     async with _trends_sem:
+        secid = _direct_em_secid(c, market)
+        if secid:
+            tr = await fetch_stock_trends(secid, date_str)
+            if tr and tr.get("points"):
+                return tr
+            # Known market + exact code: never fall back to a name-prefix
+            # suggest lookup (it can substitute a different listing,
+            # e.g. Samsung preferred).
+            _secid_fail_at[c] = time.time()
+            return None
         if _em_want_types(c, market_map):
             secid = await resolve_em_secid(c, name, market_map)
             if secid:
@@ -4692,19 +5390,19 @@ async def _trends_warm_once():
     n = 0
     if rows:
         date_str = datetime.now(CN_TZ).strftime("%Y-%m-%d")
-        uniq = {}          # holding code -> (market map, name)
+        uniq = {}          # holding code -> (market map, name, market)
         feeder_codes = []
         for r in rows:
             hold = await fetch_holdings(r["fund_code"])
             mmap = await fetch_stock_market_map(r["fund_code"])
             for h in hold["holdings"]:
                 if h["weight"]:
-                    uniq.setdefault(h["code"], (mmap, h.get("name")))
+                    uniq.setdefault(h["code"], (mmap, h.get("name"), h.get("market")))
             if _is_feeder(r["fund_name"], hold["holdings"]):
                 feeder_codes.append(r["fund_code"])
         await asyncio.gather(*[
-            _jittered(fetch_holding_trends(c, m, date_str, n))
-            for c, (m, n) in uniq.items()])
+            _jittered(fetch_holding_trends(c, m, date_str, n, mk))
+            for c, (m, n, mk) in uniq.items()])
         n = len(uniq)
         for fc in feeder_codes:
             idx = await resolve_fund_index(fc)
@@ -4818,7 +5516,7 @@ async def _warm_fund_trends(code: str):
         mmap = await fetch_stock_market_map(code)
         date_str = datetime.now(CN_TZ).strftime("%Y-%m-%d")
         await asyncio.gather(*[
-            fetch_holding_trends(h["code"], mmap, date_str, h.get("name"))
+            fetch_holding_trends(h["code"], mmap, date_str, h.get("name"), h.get("market"))
             for h in hold["holdings"] if h["weight"]])
     except Exception as e:
         print(f"[watchlist] trends warm failed for {code}: {e!r}", flush=True)
@@ -5260,10 +5958,24 @@ async def _compute_estimates(uid):
         # 0.00% into a fake -0.02%.
         if cn_preopen or us_holiday:
             est_pct = None
+        # QDII overseas fallback (TrueNAV 1.2 QDII 适配): an estimate
+        # built on overseas-archive holdings is published only when
+        # the quality gate passes — enough of the disclosed weight with
+        # live quotes and a fresh-enough report. Otherwise the card
+        # shows the official NAV only (est None), never a partial
+        # number dressed up as a whole-fund move. quoted_w_ext counts
+        # every holding with a quote row (ext or regular).
+        degraded_reason = None
+        if est_pct is not None and hold.get("source") == "overseas" \
+                and not feeder_applied and not bond_applied:
+            ok, degraded_reason = _overseas_estimate_ok(
+                coverage, quoted_w_ext, hold.get("report_date"))
+            if not ok:
+                est_pct = None
         est_nav = nav["dwjz"] * (1 + est_pct / 100) if (nav["dwjz"] and est_pct is not None) else None
         # Ext estimate only when the fund holds US stocks with valid ext data
         # (change_pct_ext is None during US regular hours -> null then too).
-        show_ext = has_us and has_ext
+        show_ext = has_us and has_ext and degraded_reason is None
         est_nav_ext = nav["dwjz"] * (1 + est_pct_ext / 100) if (show_ext and nav["dwjz"]) else None
         ftype = fund_types.get(r["fund_code"])
         # QDII funds publish NAV T-1; domestic funds (incl. A+H via 港股通)
@@ -5310,6 +6022,8 @@ async def _compute_estimates(uid):
             "stock_position_pct": round(stock_position, 2) if stock_position is not None else None,
             "residual_pct": round(_residual_pct(raw_coverage, stock_position), 2),
             "report_label": hold["report_label"], "report_date": hold["report_date"],
+            "holdings_source": hold.get("source"),
+            "degraded_reason": degraded_reason,
             "quote_time": quote_time,
             "stale": False if no_stock_holdings else (nav["stale"] or hold["stale"] or q_stale),
             "skipped_holdings": skipped, "holdings": detail,
@@ -6598,9 +7312,10 @@ async def _compute_series(uid):
     uniq = {}
     for _, _, holdings, mmap, _, _ in per_fund:
         for h in holdings:
-            uniq.setdefault(h["code"], (mmap, h.get("name")))
+            uniq.setdefault(h["code"], (mmap, h.get("name"), h.get("market")))
     fetched = await asyncio.gather(*[
-        fetch_holding_trends(c, mmap, date_str, n) for c, (mmap, n) in uniq.items()],
+        fetch_holding_trends(c, mmap, date_str, n, mk)
+        for c, (mmap, n, mk) in uniq.items()],
         return_exceptions=True)
     trends_by_code = {c: (None if isinstance(v, Exception) else v)
                       for c, v in zip(uniq.keys(), fetched)}
@@ -7239,8 +7954,17 @@ def _daily_changes(closes: dict) -> dict:
 
 async def _holding_daily_changes(h: dict, mmap) -> dict:
     """Daily change% map for one holding via Eastmoney kline; {} when no
-    secid yields enough closes. JP/KR/TW resolve by name like trends."""
+    secid yields enough closes. JP/KR/TW resolve by name like trends;
+    holdings with a known market (overseas archive) use the exact
+    code + market secid only."""
     c = (h["code"] or "").strip().upper()
+    direct = _direct_em_secid(c, h.get("market"))
+    if direct:
+        closes = await fetch_daily_closes(direct)
+        if len(closes) >= 30:
+            _us_prefix_cache[c] = direct.split(".", 1)[0]
+            return _daily_changes(closes)
+        return {}
     if _em_want_types(c, mmap):
         secid = await resolve_em_secid(c, h.get("name"), mmap)
         secids = [secid] if secid else []
@@ -7846,7 +8570,7 @@ async def _prewarm_one(code: str):
     date_str = datetime.now(CN_TZ).strftime("%Y-%m-%d")
     for h in hold["holdings"]:
         if h["weight"]:
-            await fetch_holding_trends(h["code"], mmap, date_str, h.get("name"))
+            await fetch_holding_trends(h["code"], mmap, date_str, h.get("name"), h.get("market"))
     # Holder-count library (v1.5.0): ranking funds join the library
     # as they are backfilled; best effort, never fails the prewarm.
     try:
@@ -8460,6 +9184,18 @@ async def _estimate_one(code: str, fund_name: str = "") -> dict:
         bond_applied, est_pct = True, bond_chg
     if cn_preopen or us_holiday:
         est_pct = None
+    # QDII overseas fallback (TrueNAV 1.2 QDII 适配): same quality gate
+    # as /api/estimates — a thin/stale overseas disclosure degrades to
+    # official-NAV-only instead of a partial-coverage estimate.
+    degraded_reason = None
+    if est_pct is not None and hold.get("source") == "overseas" \
+            and not feeder_applied and not bond_applied:
+        quoted_w = sum(h["weight"] for h, sym in zip(hold["holdings"], syms)
+                       if sym and sym in quotes)
+        ok, degraded_reason = _overseas_estimate_ok(
+            coverage, quoted_w, hold.get("report_date"))
+        if not ok:
+            est_pct = None
     no_stock = coverage == 0 and not feeder_applied and not bond_applied
     if est_pct is not None and not feeder_applied and not bond_applied and not no_stock and not is_mrf:
         est_pct = _apply_beta(est_pct, _beta_row(code))
@@ -8475,7 +9211,9 @@ async def _estimate_one(code: str, fund_name: str = "") -> dict:
             "bond_proxy_name": _bond_proxy_for(ftype)[2] if bond_applied else None,
             "us_holiday": us_holiday,
             "cn_preopen": cn_preopen,
-            "report_label": hold["report_label"], "report_date": hold["report_date"]}
+            "report_label": hold["report_label"], "report_date": hold["report_date"],
+            "holdings_source": hold.get("source"),
+            "degraded_reason": degraded_reason}
 
 
 _FTYPE_CAT = (("股票", "gp"), ("混合", "hh"), ("债券", "zq"),
