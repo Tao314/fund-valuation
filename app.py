@@ -2595,6 +2595,9 @@ def _nav_from_row(row) -> dict:
 # future-proof attempts), then the seed map below (from JPM factsheets).
 # Resolution result cached in mrf_symbol_map: success permanently,
 # failure 1 day.
+# 2026-12-02: Yahoo/Morningstar lagged a day (968061 12-01 NAV published
+# but Yahoo still showed 11-30), so fetch_mrf_nav now takes fuyao as a
+# second source and keeps whichever nav_date is newer.
 MRF_ISIN_SEED = {"968061": "HK0000555752", "968062": "HK0000555760",
                  "968063": "HK0000555778"}
 MRF_YAHOO_SEED = {"968061": "0P0001IVWZ.HK", "968062": "0P0001IVX0.HK"}
@@ -2677,18 +2680,27 @@ async def resolve_mrf_symbol(code: str, name: str = "") -> Optional[str]:
     return symbol
 
 
-async def fetch_mrf_nav(code: str, name: str = "") -> dict:
-    """NAV for an MRF fund from Yahoo daily closes. Same return shape and
-    nav_cache (TTL 600s) as fetch_nav. Raises HTTPException(502) when no
-    source works; the caller renders empty NAV fields then."""
+def _write_nav_cache(code: str, nav: dict) -> None:
+    """Upsert one nav_cache row (same columns as fetch_nav)."""
     with db() as conn:
-        row = conn.execute("SELECT * FROM nav_cache WHERE fund_code=?", (code,)).fetchone()
-    if row and time.time() - row["fetched_at"] < NAV_TTL and _nav_from_row(row)["prev_dwjz"] is not None:
-        return {**_nav_from_row(row), "stale": False}
+        conn.execute(
+            "INSERT INTO nav_cache(fund_code, nav_date, dwjz, jzzzl, prev_nav_date, prev_dwjz, prev_jzzzl, fetched_at) "
+            "VALUES(?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(fund_code) DO UPDATE SET nav_date=excluded.nav_date, dwjz=excluded.dwjz, jzzzl=excluded.jzzzl, "
+            "prev_nav_date=excluded.prev_nav_date, prev_dwjz=excluded.prev_dwjz, prev_jzzzl=excluded.prev_jzzzl, "
+            "fetched_at=excluded.fetched_at",
+            (code, nav["nav_date"], nav["dwjz"], nav["jzzzl"],
+             nav["prev_nav_date"], nav["prev_dwjz"], nav["prev_jzzzl"], time.time()),
+        )
+
+
+async def _fetch_mrf_nav_yahoo(code: str, name: str = "") -> Optional[dict]:
+    """MRF NAV from Yahoo daily closes. None on any failure (no symbol,
+    HTTP error, too few points)."""
     try:
         symbol = await resolve_mrf_symbol(code, name)
         if not symbol:
-            raise ValueError("no Yahoo symbol")
+            return None
         resp = await upstream_get(
             f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?range=1mo&interval=1d",
             timeout=15)
@@ -2697,31 +2709,53 @@ async def fetch_mrf_nav(code: str, name: str = "") -> dict:
         pts = [(datetime.fromtimestamp(t, CN_TZ).strftime("%Y-%m-%d"), float(c))
                for t, c in zip(result["timestamp"], closes) if c is not None]
         if len(pts) < 2:
-            raise ValueError("not enough NAV points")
+            return None
         (prev_date, prev_close), (nav_date, close) = pts[-2], pts[-1]
         prev_jzzzl = (round((prev_close - pts[-3][1]) / pts[-3][1] * 100, 2)
                       if len(pts) >= 3 and pts[-3][1] else None)
-        nav = {
+        return {
             "nav_date": nav_date, "dwjz": round(close, 4),
             "jzzzl": round((close - prev_close) / prev_close * 100, 2) if prev_close else 0.0,
             "prev_nav_date": prev_date, "prev_dwjz": round(prev_close, 4),
             "prev_jzzzl": prev_jzzzl,
         }
-        with db() as conn:
-            conn.execute(
-                "INSERT INTO nav_cache(fund_code, nav_date, dwjz, jzzzl, prev_nav_date, prev_dwjz, prev_jzzzl, fetched_at) "
-                "VALUES(?,?,?,?,?,?,?,?) "
-                "ON CONFLICT(fund_code) DO UPDATE SET nav_date=excluded.nav_date, dwjz=excluded.dwjz, jzzzl=excluded.jzzzl, "
-                "prev_nav_date=excluded.prev_nav_date, prev_dwjz=excluded.prev_dwjz, prev_jzzzl=excluded.prev_jzzzl, "
-                "fetched_at=excluded.fetched_at",
-                (code, nav["nav_date"], nav["dwjz"], nav["jzzzl"],
-                 nav["prev_nav_date"], nav["prev_dwjz"], nav["prev_jzzzl"], time.time()),
-            )
-        return {**nav, "stale": False}
     except Exception:
+        return None
+
+
+async def fetch_mrf_nav(code: str, name: str = "") -> dict:
+    """NAV for an MRF fund: Yahoo daily closes first, fuyao second.
+    Yahoo/Morningstar lagged a day on 2026-12-02 (968061 12-01 NAV was
+    published but Yahoo still showed 11-30), so when Yahoo fails or its
+    latest date is no newer than the cached NAV, fuyao is consulted and
+    whichever source has the newer nav_date wins. A lagging source never
+    overwrites a newer cached NAV. Same return shape and nav_cache
+    (TTL 600s) as fetch_nav. Raises HTTPException(502) when no source
+    works; the caller renders empty NAV fields then."""
+    with db() as conn:
+        row = conn.execute("SELECT * FROM nav_cache WHERE fund_code=?", (code,)).fetchone()
+    if row and time.time() - row["fetched_at"] < NAV_TTL and _nav_from_row(row)["prev_dwjz"] is not None:
+        return {**_nav_from_row(row), "stale": False}
+    cached = _nav_from_row(row) if row else None
+    yahoo_nav = await _fetch_mrf_nav_yahoo(code, name)
+    fuyao_nav = None
+    if FUYAO_ENABLED and (yahoo_nav is None or (
+            cached is not None
+            and (yahoo_nav.get("nav_date") or "") <= (cached.get("nav_date") or ""))):
+        fuyao_nav = await fetch_nav_fuyao(code)
+    live = yahoo_nav is not None or fuyao_nav is not None
+    candidates = [n for n in (yahoo_nav, fuyao_nav, cached) if n and n.get("dwjz")]
+    if not candidates:
         if row:
             return {**_nav_from_row(row), "stale": True}
         raise HTTPException(502, f"净值数据暂时不可用（{code}）")
+    best = max(candidates, key=lambda n: n.get("nav_date") or "")
+    if not live:
+        # Both sources failed and the winner is the cached row: serve it
+        # stale without refreshing fetched_at, so the next call retries.
+        return {**best, "stale": True}
+    _write_nav_cache(code, best)
+    return {**best, "stale": False}
 
 
 # ------------------------------------------------- fuyao fallback (v1.4.7)
