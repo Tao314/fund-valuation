@@ -1,14 +1,15 @@
 // Holdings summary card display (2026-12-03):
 // - total card: reference layout (Tristan's original screenshot):
 //   two columns, two rows — line 1 left 总资产 + "N只 · X涨Y跌[Z平]",
-//   line 1 right 总浮动盈亏 + %; line 2 left amount, line 2 right
+//   line 1 right 浮动盈亏 + %; line 2 left amount, line 2 right
 //   当日盈亏 + %. P&L % after the money (no parens, signed,
 //   fund-card format); bottom grid gone. Gaps are 8px so the two
 //   columns fit the 342px inner width at 390px (12px gaps wrapped
 //   the side below on the real phone).
 // - per-category detail blocks inside the total card: one two-column
 //   block per category (name + count split in the label row, MV below;
-//   P&L + % right). Amounts 13px, % one step smaller at 12px.
+//   P&L + % right). Everything 12px except % at 11px (2026-12-03:
+//   label drops the 总, sizes unified, rows vertically centered).
 // - category sections: no summary block at all (title + fund cards
 //   only); the per-category figures live in the total card's detail
 //   blocks above.
@@ -37,6 +38,9 @@ assert(!html.includes('<div class="hold-sum-total" id="hold-sum-total">--</div><
 assert(html.includes('id="hold-sum-cats"'), "hold-sum-cats container missing");
 assert(!html.includes("gt-sum"), "category section summary (.gt-sum) must be gone");
 assert(!html.includes("holdGroupSumHtml"), "holdGroupSumHtml must be gone");
+assert(!html.includes("总浮动盈亏"), "总浮动盈亏 must be gone, top label is 浮动盈亏");
+assert(html.includes('<div class="hold-sum-row"><span>浮动盈亏</span><b id="hold-sum-profit">'),
+  "top P&L label must be 浮动盈亏");
 
 // -- CSS ----------------------------------------------------------------
 const countCss = html.match(/\.hold-sum-count \{[^}]*\}/);
@@ -53,14 +57,18 @@ const topCss = html.match(/\.hold-sum-top \{[^}]*\}/);
 assert(topCss && topCss[0].includes("flex-wrap: wrap"),
   ".hold-sum-top must wrap on overflow");
 assert(topCss[0].includes("gap: 8px"), ".hold-sum-top gap must be 8px");
+assert(topCss[0].includes("align-items: center"),
+  ".hold-sum-top must vertically center its columns");
 const sideRowCss = html.match(/\.hold-sum-side \.hold-sum-row \{[^}]*\}/);
 assert(sideRowCss && sideRowCss[0].includes("gap: 8px"), ".hold-sum-side row gap must be 8px");
 assert(labelRowCss[0].includes("gap: 8px"), ".hold-sum-label-row gap must be 8px");
 
 const totalCss = html.match(/\.hold-sum-total \{[^}]*\}/);
-assert(totalCss && totalCss[0].includes("font-size: 13px"), ".hold-sum-total must be 13px, same as P&L numbers");
+assert(totalCss && totalCss[0].includes("font-size: 12px"), ".hold-sum-total must be 12px, same as everything else");
+const sideBCss = html.match(/\.hold-sum-side \.hold-sum-row b \{[^}]*\}/);
+assert(sideBCss && sideBCss[0].includes("font-size: 12px"), ".hold-sum-side P&L money must be 12px");
 const pctCss = html.match(/\.hold-sum-side \.hold-sum-row b \.pct \{[^}]*\}/);
-assert(pctCss && pctCss[0].includes("font-size: 12px"), ".pct inside hold-sum P&L rows must be 12px");
+assert(pctCss && pctCss[0].includes("font-size: 11px"), ".pct inside hold-sum P&L rows must be 11px, one step below money");
 
 // -- helpers ------------------------------------------------------------
 // same formatters as the page (copied verbatim from index.html)
@@ -120,23 +128,23 @@ function w(text, px) {
 }
 const INNER = 342;
 // total card, two columns two rows (reference layout): left column is
-// the wider of the amount (13px) and the label row (label 12px + gap 8
+// the wider of the amount (12px) and the label row (label 12px + gap 8
 // + count 12px); right side is the longest P&L row (label 12px +
-// gap 8 + money 13px + % 12px); columns separated by gap 8.
+// gap 8 + money 12px + % 11px); columns separated by gap 8.
 const labelRow = w("总资产", 12) + 8 + w("9只 · 3涨6跌", 12);
-const left = Math.max(w("¥153,974.71", 13), labelRow);
-const rightRow = w("总浮动盈亏", 12) + 8 + w("-¥43,394.71", 13) + w(" ", 13) + w("-21.99%", 12);
+const left = Math.max(w("¥153,974.71", 12), labelRow);
+const rightRow = w("浮动盈亏", 12) + 8 + w("-¥43,394.71", 12) + w(" ", 12) + w("-21.99%", 11);
 assert(left + 8 + rightRow <= INNER,
   `total row overflows at 390px: ${left + 8 + rightRow}`);
 assert(labelRow <= INNER, "label row overflows");
 // with a flat fund the count grows by one segment; still must fit
 const labelRowFlat = w("总资产", 12) + 8 + w("9只 · 3涨5跌1平", 12);
-assert(Math.max(w("¥153,974.71", 13), labelRowFlat) + 8 + rightRow <= INNER,
+assert(Math.max(w("¥153,974.71", 12), labelRowFlat) + 8 + rightRow <= INNER,
   "total row with a flat fund overflows at 390px");
 // category block: label row (name + count) / MV left, longest P&L row right
 const catLabelRow = w("稳健理财", 12) + 8 + w("4只 · 2涨2跌", 12);
-const catLeft = Math.max(catLabelRow, w("¥90,337.61", 13));
-const catRight = w("浮动盈亏", 12) + 8 + w("-¥19,885.18", 13) + w(" ", 13) + w("-18.04%", 12);
+const catLeft = Math.max(catLabelRow, w("¥90,337.61", 12));
+const catRight = w("浮动盈亏", 12) + 8 + w("-¥19,885.18", 12) + w(" ", 12) + w("-18.04%", 11);
 assert(catLabelRow <= INNER, "cat label row overflows");
 assert(catLeft + 8 + catRight <= INNER,
   `category block overflows at 390px: ${catLeft + 8 + catRight}`);

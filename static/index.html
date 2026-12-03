@@ -220,13 +220,13 @@
   .fund-card .fc-spark svg { display: block; width: 100%; height: 80px; }
   .fund-card { cursor: pointer; }
   /* holdings page (v3.0.0 Phase 2): reuses .card/.fund-card/.group-title */
-  .hold-sum-top { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; align-items: flex-start; }
+  .hold-sum-top { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; align-items: center; }
   .hold-sum-label { font-size: 12px; color: var(--text-secondary); }
-  .hold-sum-total { font-size: 13px; font-weight: 600; color: var(--text-primary); margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .hold-sum-total { font-size: 12px; font-weight: 600; color: var(--text-primary); margin-top: 2px; font-variant-numeric: tabular-nums; }
   .hold-sum-side { text-align: right; flex: none; }
   .hold-sum-side .hold-sum-row { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--text-secondary); margin-top: 2px; align-items: center; }
-  .hold-sum-side .hold-sum-row b { font-size: 13px; font-weight: 600; color: var(--text-primary); font-variant-numeric: tabular-nums; }
-  .hold-sum-side .hold-sum-row b .pct { font-size: 12px; }
+  .hold-sum-side .hold-sum-row b { font-size: 12px; font-weight: 600; color: var(--text-primary); font-variant-numeric: tabular-nums; }
+  .hold-sum-side .hold-sum-row b .pct { font-size: 11px; }
   .hold-sum-count { font-size: 12px; color: var(--text-primary); font-variant-numeric: tabular-nums; }
   .hold-sum-label-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
   .hold-sum-cats { border-top: 1px solid var(--border); margin-top: 12px; padding-top: 12px; }
@@ -589,7 +589,7 @@
         <div class="hold-sum-top">
           <div><div class="hold-sum-label-row"><div class="hold-sum-label">总资产</div><div class="hold-sum-count" id="hold-sum-count"></div></div><div class="hold-sum-total" id="hold-sum-total">--</div><div class="muted" id="hold-sum-note"></div></div>
           <div class="hold-sum-side">
-            <div class="hold-sum-row"><span>总浮动盈亏</span><b id="hold-sum-profit">--</b></div>
+            <div class="hold-sum-row"><span>浮动盈亏</span><b id="hold-sum-profit">--</b></div>
             <div class="hold-sum-row"><span>当日盈亏</span><b id="hold-sum-day">--</b></div>
           </div>
         </div>
