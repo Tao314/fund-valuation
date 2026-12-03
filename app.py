@@ -6418,6 +6418,55 @@ def _holdings_grouped(uid):
     return by_code, meta, cats
 
 
+def _holding_totals(items):
+    """Summary over per-fund (cost, mv, day) Decimal triples.
+
+    cost counts every non-pending fund (pending passes 0); mv is None
+    when the fund has no usable NAV; day is None when the day P&L is
+    not computable. Same rules as the old inline totals: profit uses
+    valued funds only, profit_rate divides by total cost, day rate
+    divides by yesterday's market value (market value - day profit).
+    Up/down split counts day P&L sign; zero or uncomputable is flat.
+    Shared by the total card and the per-category headers.
+    """
+    total_cost = Decimal("0")
+    valued_mv = Decimal("0")
+    valued_cost = Decimal("0")
+    valued_day = Decimal("0")
+    n_valued = n_day = 0
+    up = down = flat = 0
+    for cost, mv, day in items:
+        total_cost += cost
+        if mv is not None:
+            valued_mv += mv
+            valued_cost += cost
+            n_valued += 1
+        if day is not None:
+            valued_day += day
+            n_day += 1
+        if day is not None and day > 0:
+            up += 1
+        elif day is not None and day < 0:
+            down += 1
+        else:
+            flat += 1
+    profit = valued_mv - valued_cost if n_valued else None
+    return {
+        "market_value": _holding_money(valued_mv) if n_valued else None,
+        "cost": _holding_money(total_cost),
+        "profit": _holding_money(profit) if profit is not None else None,
+        "profit_rate": round(float(profit / total_cost * 100), 2) if (profit is not None and total_cost) else None,
+        "day_profit": _holding_money(valued_day) if n_day else None,
+        "day_profit_rate": round(float(valued_day / (valued_mv - valued_day) * 100), 2)
+            if (n_day and (valued_mv - valued_day) != 0) else None,
+        "fund_count": len(items),
+        "valued_fund_count": n_valued,
+        "up_count": up,
+        "down_count": down,
+        "flat_count": flat,
+    }
+
+
 def _aggregate_holdings(uid, now=None):
     """(funds, summary): per-fund aggregates + totals, cache reads only.
 
@@ -6443,9 +6492,7 @@ def _aggregate_holdings(uid, now=None):
     nav_map = _holding_nav_map(uid, list(by_code), now)
     official_map = _holding_official_nav_map(list(by_code))
     cat_idx = {name: i for i, name in enumerate(cats)}
-    funds, total_cost = [], Decimal("0")
-    valued_mv, valued_cost, valued_day = Decimal("0"), Decimal("0"), Decimal("0")
-    n_valued, n_day, n_pending = 0, 0, 0
+    funds, items, n_pending = [], [], 0
     for code, agg in by_code.items():
         m = meta.get(code)
         cat = pref_cats.get(code, "")
@@ -6460,18 +6507,11 @@ def _aggregate_holdings(uid, now=None):
             # figures to None; the card shows 净值缺失，等待录入.
             # The pending cost stays out of the summary money totals.
             nav = nav_type = nav_date = prev = None
-        else:
-            total_cost += c
         mv = q * nav if nav is not None else None
         profit = mv - c if mv is not None else None
         day = q * (nav - Decimal(str(prev))) if (mv is not None and prev is not None) else None
-        if mv is not None:
-            valued_mv += mv
-            valued_cost += c
-            n_valued += 1
-        if day is not None:
-            valued_day += day
-            n_day += 1
+        items.append({"group_id": cat, "group_name": cat or "未分组",
+                      "cost": c if not pending else Decimal("0"), "mv": mv, "day": day})
         onav, onav_date = official_map.get(code, (None, None))
         if pending:
             onav = onav_date = None
@@ -6514,16 +6554,36 @@ def _aggregate_holdings(uid, now=None):
         })
     funds.sort(key=lambda f: (0 if f["group_id"] else 1, cat_idx.get(f["group_id"], len(cat_idx)),
                               -(f["market_value"] or 0)))
+    tot = _holding_totals([(it["cost"], it["mv"], it["day"]) for it in items])
     summary = {
-        "total_market_value": _holding_money(valued_mv) if n_valued else None,
-        "total_cost": _holding_money(total_cost),
-        "total_profit": _holding_money(valued_mv - valued_cost) if n_valued else None,
-        "total_profit_rate": round(float((valued_mv - valued_cost) / total_cost * 100), 2) if (n_valued and total_cost) else None,
-        "total_day_profit": _holding_money(valued_day) if n_day else None,
-        "fund_count": len(funds),
-        "valued_fund_count": n_valued,
+        "total_market_value": tot["market_value"],
+        "total_cost": tot["cost"],
+        "total_profit": tot["profit"],
+        "total_profit_rate": tot["profit_rate"],
+        "total_day_profit": tot["day_profit"],
+        "total_day_profit_rate": tot["day_profit_rate"],
+        "fund_count": tot["fund_count"],
+        "valued_fund_count": tot["valued_fund_count"],
         "pending_fund_count": n_pending,
+        "up_count": tot["up_count"],
+        "down_count": tot["down_count"],
+        "flat_count": tot["flat_count"],
     }
+    # Per-category summaries, same helper and rules as the total above.
+    # Groups follow first-appearance order; the frontend looks them up
+    # by group_name, so order does not matter.
+    groups, by_gid = [], {}
+    for it in items:
+        g = by_gid.get(it["group_id"])
+        if g is None:
+            g = {"group_id": it["group_id"], "group_name": it["group_name"], "items": []}
+            by_gid[it["group_id"]] = g
+            groups.append(g)
+        g["items"].append((it["cost"], it["mv"], it["day"]))
+    summary["groups"] = [
+        {"group_id": g["group_id"], "group_name": g["group_name"],
+         **_holding_totals(g["items"])} for g in groups
+    ]
     return funds, summary
 
 
