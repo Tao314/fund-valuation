@@ -478,6 +478,15 @@
   .fv-update-bar { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); background: var(--text-primary); color: #fff; font-size: 12px; border-radius: 8px; padding: 10px 12px; z-index: 90; max-width: calc(100vw - 32px); display: flex; align-items: center; gap: 6px; box-shadow: 0 4px 16px rgba(16,24,40,.25); box-sizing: border-box; }
   .fv-update-bar .fv-update-btn { background: var(--primary); color: #fff; border: 0; border-radius: 8px; font-size: 12px; font-weight: 600; padding: 6px 10px; white-space: nowrap; }
   .fv-update-bar .fv-update-close { background: transparent; border: 0; color: #fff; opacity: .7; font-size: 14px; line-height: 1; padding: 4px; }
+  /* floating customer-service button + feature red dots (2026-12-03,
+     WeChat style): fixed bottom-right circle, always visible; an 8px
+     solid red dot straddles a feature button's top-right corner until
+     the user opens it once. Dot red is the existing --danger. */
+  .fab { position: fixed; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); width: 48px; height: 48px; border-radius: 50%; background: var(--bg-card); border: 1px solid var(--border); box-shadow: 0 4px 16px rgba(16,24,40,.18); display: flex; align-items: center; justify-content: center; z-index: 50; padding: 0; color: var(--primary); }
+  .feature-dot { position: absolute; top: -3px; right: -3px; width: 8px; height: 8px; border-radius: 50%; background: var(--danger); }
+  /* the version-update bar (bottom center) would cover the FAB, so the
+     FAB rides above it while the bar is up. */
+  body.has-update-bar .fab { bottom: calc(88px + env(safe-area-inset-bottom, 0px)); }
 </style>
 </head>
 <body>
@@ -861,7 +870,6 @@
           </span>
         </div>
         <div class="acct-sep"></div>
-        <button class="acct-act" id="acct-feedback">问题反馈<span class="acct-chev">›</span></button>
       </div>
       <div class="card" id="acct-sub" style="display:none">
         <div class="row"><button class="tertiary" id="acct-sub-back">‹ 返回设置</button></div>
@@ -902,7 +910,12 @@
           </div>
           <div class="muted" id="account-bind-done" style="display:none">已绑定邮箱：<span id="account-bind-email"></span>；如需更换请联系管理员。</div>
         </div>
-        <div id="acct-sub-feedback" style="display:none">
+      </div>
+    </div>
+
+    <div id="view-feedback" style="display:none">
+      <div class="row"><button class="tertiary" id="feedback-back">‹ 返回</button></div>
+        <div class="card" id="feedback-panel">
           <h3>问题反馈</h3>
           <textarea id="feedback-desc" placeholder="描述你遇到的问题（必填）" rows="4"></textarea>
           <div class="row" style="align-items:center">
@@ -918,7 +931,6 @@
           <h4 style="margin-top:12px">我的工单</h4>
           <div id="feedback-my-list"><div class="empty-state">加载中…</div></div>
         </div>
-      </div>
     </div>
 
     <div id="view-evo" style="display:none">
@@ -1111,6 +1123,7 @@
     <div class="muted" id="wl-ocr-result"></div>
   </div>
 </div>
+<button type="button" class="fab" id="feedback-fab" title="问题反馈" aria-label="问题反馈"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></svg><span class="feature-dot" id="feedback-fab-dot" style="display:none"></span></button>
 <div id="fv-modal-root"></div><div id="fv-toast-root"></div><div id="fv-update-bar-root"></div>
 <script>
 const $ = id => document.getElementById(id);
@@ -1357,9 +1370,9 @@ function updateFundStatuses() {
     document.querySelectorAll('.fc-state[data-code="' + f.fund_code + '"]').forEach(el => { el.textContent = st.state; });
   });
 }
-let lastViewBeforeSettings = "main"; // feedback ticket page: view open before settings
+let lastViewBeforeFeedback = "main"; // feedback ticket page: view open before feedback
 function showView(name) {
-  if (name !== "settings") lastViewBeforeSettings = name;
+  if (name !== "settings" && name !== "feedback") lastViewBeforeFeedback = name;
   $("view-main").style.display = name === "main" ? "" : "none";
   $("view-rank").style.display = name === "rank" ? "" : "none";
   $("view-admin").style.display = name === "admin" ? "" : "none";
@@ -1369,6 +1382,7 @@ function showView(name) {
   $("view-holdings").style.display = name === "holdings" ? "" : "none";
   $("view-market").style.display = name === "market" ? "" : "none";
   $("view-detail").style.display = name === "detail" ? "" : "none";
+  $("view-feedback").style.display = name === "feedback" ? "" : "none";
   $("toolbar-row2").style.display = name === "main" ? "" : "none";
   $("nav-main").className = "tab-btn" + (name === "main" ? " active" : "");
   $("nav-rank").className = "tab-btn" + (name === "rank" ? " active" : "");
@@ -1381,6 +1395,7 @@ function showView(name) {
   if (name === "market") loadMarket();
   if (name !== "admin") stopStatusTimer();
   if (name === "admin") { loadAdmin(); startStatusTimer(); loadNoticeAdmin(); }
+  if (name === "feedback") loadMyFeedback();
 }
 $("nav-main").onclick = () => showView("main");
 $("nav-holdings").onclick = () => showView("holdings");
@@ -1603,8 +1618,9 @@ function checkAppVersion(v) {
   root.innerHTML = `<div class="fv-update-bar"><span>已更新到 ${esc(v)}，点这里刷新</span>`
     + `<button class="fv-update-btn" id="fv-update-reload">立即刷新</button>`
     + `<button class="fv-update-close" id="fv-update-close" aria-label="关闭">×</button></div>`;
+  document.body.classList.add("has-update-bar");
   $("fv-update-reload").onclick = () => location.reload();
-  $("fv-update-close").onclick = () => { updateDismissedFor = v; root.innerHTML = ""; };
+  $("fv-update-close").onclick = () => { updateDismissedFor = v; root.innerHTML = ""; document.body.classList.remove("has-update-bar"); };
 }
 function showConfirmModal(opts) {
   return new Promise(resolve => {
@@ -2453,6 +2469,7 @@ function showDash(user, admin, userId, email, emailAuthFlag, me) {
   loadEstimates();
   startAutoRefresh();
   startNoticeTimer();
+  refreshFeatureDots();
 }
 function setAuthMode(m) {
   if (m === "reset" && !emailAuth) m = "login";
@@ -4269,11 +4286,10 @@ document.querySelectorAll("#refresh-caps .chip").forEach(b => {
 // Account sub-pages (v2.1.0): the three edit entries open a secondary
 // page inside settings; the forms live there, not inline in the card.
 function showAcctSub(which) {
-  ["username", "password", "email", "feedback"].forEach(k => { $("acct-sub-" + k).style.display = k === which ? "" : "none"; });
+  ["username", "password", "email"].forEach(k => { $("acct-sub-" + k).style.display = k === which ? "" : "none"; });
   $("account-card").style.display = "none";
   $("refresh-card").style.display = "none";
   $("acct-sub").style.display = "";
-  if (which === "feedback") loadMyFeedback();
   if (which === "email") {
     const bound = !!myEmail;
     $("account-bind").style.display = (emailAuth && !bound) ? "" : "none";
@@ -4300,7 +4316,6 @@ function hideAcctSub() {
 $("acct-edit-username").onclick = () => showAcctSub("username");
 $("acct-edit-password").onclick = () => showAcctSub("password");
 $("acct-edit-email").onclick = () => showAcctSub("email");
-$("acct-feedback").onclick = () => showAcctSub("feedback");
 $("acct-sub-back").onclick = hideAcctSub;
 $("change-password-btn").onclick = async () => {
   const oldPw = $("old-password").value, newPw = $("new-password").value, confirmPw = $("confirm-password").value;
@@ -4313,7 +4328,7 @@ $("change-password-btn").onclick = async () => {
     setErr("");
   } catch (e) { setErr(e.message); }
 };
-/* ---- feedback tickets: Settings > 偏好设置 > 问题反馈 ---- */
+/* ---- feedback tickets: floating button > 问题反馈 ---- */
 function feedbackStatusBadge(s) {
   if (s === "pending") return '<span class="badge warning">待处理</span>';
   if (s === "processed") return '<span class="badge">已处理</span>';
@@ -4384,7 +4399,7 @@ $("feedback-submit-btn").onclick = async () => {
   if (!desc) { $("feedback-err").textContent = "问题描述不能为空"; return; }
   const fd = new FormData();
   fd.append("description", desc);
-  fd.append("page", lastViewBeforeSettings || "main");
+  fd.append("page", lastViewBeforeFeedback || "main");
   fd.append("app_version", bootVersion || "");
   const f = $("feedback-shot").files[0];
   if (f) fd.append("screenshot", f);
@@ -4399,6 +4414,29 @@ $("feedback-submit-btn").onclick = async () => {
     loadMyFeedback();
   } catch (e) { $("feedback-err").textContent = e.message; }
 };
+/* ---- feature red dots (2026-12-03, WeChat style) ---- */
+// Registry: feature key -> button/dot element ids. To badge a new
+// feature, add its key to _FEATURE_KEYS (app.py), put a
+// <span class="feature-dot"> in its button, and add one line here.
+const FEATURE_DOTS = { feedback: { btn: "feedback-fab", dot: "feedback-fab-dot" } };
+async function refreshFeatureDots() {
+  try {
+    const d = await api("/api/features/unseen");
+    const unseen = new Set(d.unseen || []);
+    for (const [key, el] of Object.entries(FEATURE_DOTS)) {
+      const dot = $(el.dot);
+      if (dot) dot.style.display = unseen.has(key) ? "" : "none";
+    }
+  } catch (e) { /* dots stay as-is; a failed fetch never blocks the page */ }
+}
+async function markFeatureSeen(key) {
+  const el = FEATURE_DOTS[key];
+  if (el) { const dot = $(el.dot); if (dot) dot.style.display = "none"; } // optimistic
+  try { await api("/api/features/" + encodeURIComponent(key) + "/seen", { method: "POST" }); }
+  catch (e) { refreshFeatureDots(); } // restore the dot; next open retries
+}
+$("feedback-fab").onclick = () => { markFeatureSeen("feedback"); showView("feedback"); };
+$("feedback-back").onclick = () => showView(lastViewBeforeFeedback || "main");
 function applyDataFlow(ok) {
   // Footer banner (v1.4.6): shown only when the backend judges every
   // critical data path blocked; hidden again as soon as data flows.

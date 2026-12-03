@@ -477,6 +477,14 @@ def init_db():
         "created_at TEXT NOT NULL, updated_at TEXT NOT NULL)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_feedback_user "
                  "ON feedback_tickets(user_id, id)")
+    # Feature dots (2026-12-03): per-user "seen" state for new-feature
+    # red dots. A missing row means unseen: every user sees the dot
+    # until they open the feature once. Add a new feature by adding its
+    # key to _FEATURE_KEYS below.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS feature_seen("
+        "user_id INTEGER NOT NULL, feature_key TEXT NOT NULL, "
+        "seen_at TEXT NOT NULL, PRIMARY KEY(user_id, feature_key))")
     conn.commit()
     conn.close()
 
@@ -1387,8 +1395,8 @@ def admin_clear_notice(session: Optional[str] = Cookie(default=None)):
     return {"ok": True}
 
 # ---------------------------------------------------------------- feedback
-# Bug-report tickets (2026-12-01): users file a ticket from Settings >
-# 偏好设置 > 问题反馈 (description required, screenshot optional,
+# Bug-report tickets (2026-12-01): users file a ticket from the floating
+# customer-service button (description required, screenshot optional,
 # any size, image magic bytes only); admins triage in 管理页 > 问题反馈.
 # States: pending -> processed -> closed; the owner may close from
 # pending or processed, closed is terminal. No email anywhere in this
@@ -1553,6 +1561,39 @@ def admin_mark_feedback_processed(ticket_id: int, session: Optional[str] = Cooki
                       "feedback.processed", "feedback", ticket_id)
     return {"ok": True, "status": "processed"}
 
+
+
+# ---------------------------------------------------------------- feature dots
+# New-feature red dots (2026-12-03, WeChat style): a small red dot on a
+# feature button until the user opens it once; seen state is per user on
+# the server, so it survives device switches. To badge a new feature:
+# add its key to _FEATURE_KEYS, render a .feature-dot in its button, and
+# call markFeatureSeen(key) when the feature opens.
+_FEATURE_KEYS = ("feedback",)
+
+
+@app.get("/api/features/unseen")
+def unseen_features(session: Optional[str] = Cookie(default=None)):
+    """Registered feature keys this user has not opened yet."""
+    uid = current_user_id(session)
+    with db() as conn:
+        seen = {r[0] for r in conn.execute(
+            "SELECT feature_key FROM feature_seen WHERE user_id=?", (uid,))}
+    return {"unseen": [k for k in _FEATURE_KEYS if k not in seen]}
+
+
+@app.post("/api/features/{key}/seen")
+def mark_feature_seen(key: str, session: Optional[str] = Cookie(default=None)):
+    """Mark a feature seen; idempotent (repeat calls are no-ops)."""
+    uid = current_user_id(session)
+    if key not in _FEATURE_KEYS:
+        raise HTTPException(400, "未知功能")
+    with db() as conn:
+        conn.execute(
+            "INSERT INTO feature_seen(user_id, feature_key, seen_at) VALUES(?,?,?) "
+            "ON CONFLICT(user_id, feature_key) DO UPDATE SET seen_at=excluded.seen_at",
+            (uid, key, now_iso()))
+    return {"ok": True, "key": key}
 
 
 # ---------------------------------------------------------------- backup
