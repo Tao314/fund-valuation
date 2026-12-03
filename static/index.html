@@ -226,7 +226,10 @@
   .hold-sum-side { text-align: right; flex: none; }
   .hold-sum-side .hold-sum-row { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; color: var(--text-secondary); margin-top: 2px; align-items: center; }
   .hold-sum-side .hold-sum-row b { font-size: 13px; font-weight: 600; color: var(--text-primary); font-variant-numeric: tabular-nums; }
-  .hold-sum-count { font-size: 12px; color: var(--text-primary); margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .hold-sum-count { font-size: 12px; color: var(--text-primary); font-variant-numeric: tabular-nums; }
+  .hold-sum-label-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+  .hold-sum-cats { border-top: 1px solid var(--border); margin-top: 12px; padding-top: 12px; }
+  .hold-sum-cats .hold-sum-top + .hold-sum-top { margin-top: 12px; }
   .hold-sum-count .up, .hold-sum-count .down, .hold-sum-count .flat { font-size: 12px; font-weight: 500; }
   /* per-category summary under the group title: wraps at item bounds;
      indented to line up with the group name (toggle 12 + gap 8 + bar 3 + gap 8) */
@@ -586,12 +589,13 @@
     <div id="view-holdings" style="display:none">
       <div class="card">
         <div class="hold-sum-top">
-          <div><div class="hold-sum-label">总资产</div><div class="hold-sum-total" id="hold-sum-total">--</div><div class="hold-sum-count" id="hold-sum-count"></div><div class="muted" id="hold-sum-note"></div></div>
+          <div><div class="hold-sum-label-row"><div class="hold-sum-label">总资产</div><div class="hold-sum-count" id="hold-sum-count"></div></div><div class="hold-sum-total" id="hold-sum-total">--</div><div class="muted" id="hold-sum-note"></div></div>
           <div class="hold-sum-side">
             <div class="hold-sum-row"><span>总浮动盈亏</span><b id="hold-sum-profit">--</b></div>
             <div class="hold-sum-row"><span>当日盈亏</span><b id="hold-sum-day">--</b></div>
           </div>
         </div>
+        <div id="hold-sum-cats"></div>
       </div>
       <div class="card">
         <div class="cat-bar" id="hold-cat-bar"><div class="cat-pills" id="hold-cat-pills"></div><button class="cat-edit-btn icon-btn" id="hold-cat-edit-btn" title="编辑分类" aria-label="编辑分类"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><circle cx="9" cy="6" r="2" fill="#F3F4F6"/><line x1="4" y1="12" x2="20" y2="12"/><circle cx="15" cy="12" r="2" fill="#F3F4F6"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="7" cy="18" r="2" fill="#F3F4F6"/></svg></button></div>
@@ -3448,15 +3452,38 @@ function holdCountHtml(n, up, down, flat) {
   return h;
 }
 /* Per-category summary row under the group title (same figures as the
-   total card: market value, floating P&L + %, day P&L + %); omitted
-   entirely when the group has no valued fund, and per-item when a
-   figure is not computable. */
+   total card: count split, market value, floating P&L + %, day P&L + %);
+   the count sits with the market-value label, on the same row as the
+   total card's count sits with the 总资产 label. When the group has no
+   valued fund only the count shows (a pending-only group still counts);
+   per-item when a figure is not computable. */
 function holdGroupSumHtml(gs) {
-  if (!gs || gs.market_value == null) return "";
+  if (!gs) return "";
+  const cnt = holdCountHtml(gs.fund_count || 0, gs.up_count || 0, gs.down_count || 0, gs.flat_count || 0);
+  if (gs.market_value == null) return cnt ? `<div class="gt-sum"><span class="gt-sum-item">${cnt}</span></div>` : "";
   let h = `<div class="gt-sum"><span class="gt-sum-item">市值 <b>${fmtYuan(gs.market_value)}</b></span>`;
+  if (cnt) h += `<span class="gt-sum-item">${cnt}</span>`;
   if (gs.profit != null) h += `<span class="gt-sum-item">浮动盈亏 <b>${fmtYuanSigned(gs.profit)}${gs.profit_rate != null ? " " + fmtPctPlain(gs.profit_rate) : ""}</b></span>`;
   if (gs.day_profit != null) h += `<span class="gt-sum-item">当日盈亏 <b>${fmtYuanSigned(gs.day_profit)}${gs.day_profit_rate != null ? " " + fmtPctPlain(gs.day_profit_rate) : ""}</b></span>`;
   return h + "</div>";
+}
+/* Per-category detail blocks inside the total card (2026-12-03): one
+   two-column block per category, same layout as the top half — left:
+   category name (label) + market value (big amount); right: floating
+   P&L + % / day P&L + % (same % rules as the total card). No count
+   split here (it lives in the total card top and the section headers).
+   Only categories with a valued market value are listed. */
+function holdSumCatsHtml(groups) {
+  if (!groups || !groups.length) return "";
+  let h = "";
+  for (const gs of groups) {
+    if (!gs || gs.market_value == null) continue;
+    h += `<div class="hold-sum-top"><div><div class="hold-sum-label">${esc(gs.group_name)}</div><div class="hold-sum-total">${fmtYuan(gs.market_value)}</div></div><div class="hold-sum-side">`;
+    if (gs.profit != null) h += `<div class="hold-sum-row"><span>浮动盈亏</span><b>${fmtYuanSigned(gs.profit)}${gs.profit_rate != null ? " " + fmtPctPlain(gs.profit_rate) : ""}</b></div>`;
+    if (gs.day_profit != null) h += `<div class="hold-sum-row"><span>当日盈亏</span><b>${fmtYuanSigned(gs.day_profit)}${gs.day_profit_rate != null ? " " + fmtPctPlain(gs.day_profit_rate) : ""}</b></div>`;
+    h += `</div></div>`;
+  }
+  return h ? `<div class="hold-sum-cats">${h}</div>` : "";
 }
 function renderHoldings(data) {
   const s = data.summary || {}, funds = data.funds || [];
@@ -3464,6 +3491,7 @@ function renderHoldings(data) {
   $("hold-sum-profit").innerHTML = fmtYuanSigned(s.total_profit) + (s.total_profit_rate != null ? " " + fmtPctPlain(s.total_profit_rate) : "");
   $("hold-sum-day").innerHTML = fmtYuanSigned(s.total_day_profit) + (s.total_day_profit_rate != null ? " " + fmtPctPlain(s.total_day_profit_rate) : "");
   $("hold-sum-count").innerHTML = holdCountHtml(s.fund_count || 0, s.up_count || 0, s.down_count || 0, s.flat_count || 0);
+  $("hold-sum-cats").innerHTML = holdSumCatsHtml((data.summary && data.summary.groups) || []);
   const pendN = s.pending_fund_count || 0;
   const sumNotes = [];
   if (pendN) sumNotes.push(pendN + "只净值缺失，等待录入");
@@ -3490,7 +3518,7 @@ function renderHoldings(data) {
   groups.forEach((g, gi) => {
     const gs = groupSums.find(x => x.group_name === g.name);
     const collapsed = holdCollapsed.has(g.name);
-    html += `<div class="group-title" onclick="toggleHoldGroup(${gi})" style="cursor:pointer"><span class="gt-toggle">${collapsed ? "▸" : "▾"}</span><span class="gt-bar${g.uncat ? " gt-bar-gray" : ""}"></span><span class="gt-name">${esc(g.name)}</span><span class="gt-stats">${holdCountHtml(g.items.length, gs ? gs.up_count : 0, gs ? gs.down_count : 0, gs ? gs.flat_count : 0)}</span></div>`;
+    html += `<div class="group-title" onclick="toggleHoldGroup(${gi})" style="cursor:pointer"><span class="gt-toggle">${collapsed ? "▸" : "▾"}</span><span class="gt-bar${g.uncat ? " gt-bar-gray" : ""}"></span><span class="gt-name">${esc(g.name)}</span></div>`;
     html += holdGroupSumHtml(gs);
     if (collapsed) return;
     g.items.forEach(f => { html += holdCardHtml(f); });
