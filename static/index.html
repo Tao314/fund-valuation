@@ -668,6 +668,7 @@
             <button class="chip" data-window="3y">近3年</button>
           </div>
           <div class="dt-legend"><span><span style="color:#2563EB">—</span> 本基金 <b id="dt-fund-ret">—</b></span><span><span style="color:#D97706">—</span> 沪深300 <b id="dt-hs-ret">—</b></span></div>
+          <div class="muted">收益率按复权净值计算，含分红再投</div>
           <div class="dt-chart" id="dt-chart"><div class="muted">加载中…</div></div>
           <div class="dt-table" id="dt-nav-table"></div>
         </div>
@@ -3119,13 +3120,16 @@ function renderPerf() {
   const d = detailData; if (!d) return;
   const cutoff = dtCutoffStr();
   const hist = (d.nav_history || []).slice().reverse();  // oldest -> newest
-  // Cumulative fund return from NAVs inside the window (recomputed here
-  // because the backend returns raw NAVs, not windowed returns).
+  // Cumulative fund return from the dividend-reinvested (复权) NAVs
+  // inside the window (recomputed here because the backend returns raw
+  // NAVs, not windowed returns). adj_nav falls back to nav for rows
+  // without it; the NAV table below still shows the unit NAV (DWJZ).
   const winNav = hist.filter(r => r.date >= cutoff);
   let fPts = [];
   if (winNav.length >= 2) {
-    const base = winNav[0].nav;
-    fPts = winNav.map(r => [r.date, base ? (r.nav / base - 1) * 100 : 0]);
+    const adjOf = r => (r.adj_nav != null ? r.adj_nav : r.nav);
+    const base = adjOf(winNav[0]);
+    fPts = winNav.map(r => [r.date, base ? (adjOf(r) / base - 1) * 100 : 0]);
   }
   const hsPts = dtRebase((d.hs300 || []).map(x => [x.date, x.ret]), cutoff);
   $("dt-fund-ret").textContent = fPts.length ? fmtDiff(fPts[fPts.length - 1][1]) : "—";

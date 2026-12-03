@@ -295,6 +295,13 @@ def init_db():
     hcols = [r[1] for r in conn.execute("PRAGMA table_info(holdings_cache)").fetchall()]
     if "source" not in hcols:
         conn.execute("ALTER TABLE holdings_cache ADD COLUMN source TEXT")
+    # Migration: fund_nav_history.div (added 2026-12-03, 复权净值口径) —
+    # per-share dividend paid on that NAV date (eastmoney lsjz FHFCZ);
+    # NULL for rows cached before this column existed (treated as stale
+    # and refetched, never as 0).
+    nhcols = [r[1] for r in conn.execute("PRAGMA table_info(fund_nav_history)").fetchall()]
+    if "div" not in nhcols:
+        conn.execute("ALTER TABLE fund_nav_history ADD COLUMN div REAL")
     # Seed the overseas-archive pilot maps (human-verified 2026-12-01
     # against the 2026-09-30 top-10 + known listings). INSERT OR IGNORE:
     # a hand-corrected row is never overwritten by the seed.
@@ -9577,18 +9584,49 @@ def _holder_rank(code: str) -> Optional[dict]:
     return {"rank": rank, "total": len(pool)}
 
 
+def _adjusted_nav_series(hist):
+    """[(date, adj_nav)] oldest->newest, dividend-reinvested (复权).
+
+    hist: [(date, nav, change_pct, div)] newest-first, div = per-share
+    dividend paid that day (0 when none). adj(first)=nav(first);
+    adj(t)=adj(t-1)*(nav(t)+div(t))/nav(t-1). A fund that never pays
+    dividends gets adj==nav, so its chart is identical to before.
+    Do NOT use 累计净值 LJJZ ratios instead: LJJZ mixes in dividends
+    paid before the window (008163 LJJZ ratio gives +4.70%, the true
+    reinvested 1y return is +8.02%).
+    """
+    rows = sorted(hist, key=lambda r: r[0])
+    out = []
+    prev_nav = None
+    prev_adj = None
+    for date, nav, _chg, div in rows:
+        if prev_nav is None or not prev_nav:
+            adj = float(nav)
+        else:
+            adj = prev_adj * (float(nav) + float(div or 0)) / prev_nav
+        out.append((date, adj))
+        prev_nav, prev_adj = float(nav), adj
+    return out
+
+
 async def fetch_nav_history_detail(code: str, days: int = 750) -> list:
-    """[(date, nav, change_pct)] newest first, up to `days` NAV days,
-    cached in fund_nav_history (24h). Primary: lsjz paging (20/page,
-    0.15s spacing so a 3y pull stays well under the fund-API limit).
-    Partial pages are kept; on total failure, fuyao range=tyear (3y) /
-    year. [] when no source yields history (never fabricated)."""
+    """[(date, nav, change_pct, div)] newest first, up to `days` NAV days,
+    cached in fund_nav_history (24h). div = per-share dividend paid that
+    day (eastmoney lsjz FHFCZ, 0 when none); it is what turns the DWJZ
+    series into a dividend-reinvested (复权) series downstream. Primary:
+    lsjz paging (20/page, 0.15s spacing so a 3y pull stays well under
+    the fund-API limit). Partial pages are kept; on total failure, fuyao
+    range=tyear (3y) / year. [] when no source yields history (never
+    fabricated)."""
     with db() as conn:
         rows = conn.execute(
-            "SELECT date, nav, change_pct, fetched_at FROM fund_nav_history "
+            "SELECT date, nav, change_pct, div, fetched_at FROM fund_nav_history "
             "WHERE fund_code=? ORDER BY date DESC", (code,)).fetchall()
-    if rows and time.time() - max(r["fetched_at"] for r in rows) < NAV_HISTORY_TTL:
-        return [(r["date"], r["nav"], r["change_pct"]) for r in rows[:days]]
+    # Rows cached before the div column existed have div NULL: treat them
+    # as stale (refetch) rather than as "no dividend".
+    if (rows and time.time() - max(r["fetched_at"] for r in rows) < NAV_HISTORY_TTL
+            and all(r["div"] is not None for r in rows)):
+        return [(r["date"], r["nav"], r["change_pct"], r["div"]) for r in rows[:days]]
     out = []
     try:
         page, pages = 1, max(1, math.ceil(days / 20))
@@ -9603,7 +9641,11 @@ async def fetch_nav_history_detail(code: str, days: int = 750) -> list:
                 break
             for it in items:
                 try:
-                    out.append((it["FSRQ"], float(it["DWJZ"]), float(it["JZZZL"] or 0)))
+                    # FHFCZ: per-share dividend paid that day ("" when
+                    # none); it is what turns the DWJZ series into a
+                    # reinvested (复权) series downstream.
+                    out.append((it["FSRQ"], float(it["DWJZ"]), float(it["JZZZL"] or 0),
+                                float(it.get("FHFCZ") or 0)))
                 except (TypeError, ValueError, KeyError):
                     continue
             page += 1
@@ -9623,7 +9665,9 @@ async def fetch_nav_history_detail(code: str, days: int = 750) -> list:
                 cur = float(it["unit_nav"])
                 prev = float(items[i - 1]["unit_nav"]) if i else None
                 chg = round((cur / prev - 1) * 100, 2) if prev else 0.0
-                out.append((_fuyao_date(it.get("nav_date")), cur, chg))
+                # fuyao nav payloads carry no dividend field: div 0 means
+                # this path is treated as no-dividend (adjusted == DWJZ).
+                out.append((_fuyao_date(it.get("nav_date")), cur, chg, 0.0))
             out = out[::-1]
         except Exception:
             out = []
@@ -9631,10 +9675,10 @@ async def fetch_nav_history_detail(code: str, days: int = 750) -> list:
         now = time.time()
         with db() as conn:
             conn.executemany(
-                "INSERT INTO fund_nav_history(fund_code, date, nav, change_pct, fetched_at) "
-                "VALUES(?,?,?,?,?) ON CONFLICT(fund_code, date) DO UPDATE SET "
-                "nav=excluded.nav, change_pct=excluded.change_pct, fetched_at=excluded.fetched_at",
-                [(code, d, n, c, now) for d, n, c in out])
+                "INSERT INTO fund_nav_history(fund_code, date, nav, change_pct, div, fetched_at) "
+                "VALUES(?,?,?,?,?,?) ON CONFLICT(fund_code, date) DO UPDATE SET "
+                "nav=excluded.nav, change_pct=excluded.change_pct, div=excluded.div, fetched_at=excluded.fetched_at",
+                [(code, d, n, c, dv, now) for d, n, c, dv in out])
     return out[:days]
 
 
@@ -9727,10 +9771,13 @@ def _nav_history_cached(code: str, days: int):
     """Fresh cached NAV history or None (never fetches upstream)."""
     with db() as conn:
         rows = conn.execute(
-            "SELECT date, nav, change_pct, fetched_at FROM fund_nav_history "
+            "SELECT date, nav, change_pct, div, fetched_at FROM fund_nav_history "
             "WHERE fund_code=? ORDER BY date DESC", (code,)).fetchall()
-    if rows and time.time() - max(r["fetched_at"] for r in rows) < NAV_HISTORY_TTL:
-        return [(r["date"], r["nav"], r["change_pct"]) for r in rows[:days]]
+    # Rows cached before the div column existed have div NULL: treat them
+    # as stale (refetch) rather than as "no dividend".
+    if (rows and time.time() - max(r["fetched_at"] for r in rows) < NAV_HISTORY_TTL
+            and all(r["div"] is not None for r in rows)):
+        return [(r["date"], r["nav"], r["change_pct"], r["div"]) for r in rows[:days]]
     return None
 
 
@@ -9761,7 +9808,8 @@ async def fund_detail(code: str, session: Optional[str] = Cookie(default=None)):
             name = None
     name = name or code
     est = await _singleflight(f"one:{code}", lambda: _estimate_one(code, name))
-    # NAV history + 1y return (latest NAV vs the trading day ~365d ago).
+    # NAV history + 1y return on the adjusted (复权) series (latest
+    # adjusted NAV vs the trading day ~365d ago).
     # Cache-first: a cold fund's 3y pull takes 60-80s upstream, so the
     # detail page must NOT block on it — return what is cached now,
     # start the fetch in the background, and tell the frontend to poll
@@ -9772,6 +9820,9 @@ async def fund_detail(code: str, session: Optional[str] = Cookie(default=None)):
         warming = True
         hist = []
         asyncio.create_task(fetch_nav_history_detail(code, 750))
+    # 1y return on the dividend-reinvested (复权) series: the DWJZ ratio
+    # understates dividend payers (008163: -0.50% vs the true +8.02%).
+    adj_map = dict(_adjusted_nav_series(hist)) if hist else {}
     y1 = None
     if len(hist) >= 2:
         try:
@@ -9779,8 +9830,8 @@ async def fund_detail(code: str, session: Optional[str] = Cookie(default=None)):
             target = latest_d - timedelta(days=365)
             old = next((h for h in hist
                         if datetime.strptime(h[0], "%Y-%m-%d").date() <= target), None)
-            if old and old[1]:
-                y1 = round((hist[0][1] / old[1] - 1) * 100, 2)
+            if old and adj_map.get(old[0]):
+                y1 = round((adj_map[hist[0][0]] / adj_map[old[0]] - 1) * 100, 2)
         except Exception:
             y1 = None
     # HS300 benchmark: cumulative return aligned to the NAV dates
@@ -9793,7 +9844,7 @@ async def fund_detail(code: str, session: Optional[str] = Cookie(default=None)):
             by_date = {}
             for d in dates:
                 by_date[d] = closes[d]
-            for hdate, _nav, _chg in reversed(hist):  # oldest -> newest
+            for hdate, _nav, _chg, _div in reversed(hist):  # oldest -> newest
                 c = by_date.get(hdate)
                 if c is None:
                     earlier = [d for d in dates if d <= hdate]
@@ -9877,7 +9928,8 @@ async def fund_detail(code: str, session: Optional[str] = Cookie(default=None)):
         "report_label": est["report_label"], "report_date": est["report_date"],
         "y1_return": y1,
         "warming": warming,
-        "nav_history": [{"date": d, "nav": n, "change": c} for d, n, c in hist],
+        "nav_history": [{"date": d, "nav": n, "change": c,
+                         "adj_nav": round(adj_map[d], 4)} for d, n, c, _dv in hist],
         "hs300": hs300,
         "index": index_info, "same_cat_count": same_cat_count,
         "industries": industries,
