@@ -349,7 +349,7 @@ class TestButtonSystem(unittest.TestCase):
             ".dt-legend { font-size: 12px; color: var(--text-secondary); display: flex; gap: 14px; flex-wrap: wrap; margin: 4px 0 6px; align-items: center; }",
             ".dt-row { display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13px; color: var(--text-primary); align-items: center; }",
             ".chip-row { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; margin-bottom: 6px; scrollbar-width: none; align-items: center; }",
-            ".hold-sum-side .hold-sum-row { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; color: var(--text-secondary); margin-top: 2px; align-items: center; }",
+            ".hold-sum-side .hold-sum-row { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--text-secondary); margin-top: 2px; align-items: center; }",
             ".fv-modal-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; align-items: center; }",
             ".admin-user-row .au-actions { display: inline-flex; gap: 6px; flex: none; vertical-align: middle; margin-left: 4px; align-items: center; }",
         ):
