@@ -1,8 +1,9 @@
-"""Market page: CN (VolumeTide 量潮模型), 2026-12-02.
+"""Market page: CN (VolumeTide 量潮模型), 2026-12-02; V1.1 2026-12-03.
 
 /api/market/cn serves the A-share total-turnover interval forecast:
-method A (log-trend + AR(1)), method B (20d MA slope), mixed = average;
-interval = point +/- rolling 1-step backtest MAE (x sqrt(h)).
+method A (log-trend + AR(1)), method B (20d MA slope), mixed =
+dynamic-weight blend with MA5/MA20 state correction; interval =
+asymmetric rolling [q10, q90] quantiles of trailing-120 signed errors.
 Tests are offline: the seed series is the bundled Baostock file, and
 upstream_get is mocked with canned Eastmoney kline payloads.
 All DB writes go to a temp file.
@@ -63,12 +64,20 @@ class TestVtForecasts(unittest.TestCase):
         self.assertAlmostEqual(app._vt_forecast_A(hist, 1), 15000.0, delta=150.0)
         self.assertAlmostEqual(app._vt_forecast_B(hist, 1), 15000.0, delta=150.0)
 
-    def test_interval_widens_with_sqrt_h(self):
+    def test_interval_is_asymmetric_quantile(self):
+        # V1.1: intervals are rolling [q10, q90] quantiles, not MAE x sqrt(h).
+        # Widths no longer scale with sqrt(h), and the band is asymmetric.
         p = app._market_cn_compute(SEED_DATES, SEED_VALUES)
         for k in ("A", "B", "M"):
             w1 = p["bands"][k]["hi"][30] - p["bands"][k]["lo"][30]
             w5 = p["bands"][k]["hi"][34] - p["bands"][k]["lo"][34]
-            self.assertAlmostEqual(w5 / w1, 5 ** 0.5, delta=0.05)
+            self.assertGreater(w1, 0)
+            self.assertGreater(w5, 0)
+            self.assertLess(w5 / w1, 1.5)
+        lo, mid, hi = (p["bands"]["M"]["lo"][30], p["bands"]["M"]["mid"][30],
+                       p["bands"]["M"]["hi"][30])
+        self.assertNotEqual(mid - lo, hi - mid)
+        self.assertEqual((lo, mid, hi), (13687, 17383, 20174))
 
     def test_next_trading_days_skip_weekend(self):
         self.assertEqual(
@@ -82,18 +91,15 @@ class TestVtForecasts(unittest.TestCase):
             ["2026-09-28", "2026-09-29", "2026-09-30", "2026-10-08", "2026-10-09"])
 
     def test_rolling_uses_no_future_data(self):
-        # Band for day i computed from the series truncated at i must equal
-        # the band computed from the full series at the same day.
+        # The 1-day band for day i must not change when one more day of
+        # data is appended after i (the band uses only data up to i).
         i = 400
-        y = SEED_VALUES
-        mae = app._vt_mae_1step(y, i)
-        fa = app._vt_forecast_A(y[i - 120:i], 1)
-        fb = app._vt_forecast_B(y[i - 120:i], 1)
-        fm = 0.5 * (fa + fb)
-        p = app._market_cn_compute(SEED_DATES[:i + 1], y[:i + 1])
-        for k, f, m in (("A", fa, mae["A"]), ("B", fb, mae["B"]), ("M", fm, mae["M"])):
-            self.assertAlmostEqual(p["bands"][k]["lo"][29], round(f - m), delta=1)
-            self.assertAlmostEqual(p["bands"][k]["hi"][29], round(f + m), delta=1)
+        p1 = app._market_cn_compute(SEED_DATES[:i + 1], SEED_VALUES[:i + 1])
+        p2 = app._market_cn_compute(SEED_DATES[:i + 2], SEED_VALUES[:i + 2])
+        for k in ("A", "B", "M"):
+            self.assertEqual(p1["bands"][k]["lo"][29], p2["bands"][k]["lo"][28])
+            self.assertEqual(p1["bands"][k]["mid"][29], p2["bands"][k]["mid"][28])
+            self.assertEqual(p1["bands"][k]["hi"][29], p2["bands"][k]["hi"][28])
 
 
 class TestVtRealSeries(unittest.TestCase):
@@ -107,15 +113,18 @@ class TestVtRealSeries(unittest.TestCase):
                          ["2026-12-02", "2026-12-03", "2026-12-04",
                           "2026-12-07", "2026-12-08"])
         self.assertEqual((p["bands"]["A"]["lo"][30], p["bands"]["A"]["hi"][30]),
-                         (14992, 18911))
+                         (13848, 19830))
         self.assertEqual((p["bands"]["B"]["lo"][34], p["bands"]["B"]["hi"][34]),
-                         (10292, 22877))
+                         (11795, 19069))
         self.assertEqual((p["bands"]["M"]["lo"][30], p["bands"]["M"]["hi"][30]),
-                         (14607, 18956))
+                         (13687, 20174))
         self.assertEqual((p["bands"]["M"]["lo"][34], p["bands"]["M"]["hi"][34]),
-                         (10417, 20143))
+                         (12360, 18431))
         self.assertEqual(p["conclusion"]["key"], "down")
-        self.assertEqual(p["coverage30"], {"A": 22, "B": 22, "M": 23})
+        self.assertEqual(p["coverage30"], {"A": 24, "B": 25, "M": 24})
+        self.assertEqual(p["backtest"],
+                         {"mixed_next_day": 84.9, "mixed_5d": 89.6,
+                          "window": "120 天回测（截至 2026-12-01）"})
 
     def test_series_too_short(self):
         with self.assertRaises(ValueError):
@@ -139,7 +148,7 @@ class TestMarketCnEndpoint(unittest.IsolatedAsyncioTestCase):
             data = await app.market_cn(session="t1")
         self.assertEqual(data["as_of"], "2026-12-01")
         self.assertFalse(data["stale"])
-        self.assertEqual(data["bands"]["M"]["lo"][30], 14607)
+        self.assertEqual(data["bands"]["M"]["lo"][30], 13687)
         self.assertEqual(len(data["dates"]), 30)
         self.assertEqual(len(data["bands"]["M"]["lo"]), 35)
 

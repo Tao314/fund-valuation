@@ -8210,21 +8210,41 @@ async def _market_us_payload() -> tuple:
         raise HTTPException(503, "美股行情暂不可用，请稍后重试")
 
 
-# ---- Market page: CN (VolumeTide 量潮模型), 2026-12-02 ----
+# ---- Market page: CN (VolumeTide 量潮模型), 2026-12-02; V1.1 2026-12-03 ----
 # A-share total-market turnover (SH + SZ) interval forecast. Method A:
 # log-turnover trend regression (trailing 120d) + AR(1); method B: 20-day
-# MA slope extrapolation; mixed = average of A and B. Interval = point
-# forecast +/- rolling 1-step backtest MAE (trailing 120d, x sqrt(h)).
-# Pure stdlib: no numpy/pandas in this service (requirements are
-# fastapi/uvicorn/httpx only). The 524-day seed series (2024-10-08 to
-# 2026-12-01) is Baostock sh.000001 + sz.399106 daily amounts, verified
-# against 3 checkpoints; daily appends come from the Eastmoney kline API.
+# MA slope extrapolation. V1.1 (ChatGPT P0, strict rolling backtest):
+#  1. dynamic weights: mixed = w*A + (1-w)*B, w from inverse 1-step MAE
+#     over the trailing 40 origins, recomputed when the ISO week of the
+#     last data date changes, clamped to [0.2, 0.8]; 1-day and 5-day
+#     weights are tracked separately;
+#  2. state correction: point *= (1 + lam*(MA5/MA20 - 1)), lam from a
+#     through-origin OLS of (actual/base - 1) on (MA5/MA20 - 1) over the
+#     trailing 120 origins, fitted on the 50/50 base, clamped [0, 1.5];
+#     1-day and 5-day lambdas are tracked separately;
+#  3. intervals: asymmetric rolling quantiles [q10, q90] of the trailing
+#     120 signed errors (numpy 'linear' interpolation), 1-day and 5-day
+#     separately. The mixed band is calibrated on the 50/50 uncorrected
+#     mixed forecast's errors; A/B bands on their own errors.
+# The backtest row is the 120-trading-day rolling coverage of the mixed
+# forecast computed by the same pass (no hardcoded numbers). Pure stdlib:
+# no numpy/pandas in this service (requirements are fastapi/uvicorn/httpx
+# only). The 524-day seed series (2024-10-08 to 2026-12-01) is Baostock
+# sh.000001 + sz.399106 daily amounts, verified against 3 checkpoints;
+# daily appends come from the Eastmoney kline API.
+# Notes: h=1 uses the 1-day weights/lambda/quantiles, h>=2 uses the 5-day
+# ones (approximation: the 5-day calibration is for the 5-day mean, not
+# for each horizon). 5-day errors enter calibration only once their
+# 5-day window is fully inside the series, so the live origin is strictly
+# real-time while historical origins reproduce the backtest.
 _MARKET_CN_TTL = 3600  # series changes once a day after close; 1h is plenty
 _MARKET_CN_CACHE = {"payload": None, "fetched_at": 0.0}
 _MARKET_CN_SEED = BASE_DIR / "data" / "market_cn_turnover_seed.json"
 _MARKET_CN_MIN_ROWS = 270  # 120 (fit) + 120 (backtest) + 30 (display)
-_MARKET_CN_BACKTEST = {"mixed_next_day": 85.0, "mixed_5d": 85.3,
-                       "window": "120 天回测（截至 2026-12-01）"}
+_VT_W_WINDOW = 40    # origins for the inverse-MAE dynamic weights
+_VT_Q_WINDOW = 120   # origins for the quantile calibration
+_VT_LAM_WINDOW = 120  # origins for the lambda fit
+_VT_MAE_WINDOW = 60  # origins for the MAE baseline (V0 comparison only)
 
 
 def _vt_ols(xs, ys):
@@ -8238,8 +8258,8 @@ def _vt_ols(xs, ys):
     return (sy - b1 * sx) / n, b1
 
 
-def _vt_forecast_A(hist, h=1):
-    """hist: trailing 120 values ending the day before target."""
+def _vt_fit_A(hist):
+    """(n, b0, b1, rho, resid_last) of the log-trend + AR(1) fit on hist."""
     n = len(hist)
     ly = [math.log(v) for v in hist]
     b0, b1 = _vt_ols(list(range(n)), ly)
@@ -8247,7 +8267,17 @@ def _vt_forecast_A(hist, h=1):
     den = sum(r * r for r in resid[:-1])
     rho = sum(resid[i + 1] * resid[i] for i in range(n - 1)) / den if den > 0 else 0.0
     rho = max(-0.95, min(0.95, rho))
-    return math.exp(b0 + b1 * (n - 1 + h) + (rho ** h) * resid[-1])
+    return n, b0, b1, rho, resid[-1]
+
+
+def _vt_A_from_fit(fit, h=1):
+    n, b0, b1, rho, rlast = fit
+    return math.exp(b0 + b1 * (n - 1 + h) + (rho ** h) * rlast)
+
+
+def _vt_forecast_A(hist, h=1):
+    """hist: trailing 120 values ending the day before target."""
+    return _vt_A_from_fit(_vt_fit_A(hist), h)
 
 
 def _vt_ma20(hist):
@@ -8259,26 +8289,237 @@ def _vt_ma20(hist):
     return out
 
 
-def _vt_forecast_B(hist, h=1):
-    """20-day MA slope extrapolation: OLS slope of last 20 MA20 values."""
+def _vt_fit_B(hist):
+    """(last_ma20, slope) of the 20-day MA slope fit on hist."""
     ma = _vt_ma20(hist)
     last20 = ma[-20:]
     _, b1 = _vt_ols(list(range(20)), last20)
-    return last20[-1] + b1 * h
+    return last20[-1], b1
 
 
-def _vt_mae_1step(y, end_idx, window=120):
-    """Rolling 1-step backtest MAE over `window` days ending at end_idx-1.
-    For each backtest day b, the forecast uses the 120 days before b only."""
-    errs = {"A": [], "B": [], "M": []}
-    for b in range(end_idx - window, end_idx):
+def _vt_B_from_fit(fit, h=1):
+    last_ma, slope = fit
+    return last_ma + slope * h
+
+
+def _vt_forecast_B(hist, h=1):
+    """20-day MA slope extrapolation: OLS slope of last 20 MA20 values."""
+    return _vt_B_from_fit(_vt_fit_B(hist), h)
+
+
+def _vt_quantile(sorted_vals, q):
+    """Linear-interpolation quantile (numpy 'linear') of an already-sorted
+    list; 0.0 when empty."""
+    n = len(sorted_vals)
+    if n == 0:
+        return 0.0
+    if n == 1:
+        return float(sorted_vals[0])
+    pos = q * (n - 1)
+    lo = int(math.floor(pos))
+    hi = int(math.ceil(pos))
+    if lo == hi:
+        return float(sorted_vals[lo])
+    frac = pos - lo
+    return float(sorted_vals[lo]) * (1.0 - frac) + float(sorted_vals[hi]) * frac
+
+
+def _vt_inv_mae_weight(ea, eb):
+    """Weight of method A from inverse MAE over recent 1-step errors,
+    clamped to [0.2, 0.8]; 0.5 when either side has no usable error."""
+    def _mae(e):
+        return sum(abs(x) for x in e) / len(e) if e else 0.0
+    ma, mb = _mae(ea), _mae(eb)
+    if ma <= 0 or mb <= 0:
+        return 0.5
+    wa = (1.0 / ma) / (1.0 / ma + 1.0 / mb)
+    return min(0.8, max(0.2, wa))
+
+
+def _vt_fit_lambda(pairs):
+    """Through-origin OLS slope of (actual/base - 1) on (MA5/MA20 - 1),
+    clamped to [0, 1.5]; 0.0 when the state never moves."""
+    num = den = 0.0
+    for st, rel in pairs:
+        num += st * rel
+        den += st * st
+    if den <= 0:
+        return 0.0
+    return min(1.5, max(0.0, num / den))
+
+
+def _vt_roll(dates, values, use_weights=True, use_correction=True,
+             use_quantile=True):
+    """Single rolling pass over the turnover series (pure stdlib).
+
+    For each origin b (120 <= b <= n) the forecast uses only values[:b];
+    5-day errors enter calibration only once their 5-day window is fully
+    inside the series, so the live origin (b == n) is strictly real-time
+    while historical origins reproduce the backtest. Flags select the
+    V1.1 pieces (all on = COMBO; all off = V0 baseline) for testing.
+
+    Returns {"past", "fut", "mae", "history", "live"}:
+      past: 1-day bands (lo, mid, hi) per method for the last 30 origins
+      fut: per-horizon bands (lo, mid, hi) per method for h=1..5 at the
+        live origin; h=1 uses the 1-day weights/lambda/quantiles, h>=2
+        the 5-day ones
+      mae: trailing-120 1-step MAE per method (A/B/50-50 mixed)
+      history: per-origin mixed-forecast records for backtest windows
+      live: weights and lambdas at the live origin
+    """
+    n = len(values)
+    y = values
+    e1A, e1B, e5A, e5B = [], [], [], []
+    eA1, eA5, eB1, eB5 = [], [], [], []
+    eM1_v0, eM5_v0 = [], []
+    z1, z5 = [], []
+    w1 = w5 = 0.5
+    lam1 = lam5 = 0.0
+    prev_wk = None
+    store = {}
+    past = []
+    history = []
+    live_fit = None
+
+    def _band(point, errs):
+        s = sorted(errs[-_VT_Q_WINDOW:])
+        q10 = _vt_quantile(s, 0.10)
+        q90 = _vt_quantile(s, 0.90)
+        return (point + min(q10, 0.0), point, point + max(q90, 0.0))
+
+    def _mae_band(point, errs, mult=1.0):
+        tail = errs[-_VT_MAE_WINDOW:]
+        if not tail:
+            return (point, point, point)
+        m = sum(abs(e) for e in tail) / len(tail)
+        return (point - m * mult, point, point + m * mult)
+
+    for b in range(120, n + 1):
         hist = y[b - 120:b]
-        fa, fb = _vt_forecast_A(hist, 1), _vt_forecast_B(hist, 1)
-        fm = 0.5 * (fa + fb)
-        errs["A"].append(abs(fa - y[b]))
-        errs["B"].append(abs(fb - y[b]))
-        errs["M"].append(abs(fm - y[b]))
-    return {k: sum(v) / len(v) for k, v in errs.items()}
+        fa_fit = _vt_fit_A(hist)
+        fb_fit = _vt_fit_B(hist)
+        fa1 = _vt_A_from_fit(fa_fit, 1)
+        fb1 = _vt_B_from_fit(fb_fit, 1)
+        fa5 = sum(_vt_A_from_fit(fa_fit, h) for h in range(1, 6)) / 5.0
+        fb5 = sum(_vt_B_from_fit(fb_fit, h) for h in range(1, 6)) / 5.0
+        st_b = sum(y[b - 5:b]) / 5.0 / (sum(y[b - 20:b]) / 20.0) - 1.0
+        if b - 1 in store:
+            p = store[b - 1]
+            e1A.append(y[b - 1] - p["fa1"])
+            e1B.append(y[b - 1] - p["fb1"])
+            eA1.append(y[b - 1] - p["fa1"])
+            eB1.append(y[b - 1] - p["fb1"])
+            eM1_v0.append(y[b - 1] - p["base5050_1"])
+            z1.append((p["st"], y[b - 1] / p["base5050_1"] - 1.0))
+            if b + 4 <= n:  # 5-day window of origin b-1 is complete
+                a5 = sum(y[b - 1:b + 4]) / 5.0
+                e5A.append(a5 - p["fa5"])
+                e5B.append(a5 - p["fb5"])
+                eA5.append(a5 - p["fa5"])
+                eB5.append(a5 - p["fb5"])
+                eM5_v0.append(a5 - p["base5050_5"])
+                z5.append((p["st"], a5 / p["base5050_5"] - 1.0))
+        wk = datetime.strptime(dates[b - 1], "%Y-%m-%d").date().isocalendar()[:2]
+        if use_weights and wk != prev_wk:
+            w1 = _vt_inv_mae_weight(e1A[-_VT_W_WINDOW:], e1B[-_VT_W_WINDOW:])
+            w5 = _vt_inv_mae_weight(e5A[-_VT_W_WINDOW:], e5B[-_VT_W_WINDOW:])
+            prev_wk = wk
+        if use_correction:
+            lam1 = _vt_fit_lambda(z1[-_VT_LAM_WINDOW:])
+            lam5 = _vt_fit_lambda(z5[-_VT_LAM_WINDOW:])
+        base1 = w1 * fa1 + (1 - w1) * fb1
+        base5 = w5 * fa5 + (1 - w5) * fb5
+        base5050_1 = 0.5 * fa1 + 0.5 * fb1
+        base5050_5 = 0.5 * fa5 + 0.5 * fb5
+        point1 = base1 * (1.0 + lam1 * st_b)
+        point5 = base5 * (1.0 + lam5 * st_b)
+        if use_quantile:
+            band1 = {"A": _band(fa1, eA1), "B": _band(fb1, eB1),
+                     "M": _band(point1, eM1_v0)}
+            band5 = {"A": _band(fa5, eA5), "B": _band(fb5, eB5),
+                     "M": _band(point5, eM5_v0)}
+        else:
+            r5 = math.sqrt(5)
+            band1 = {"A": _mae_band(fa1, eA1), "B": _mae_band(fb1, eB1),
+                     "M": _mae_band(point1, eM1_v0)}
+            band5 = {"A": _mae_band(fa5, eA5, r5), "B": _mae_band(fb5, eB5, r5),
+                     "M": _mae_band(point5, eM5_v0, r5)}
+        store[b] = {"fa1": fa1, "fb1": fb1, "fa5": fa5, "fb5": fb5,
+                    "base1": base1, "base5": base5,
+                    "point1": point1, "point5": point5, "st": st_b,
+                    "base5050_1": base5050_1, "base5050_5": base5050_5}
+        if b == n:
+            live_fit = (fa_fit, fb_fit, st_b)
+        else:
+            if b >= n - 30:
+                past.append(band1)
+            history.append({
+                "date": dates[b], "point1": point1, "point5": point5,
+                "lo1": band1["M"][0], "hi1": band1["M"][2],
+                "lo5": band5["M"][0], "hi5": band5["M"][2],
+                "actual": y[b], "prev": y[b - 1],
+                "actual5": sum(y[b:b + 5]) / 5.0 if b + 5 <= n else None,
+            })
+    fa_fit, fb_fit, st_n = live_fit
+    fut = []
+    for h in range(1, 6):
+        fa_h = _vt_A_from_fit(fa_fit, h)
+        fb_h = _vt_B_from_fit(fb_fit, h)
+        if h == 1:
+            w, lam = w1, lam1
+            eA, eB, eM = eA1, eB1, eM1_v0
+        else:
+            w, lam = w5, lam5
+            eA, eB, eM = eA5, eB5, eM5_v0
+        point_h = (w * fa_h + (1 - w) * fb_h) * (1.0 + lam * st_n)
+        if use_quantile:
+            fut.append({"A": _band(fa_h, eA), "B": _band(fb_h, eB),
+                        "M": _band(point_h, eM)})
+        else:
+            r = math.sqrt(h)
+            fut.append({"A": _mae_band(fa_h, eA, r), "B": _mae_band(fb_h, eB, r),
+                        "M": _mae_band(point_h, eM, r)})
+
+    def _mae120(errs):
+        tail = errs[-120:]
+        return sum(abs(e) for e in tail) / len(tail) if tail else 0.0
+
+    return {
+        "past": past, "fut": fut,
+        "mae": {"A": _mae120(eA1), "B": _mae120(eB1), "M": _mae120(eM1_v0)},
+        "history": history,
+        "live": {"w1": w1, "w5": w5, "lam1": lam1, "lam5": lam5},
+    }
+
+
+def _vt_window_stats(history, n_origins):
+    """Mixed-forecast backtest stats over the last n_origins history
+    records: 1-day/5-day MAPE (%), coverage (%), direction (%)."""
+    recs = history[-n_origins:] if n_origins else []
+    s1 = {"n": 0, "mape": 0.0, "cov": 0, "dir": 0}
+    s5 = {"n": 0, "mape": 0.0, "cov": 0, "dir": 0}
+    for r in recs:
+        s1["n"] += 1
+        s1["mape"] += abs(r["point1"] - r["actual"]) / r["actual"]
+        if r["lo1"] <= r["actual"] <= r["hi1"]:
+            s1["cov"] += 1
+        if (r["point1"] - r["prev"] > 0) == (r["actual"] - r["prev"] > 0):
+            s1["dir"] += 1
+        if r["actual5"] is not None:
+            s5["n"] += 1
+            s5["mape"] += abs(r["point5"] - r["actual5"]) / r["actual5"]
+            if r["lo5"] <= r["actual5"] <= r["hi5"]:
+                s5["cov"] += 1
+            if (r["point5"] - r["prev"] > 0) == (r["actual5"] - r["prev"] > 0):
+                s5["dir"] += 1
+    return {
+        "n1": s1["n"], "mape1": 100 * s1["mape"] / s1["n"] if s1["n"] else 0.0,
+        "cov1": 100 * s1["cov"] / s1["n"] if s1["n"] else 0.0,
+        "dir1": 100 * s1["dir"] / s1["n"] if s1["n"] else 0.0,
+        "n5": s5["n"], "mape5": 100 * s5["mape"] / s5["n"] if s5["n"] else 0.0,
+        "cov5": 100 * s5["cov"] / s5["n"] if s5["n"] else 0.0,
+        "dir5": 100 * s5["dir"] / s5["n"] if s5["n"] else 0.0,
+    }
 
 
 def _is_cn_trading_day(d) -> bool:
@@ -8373,42 +8614,26 @@ async def _market_cn_refresh_series(dates, values):
 
 def _market_cn_compute(dates, values) -> dict:
     """VolumeTide payload from the full series. Pure function (no I/O):
-    past-30d rolling bands use only data before each day; future 5d use
-    the trailing 120d + last MAE x sqrt(h)."""
+    one rolling pass gives the past-30d bands, the future 5d, and the
+    120-day backtest row; the future uses the trailing 120d fit."""
     n = len(values)
     if n < _MARKET_CN_MIN_ROWS:
         raise ValueError("turnover series too short")
     y = values
-    idx30 = list(range(n - 30, n))
-    past = {"A": [], "B": [], "M": []}
-    coverage = {"A": 0, "B": 0, "M": 0}
-    for i in idx30:
-        hist = y[i - 120:i]
-        mae = _vt_mae_1step(y, i)
-        fa, fb = _vt_forecast_A(hist, 1), _vt_forecast_B(hist, 1)
-        fm = 0.5 * (fa + fb)
-        for k, f, m in (("A", fa, mae["A"]), ("B", fb, mae["B"]), ("M", fm, mae["M"])):
-            past[k].append((f - m, f, f + m))
-            if f - m <= y[i] <= f + m:
-                coverage[k] += 1
-    mae_last = _vt_mae_1step(y, n)
-    fut_dates = _vt_next_trading_days(
-        datetime.strptime(dates[-1], "%Y-%m-%d").date(), 5)
-    fut = {"A": [], "B": [], "M": []}
-    for h in range(1, 6):
-        fa, fb = _vt_forecast_A(y[-120:], h), _vt_forecast_B(y[-120:], h)
-        fm = 0.5 * (fa + fb)
-        r = math.sqrt(h)
-        fut["A"].append((fa - mae_last["A"] * r, fa + mae_last["A"] * r))
-        fut["B"].append((fb - mae_last["B"] * r, fb + mae_last["B"] * r))
-        fut["M"].append((fm - mae_last["M"] * r, fm + mae_last["M"] * r))
+    roll = _vt_roll(dates, y)
     bands = {}
     for k in ("A", "B", "M"):
         bands[k] = {
-            "lo": [round(p[0]) for p in past[k]] + [round(v[0]) for v in fut[k]],
-            "mid": [round(p[1]) for p in past[k]] + [round((v[0] + v[1]) / 2) for v in fut[k]],
-            "hi": [round(p[2]) for p in past[k]] + [round(v[1]) for v in fut[k]],
+            "lo": [round(p[k][0]) for p in roll["past"]] + [round(f[k][0]) for f in roll["fut"]],
+            "mid": [round(p[k][1]) for p in roll["past"]] + [round(f[k][1]) for f in roll["fut"]],
+            "hi": [round(p[k][2]) for p in roll["past"]] + [round(f[k][2]) for f in roll["fut"]],
         }
+    coverage = {"A": 0, "B": 0, "M": 0}
+    for i, p in enumerate(roll["past"]):
+        actual = y[n - 30 + i]
+        for k in ("A", "B", "M"):
+            if p[k][0] <= actual <= p[k][2]:
+                coverage[k] += 1
     ma20 = _vt_ma20(y)[-30:]
     mids5 = bands["M"]["mid"][30:]
     m5 = sum(mids5) / len(mids5)
@@ -8423,6 +8648,9 @@ def _market_cn_compute(dates, values) -> dict:
     else:
         concl = {"key": "flat",
                  "text": f"量能持平：未来 5 日混合中枢约 {m5 / 10000:.2f} 万亿，与 {last_md} 的 {last / 10000:.2f} 万亿接近"}
+    st120 = _vt_window_stats(roll["history"], 119)
+    fut_dates = _vt_next_trading_days(
+        datetime.strptime(dates[-1], "%Y-%m-%d").date(), 5)
     return {
         "as_of": dates[-1],
         "latest": round(last, 1), "prev": round(y[-2], 1),
@@ -8432,10 +8660,12 @@ def _market_cn_compute(dates, values) -> dict:
         "ma20": [round(v, 1) for v in ma20],
         "future_dates": [d.strftime("%Y-%m-%d") for d in fut_dates],
         "bands": bands,
-        "mae": {k: round(v, 1) for k, v in mae_last.items()},
+        "mae": {k: round(v, 1) for k, v in roll["mae"].items()},
         "conclusion": concl,
         "coverage30": coverage,
-        "backtest": _MARKET_CN_BACKTEST,
+        "backtest": {"mixed_next_day": round(st120["cov1"], 1),
+                     "mixed_5d": round(st120["cov5"], 1),
+                     "window": f"120 天回测（截至 {dates[-1]}）"},
         "source": "上证+深证成交额（Baostock 种子数据，东财日更）",
     }
 
