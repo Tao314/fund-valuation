@@ -104,9 +104,12 @@ class VerifyTests(unittest.TestCase):
         v = app._market_cn_verify(_payload())
         self.assertEqual(len(v["rows"]), 15)
         self.assertEqual([r["date"] for r in v["rows"]],
-                         SEED_DATES[-10:] + ["2026-12-02", "2026-12-03",
-                                             "2026-12-04", "2026-12-07",
-                                             "2026-12-08"])
+                         ["2026-12-08", "2026-12-07", "2026-12-04",
+                          "2026-12-03", "2026-12-02"]
+                         + list(reversed(SEED_DATES[-10:])))
+        # newest first: future 5d on top, oldest past day last
+        self.assertEqual(v["rows"][0]["date"], "2026-12-08")
+        self.assertEqual(v["rows"][-1]["date"], SEED_DATES[-10])
         by_date = {r["date"]: r for r in v["rows"]}
         self.assertEqual(by_date[d1]["verdict"], "命中")
         self.assertEqual(by_date[d1]["actual"], round(actual[d1], 1))

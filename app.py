@@ -135,7 +135,8 @@ async def lifespan(_app):
              asyncio.create_task(_trends_warm_loop()),
              asyncio.create_task(_backup_loop()),
              asyncio.create_task(_beta_loop()),
-             asyncio.create_task(_prewarm_loop())]
+             asyncio.create_task(_prewarm_loop()),
+             asyncio.create_task(_market_cn_refresh_loop())]
     try:
         yield
     finally:
@@ -8816,8 +8817,9 @@ async def _fetch_em_index_amount(secid: str, beg: str, end: str) -> dict:
     """{date: amount_yi} for one index secid from the Eastmoney kline API
     (klt=101, fqt=1, fields f51 date / f57 amount in yuan). Tries push2his
     then push2, each with one retry on transient failure (timeout / 5xx /
-    empty payload); {} only when both hosts fail. A non-empty answer from
-    the first host wins, so a slow host never blocks the other."""
+    empty payload), 8s per attempt so a dead host fails fast; {} only
+    when both hosts fail. A non-empty answer from the first host wins, so
+    a slow host never blocks the other."""
     for host in _EM_KLINE_HOSTS:
         for attempt in range(2):
             try:
@@ -8825,7 +8827,7 @@ async def _fetch_em_index_amount(secid: str, beg: str, end: str) -> dict:
                     f"https://{host}/api/qt/stock/kline/get"
                     f"?secid={secid}&klt=101&fqt=1&beg={beg}&end={end}"
                     "&fields1=f1,f2,f3,f4,f5&fields2=f51,f57",
-                    referer=TRENDS_REF, timeout=15)
+                    referer=TRENDS_REF, timeout=8)
                 data = resp.json().get("data") or {}
                 out = {}
                 for kl in data.get("klines") or []:
@@ -8963,7 +8965,9 @@ def _market_cn_verify(payload):
     call via to_thread. First issue wins (INSERT OR IGNORE); a past
     date with no record predates this feature and shows -- until the
     table fills up over ~2 weeks. Hit/miss is always judged against
-    the forecast as issued, never a recomputed band."""
+    the forecast as issued, never a recomputed band. Rows are newest
+    first (the 5 future days on top, then the past 10); the chart itself
+    stays chronological."""
     fut_dates = payload["future_dates"]
     n_past = len(payload["dates"])
     fut_lo = payload["bands"]["M"]["lo"][n_past:]
@@ -9003,31 +9007,118 @@ def _market_cn_verify(payload):
             "actual": round(actual, 1) if actual is not None else None,
             "verdict": verdict,
         })
-    return {"rows": out_rows, "hits": hits, "verified": verified}
+    return {"rows": list(reversed(out_rows)), "hits": hits,
+            "verified": verified}
+
+
+_MARKET_CN_REFRESH_RETRY_SECS = 900  # 15 min between post-close attempts
+_MARKET_CN_REFRESH_TASK = None  # running background refresh task, if any
+
+
+async def _market_cn_recompute() -> tuple:
+    """(payload, stale) from the stored series: load from the DB, compute,
+    verify, cache. No live upstream fetch — the page answers from the DB
+    in milliseconds (compute is ~0.03s); the daily append runs in the
+    background and refreshes this cache when it lands."""
+    dates, values = await asyncio.to_thread(_market_cn_load_series)
+    payload = _market_cn_compute(dates, values)
+    payload["verify"] = await asyncio.to_thread(_market_cn_verify, payload)
+    _MARKET_CN_CACHE["payload"] = payload
+    _MARKET_CN_CACHE["fetched_at"] = time.time()
+    return payload, _market_cn_is_stale(payload["as_of"])
+
+
+async def _market_cn_refresh_once() -> bool:
+    """One background append attempt. Returns True when the stored series
+    already reaches the last expected trading day; False when it is still
+    behind (hosts down / a leg incomplete). When the series advances, the
+    cached payload is recomputed so the next page open shows the new data."""
+    dates, values = await asyncio.to_thread(_market_cn_load_series)
+    before = dates[-1] if dates else ""
+    dates, values = await _market_cn_refresh_series(dates, values)
+    if not dates:
+        return False
+    if dates[-1] != before:
+        await _market_cn_recompute()
+    return dates[-1] >= _cn_expected_asof()
+
+
+async def _market_cn_refresh_bg():
+    """One background attempt triggered by a stale page open. Never raises;
+    a failed attempt leaves the stored series (and its stale mark) for the
+    next trigger."""
+    global _MARKET_CN_REFRESH_TASK
+    try:
+        await _market_cn_refresh_once()
+    except Exception as e:
+        log_error("market_cn", f"background refresh failed: {e!r}")
+    finally:
+        _MARKET_CN_REFRESH_TASK = None
+
+
+def _market_cn_trigger_refresh():
+    """Start one background refresh when none is running. Called from the
+    request path after a stale recompute; the page itself never waits on
+    it."""
+    global _MARKET_CN_REFRESH_TASK
+    t = _MARKET_CN_REFRESH_TASK
+    if t is not None and not t.done():
+        return
+    _MARKET_CN_REFRESH_TASK = asyncio.create_task(_market_cn_refresh_bg())
+
+
+async def _market_cn_refresh_loop():
+    """Daily post-close refresh: first attempt at 15:30 (or shortly after
+    startup when already past 15:30); on failure retry every 15 minutes
+    until the series reaches the last expected trading day, then wait for
+    the next day 15:30. Never raises; cancelled on shutdown."""
+    await asyncio.sleep(15)
+    while True:
+        now = datetime.now(CN_TZ)
+        target = now.replace(hour=15, minute=30, second=0, microsecond=0)
+        if now < target:
+            await asyncio.sleep(max(1.0, (target - now).total_seconds()))
+        while True:
+            ok = False
+            try:
+                ok = await _market_cn_refresh_once()
+            except Exception as e:
+                log_error("market_cn", f"post-close refresh failed: {e!r}")
+            if ok:
+                break
+            log_error("market_cn",
+                      "post-close refresh: series still behind expected asof")
+            _wstat("market_cn_refresh", last_run=time.time(),
+                   last_result="upstream down, retrying")
+            await asyncio.sleep(_MARKET_CN_REFRESH_RETRY_SECS)
+        _wstat("market_cn_refresh", last_run=time.time(),
+               last_result="series current")
+        now = datetime.now(CN_TZ)
+        nxt = (now + timedelta(days=1)).replace(
+            hour=15, minute=30, second=0, microsecond=0)
+        _wstat("market_cn_refresh", next_run=nxt.timestamp())
+        await asyncio.sleep(max(1.0, (nxt - now).total_seconds()))
 
 
 async def _market_cn_payload() -> tuple:
-    """(payload, stale) for /api/market/cn. Global cache, 1h TTL; the
-    series is refreshed (best effort) on recompute, so a new trading day
-    lands within an hour of close. On failure serve the stale payload,
-    and 503 only when nothing was ever computed. Never triggers a cold
-    compute."""
+    """(payload, stale) for /api/market/cn. Global cache, 1h TTL. The
+    request path never touches upstream: it answers from the stored
+    series (compute is ~0.03s) and triggers one background refresh when
+    the series is behind, so a dead Eastmoney never slows the page.
+    503 only when nothing was ever computed."""
     now = time.time()
     hit = _MARKET_CN_CACHE
     if hit["payload"] is not None and now - hit["fetched_at"] < _MARKET_CN_TTL:
         return hit["payload"], _market_cn_is_stale(hit["payload"]["as_of"])
     try:
-        dates, values = await asyncio.to_thread(_market_cn_load_series)
-        dates, values = await _market_cn_refresh_series(dates, values)
-        payload = _market_cn_compute(dates, values)
-        payload["verify"] = await asyncio.to_thread(_market_cn_verify, payload)
-        hit["payload"] = payload
-        hit["fetched_at"] = now
-        return payload, _market_cn_is_stale(payload["as_of"])
+        payload, stale = await _market_cn_recompute()
     except Exception:
         if hit["payload"] is not None:
             return hit["payload"], True
         raise HTTPException(503, "A股量潮数据暂不可用，请稍后重试")
+    if stale:
+        _market_cn_trigger_refresh()
+    return payload, stale
 
 
 async def fetch_daily_closes(secid: str, days: int = 240) -> dict:

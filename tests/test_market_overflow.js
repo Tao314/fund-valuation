@@ -179,7 +179,7 @@ const verifyRows = [
     verdict: i === 0 ? "命中" : (i === 1 ? "偏低 16.7%" : null),
   })),
   ...futDates5.map((dt) => ({ date: dt, lo: 13687, hi: 20174, actual: null, verdict: null })),
-];
+].reverse();  // backend serves verify rows newest first
 const cnPayload = {
   as_of: "2026-12-01", latest: 18995.6, prev: 17000, change_pct: 1.2,
   ma20_last: 16617.8, dates: histDates15, actual: actual15,
@@ -193,6 +193,12 @@ const cnPayload = {
 mk.renderMarketCn(cnPayload);
 const tbl = els["mk-cn-table"].innerHTML;
 assert((tbl.match(/<tr>/g) || []).length === 15, "table must have 15 rows, got " + tbl);
+const rowDates = [...tbl.matchAll(/<tr><td>([^<]+)<\/td>/g)].map(m => m[1]);
+assert(rowDates.length === 15, "must parse 15 row dates, got " + rowDates.length);
+assert(rowDates[0].startsWith("12-08"),
+  "first table row must be the newest date 12-08, got " + rowDates[0]);
+assert(rowDates[rowDates.length - 1].startsWith("11-18"),
+  "last table row must be the oldest date 11-18, got " + rowDates[rowDates.length - 1]);
 assert(!tbl.includes("方法A") && !tbl.includes("方法B"), "table must be mixed only");
 assert(tbl.includes("13687–20174"), "future rows show the mixed interval");
 assert(tbl.includes("命中") && tbl.includes("偏低 16.7%"), "past rows show verdicts");

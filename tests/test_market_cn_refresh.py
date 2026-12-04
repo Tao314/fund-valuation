@@ -8,6 +8,7 @@ and the payload is stale whenever the series ends before the last trading
 day whose data should exist (15:00 close rule). Tests are offline:
 upstream_get is mocked; DB writes go to a temp file.
 """
+import asyncio
 import json
 import tempfile
 import unittest
@@ -17,7 +18,7 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 
-from tests._common import FakeResp, REPO_ROOT, app, cn
+from tests._common import FakeResp, REPO_ROOT, app, cn, frozen_time
 
 SEED = json.loads((REPO_ROOT / "data" / "market_cn_turnover_seed.json").read_text())
 SEED_DATES = [r["date"] for r in SEED]
@@ -50,6 +51,24 @@ def tearDownModule():
 
 def _reset_cache():
     app._MARKET_CN_CACHE.update(payload=None, fetched_at=0.0)
+    app._MARKET_CN_REFRESH_TASK = None
+
+
+async def _drain_refresh():
+    """Await the background refresh task, if one was triggered."""
+    t = app._MARKET_CN_REFRESH_TASK
+    if t is not None:
+        await asyncio.gather(t, return_exceptions=True)
+
+
+async def _cancel_refresh():
+    """Cancel a still-pending background refresh (a test that only checks
+    the fast request path must not let the task outlive its mock)."""
+    t = app._MARKET_CN_REFRESH_TASK
+    if t is not None and not t.done():
+        t.cancel()
+        await asyncio.gather(t, return_exceptions=True)
+    app._MARKET_CN_REFRESH_TASK = None
 
 
 def _kline_multi(amount_yuan, days):
@@ -63,6 +82,7 @@ class RefreshTests(unittest.IsolatedAsyncioTestCase):
         _reset_cache()
 
     async def asyncTearDown(self):
+        await _cancel_refresh()
         with app.db() as conn:
             conn.execute("DELETE FROM market_cn_turnover WHERE date > '2026-12-01'")
             conn.execute("DELETE FROM market_cn_forecasts")
@@ -87,6 +107,12 @@ class RefreshTests(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(app, "upstream_get", AsyncMock(side_effect=_get)):
             data = await app.market_cn(session="t1")
+            # the request answers fast from the DB: no live fetch yet
+            self.assertEqual(calls, {"his": 0, "push2": 0})
+            self.assertEqual(data["as_of"], "2026-12-01")
+            self.assertTrue(data["stale"])
+            await _drain_refresh()
+            data = await app.market_cn(session="t1")
         self.assertEqual(data["as_of"], "2026-12-04")
         self.assertEqual(data["latest"], 17000.0)
         # push2his retried once (2 calls per leg), then push2 took over
@@ -107,6 +133,10 @@ class RefreshTests(unittest.IsolatedAsyncioTestCase):
             raise AssertionError("push2 must not be called")
 
         with patch.object(app, "upstream_get", AsyncMock(side_effect=_get)):
+            data = await app.market_cn(session="t1")
+            self.assertEqual(calls, {"his": 0, "push2": 0})
+            self.assertEqual(data["as_of"], "2026-12-01")
+            await _drain_refresh()
             data = await app.market_cn(session="t1")
         self.assertEqual(data["as_of"], "2026-12-02")
         self.assertEqual(calls["his"], 2)
@@ -130,18 +160,31 @@ class RefreshTests(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(app, "upstream_get", AsyncMock(side_effect=_get)):
             data = await app.market_cn(session="t1")
+            self.assertEqual(calls["his"], 0)
+            self.assertEqual(data["as_of"], "2026-12-01")
+            await _drain_refresh()
+            data = await app.market_cn(session="t1")
         self.assertEqual(data["as_of"], "2026-12-02")
         self.assertEqual(calls["his"], 4)
 
-    async def test_both_hosts_down_series_unchanged_and_stale(self):
-        """502/timeout on both hosts: no new rows, payload marked stale."""
+    async def test_both_hosts_down_fast_return_and_stale(self):
+        """502/timeout on both hosts: the request still answers fast from
+        the DB with stale=True, and the background attempt leaves the
+        series untouched."""
+        calls = {"n": 0}
+
         async def _get(url, **kw):
+            calls["n"] += 1
             raise httpx.ReadTimeout("timeout")
 
         with patch.object(app, "upstream_get", AsyncMock(side_effect=_get)):
             data = await app.market_cn(session="t1")
-        self.assertEqual(data["as_of"], "2026-12-01")
-        self.assertTrue(data["stale"])
+            self.assertEqual(calls["n"], 0)
+            self.assertEqual(data["as_of"], "2026-12-01")
+            self.assertTrue(data["stale"])
+            await _drain_refresh()
+        # background attempt tried both hosts x both legs (2 x 2 x 2)
+        self.assertEqual(calls["n"], 8)
         dates, _ = app._market_cn_load_series()
         self.assertEqual(len(dates), 524)
 
@@ -156,8 +199,9 @@ class RefreshTests(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(app, "upstream_get", AsyncMock(side_effect=_get)):
             data = await app.market_cn(session="t1")
-        self.assertEqual(data["as_of"], "2026-12-01")
-        self.assertTrue(data["stale"])
+            self.assertEqual(data["as_of"], "2026-12-01")
+            self.assertTrue(data["stale"])
+            await _drain_refresh()
         dates, _ = app._market_cn_load_series()
         self.assertEqual(len(dates), 524)
 
@@ -181,6 +225,50 @@ class RefreshTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, 0)
         self.assertTrue(second["stale"])
         self.assertEqual(second["as_of"], "2026-12-01")
+
+
+class RefreshOnceTests(unittest.IsolatedAsyncioTestCase):
+    """_market_cn_refresh_once: the background attempt primitive."""
+
+    async def asyncSetUp(self):
+        _reset_cache()
+
+    async def asyncTearDown(self):
+        await _cancel_refresh()
+        with app.db() as conn:
+            conn.execute("DELETE FROM market_cn_turnover WHERE date > '2026-12-01'")
+            conn.execute("DELETE FROM market_cn_forecasts")
+        _reset_cache()
+
+    async def test_refresh_once_advances_and_recomputes_cache(self):
+        """One good attempt appends the missing days and the cached
+        payload is fresh on the next open (no request involved)."""
+        async def _get(url, **kw):
+            if "1.000001" in url:
+                return FakeResp(_kline_multi(900000000000,
+                                             ["2026-12-02", "2026-12-03", "2026-12-04"]))
+            return FakeResp(_kline_multi(800000000000,
+                                         ["2026-12-02", "2026-12-03", "2026-12-04"]))
+
+        with patch.object(app, "upstream_get", AsyncMock(side_effect=_get)):
+            with frozen_time(cn(2026, 12, 4, 16, 0)):
+                ok = await app._market_cn_refresh_once()
+        self.assertTrue(ok)
+        data = await app.market_cn(session="t1")
+        self.assertEqual(data["as_of"], "2026-12-04")
+        self.assertEqual(data["latest"], 17000.0)
+
+    async def test_refresh_once_false_when_down(self):
+        """Both hosts down: refresh_once reports False, series untouched."""
+        async def _get(url, **kw):
+            raise httpx.ReadTimeout("timeout")
+
+        with patch.object(app, "upstream_get", AsyncMock(side_effect=_get)):
+            with frozen_time(cn(2026, 12, 4, 16, 0)):
+                ok = await app._market_cn_refresh_once()
+        self.assertFalse(ok)
+        dates, _ = app._market_cn_load_series()
+        self.assertEqual(len(dates), 524)
 
 
 class ExpectedAsofTests(unittest.TestCase):

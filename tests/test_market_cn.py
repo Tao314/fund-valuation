@@ -8,6 +8,7 @@ Tests are offline: the seed series is the bundled Baostock file, and
 upstream_get is mocked with canned Eastmoney kline payloads.
 All DB writes go to a temp file.
 """
+import asyncio
 import json
 import tempfile
 import unittest
@@ -51,6 +52,24 @@ def tearDownModule():
 
 def _reset_cache():
     app._MARKET_CN_CACHE.update(payload=None, fetched_at=0.0)
+    app._MARKET_CN_REFRESH_TASK = None
+
+
+async def _drain_refresh():
+    """Await the background refresh task, if one was triggered."""
+    t = app._MARKET_CN_REFRESH_TASK
+    if t is not None:
+        await asyncio.gather(t, return_exceptions=True)
+
+
+async def _cancel_refresh():
+    """Cancel a still-pending background refresh (a test that only checks
+    the fast request path must not let the task outlive its mock)."""
+    t = app._MARKET_CN_REFRESH_TASK
+    if t is not None and not t.done():
+        t.cancel()
+        await asyncio.gather(t, return_exceptions=True)
+    app._MARKET_CN_REFRESH_TASK = None
 
 
 def _kline_json(amount_yuan):
@@ -138,6 +157,13 @@ class TestMarketCnEndpoint(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         _reset_cache()
 
+    async def asyncTearDown(self):
+        await _cancel_refresh()
+        with app.db() as conn:
+            conn.execute("DELETE FROM market_cn_turnover WHERE date > '2026-12-01'")
+            conn.execute("DELETE FROM market_cn_forecasts")
+        _reset_cache()
+
     async def test_unauthenticated_401(self):
         with self.assertRaises(HTTPException) as ctx:
             await app.market_cn(session=None)
@@ -168,8 +194,12 @@ class TestMarketCnEndpoint(unittest.IsolatedAsyncioTestCase):
         with patch.object(app, "upstream_get", AsyncMock(side_effect=_down)):
             await app.market_cn(session="t1")
             await app.market_cn(session="t1")
-        # One refresh when everything is down: 2 legs x 2 hosts x 2 attempts,
-        # then the memory cache serves the 2nd call.
+            # The request path never touches upstream; the background
+            # refresh makes the calls, and only once per trigger.
+            self.assertEqual(len(calls), 0)
+            await _drain_refresh()
+        # One background attempt when everything is down: 2 legs x 2 hosts
+        # x 2 attempts; the memory cache serves the 2nd call.
         self.assertEqual(len(calls), 8)
 
     async def test_refresh_appends_new_day(self):
@@ -183,14 +213,20 @@ class TestMarketCnEndpoint(unittest.IsolatedAsyncioTestCase):
         try:
             with patch.object(app, "upstream_get", AsyncMock(side_effect=_get)):
                 data = await app.market_cn(session="t1")
+                # fast answer from the DB; the new day lands in the background
+                self.assertEqual(data["as_of"], "2026-12-01")
+                await _drain_refresh()
+                data = await app.market_cn(session="t1")
             self.assertEqual(data["as_of"], "2026-12-02")
             self.assertEqual(data["latest"], 17000.0)
             self.assertEqual(data["future_dates"][0], "2026-12-03")
             dates, _ = app._market_cn_load_series()
             self.assertEqual(len(dates), 525)
         finally:
+            await _cancel_refresh()
             with app.db() as conn:
                 conn.execute("DELETE FROM market_cn_turnover WHERE date > '2026-12-01'")
+                conn.execute("DELETE FROM market_cn_forecasts")
             _reset_cache()
 
     async def test_stale_on_compute_failure(self):
