@@ -94,6 +94,10 @@ EMAIL_CODE_COOLDOWN = 60    # seconds between sends (same email+purpose)
 EMAIL_CODE_DAILY_MAX = 10   # sends per email per day (all purposes)
 EMAIL_CODE_MAX_ATTEMPTS = 5
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+# Drift monitor v1 (2026-12-03): flag a fund when its stored beta
+# backtest MAE exceeds this many percentage points. Defined up
+# here because /api/admin/drift (below) uses it as a default arg.
+DRIFT_THRESHOLD_PCT = 1.0
 logger = logging.getLogger("fund-valuation")
 BACKUP_DIR = DB_PATH.parent / "backups"
 FEEDBACK_DIR = BASE_DIR / "feedback_shots"  # feedback screenshots: files on disk, paths in DB
@@ -1802,6 +1806,36 @@ def admin_list_backups(session: Optional[str] = Cookie(default=None)):
     return {"backups": _list_backups()}
 
 
+@app.get("/api/admin/drift")
+def admin_drift(threshold: float = DRIFT_THRESHOLD_PCT,
+                session: Optional[str] = Cookie(default=None)):
+    """Drift monitor v1: mean |TrueNAV − official| daily-change deviation
+    per fund, read straight from the stored fund_beta backtest MAE
+    (60 NAV days, calibrated MAE preferred). Pure DB read — no live
+    calls, no recompute; stale beta rows refresh via the existing
+    daily _ensure_beta background path. Scope: distinct funds from
+    every user's watchlist plus holding-only funds (name falls back
+    to the fund code when the fund is in no watchlist)."""
+    require_admin(session)
+    if threshold <= 0 or threshold > 10:
+        raise HTTPException(400, "阈值须在 0–10 之间")
+    with db() as conn:
+        names = {r["fund_code"]: r["fund_name"] for r in conn.execute(
+            "SELECT fund_code, MIN(fund_name) AS fund_name FROM user_funds "
+            "GROUP BY fund_code").fetchall()}
+        for r in conn.execute(
+                "SELECT DISTINCT fund_code FROM user_holdings").fetchall():
+            names.setdefault(r["fund_code"], r["fund_code"])
+        beta = {r["fund_code"]: dict(r) for r in conn.execute(
+            "SELECT * FROM fund_beta").fetchall()}
+    rows = drift_rows(beta, names, threshold)
+    over = sum(1 for r in rows if r["status"] == "over")
+    unknown = sum(1 for r in rows if r["status"] == "unknown")
+    return {"threshold": threshold, "window_days": DRIFT_WINDOW_DAYS,
+            "total": len(rows), "over_count": over,
+            "unknown_count": unknown, "funds": rows}
+
+
 @app.post("/api/admin/backups")
 async def admin_create_backup(session: Optional[str] = Cookie(default=None)):
     require_admin(session)
@@ -1821,9 +1855,9 @@ async def admin_create_backup(session: Optional[str] = Cookie(default=None)):
 @app.post("/api/admin/backups/upload")
 async def admin_upload_backup(file: UploadFile = File(...),
                               session: Optional[str] = Cookie(default=None)):
-    """Upload a local .db.gz backup: gunzip + integrity_check + users-table
-    validation, then it joins the backup list (kind "upload") and is
-    restorable like any other backup."""
+    """Upload a local .db.gz backup: gzip magic + gunzip + SQLite header +
+    integrity_check + users/user_funds validation, then it joins the
+    backup list (kind "upload") and is restorable like any other backup."""
     uid = require_admin(session)
     name = (file.filename or "").strip()
     if not name.endswith(".db.gz"):
@@ -1831,6 +1865,8 @@ async def admin_upload_backup(file: UploadFile = File(...),
     raw = await file.read()
     if len(raw) > 500 * 1024 * 1024:
         raise HTTPException(400, "备份文件过大（上限 500MB）")
+    if raw[:2] != b"\x1f\x8b":
+        raise HTTPException(400, "备份文件不是有效的 gzip 备份")
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
     tmp = BACKUP_DIR / (f"upload-{int(time.time())}.tmpdb")
     try:
@@ -1838,21 +1874,24 @@ async def admin_upload_backup(file: UploadFile = File(...),
             data = gzip.decompress(raw)
         except (OSError, EOFError):
             raise HTTPException(400, "备份文件解压失败，不是有效的 gzip 备份")
+        if data[:16] != b"SQLite format 3\x00":
+            raise HTTPException(400, "备份文件不是有效的 SQLite 数据库")
         tmp.write_bytes(data)
         try:
             conn = sqlite3.connect(tmp.as_uri() + "?mode=ro", uri=True)
             try:
                 ok = conn.execute("PRAGMA integrity_check").fetchone()[0]
-                has_users = conn.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'").fetchone()
+                tables = {r[0] for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'")}
             finally:
                 conn.close()
         except sqlite3.Error:
             raise HTTPException(400, "备份文件不是有效的 SQLite 数据库")
         if ok != "ok":
             raise HTTPException(400, "备份文件完整性校验失败")
-        if not has_users:
-            raise HTTPException(400, "备份文件缺少 users 表，不是有效的系统备份")
+        missing = {"users", "user_funds"} - tables
+        if missing:
+            raise HTTPException(400, "备份文件缺少核心表（" + "、".join(sorted(missing)) + "），不是有效的系统备份")
         created = datetime.now(CN_TZ)
         stamp = created
         while True:
@@ -5570,31 +5609,92 @@ def sort_funds(rows, cat_order) -> list:
 
 
 @app.get("/api/watchlist")
-def get_watchlist(session: Optional[str] = Cookie(default=None)):
+async def get_watchlist(session: Optional[str] = Cookie(default=None)):
     uid = current_user_id(session)
     with db() as conn:
         rows = conn.execute(
             "SELECT id, fund_code, fund_name, sort_order, category FROM user_funds WHERE user_id=? ORDER BY sort_order, id", (uid,)
         ).fetchall()
         cats = category_order(conn, uid)
+    # Placeholder rows stored before the pingzhongdata second source
+    # existed (e.g. 017437): offer them for a background resolve once.
+    _schedule_placeholder_name_resolves(uid)
     return {"funds": [dict(r) for r in sort_funds(rows, cats)], "categories": cats}
+
+
+# In-flight name resolves + last-failure times (item_id -> epoch). A
+# placeholder row is only re-offered to upstream once per failure per
+# 24h, so repeated list reads never hammer Eastmoney for a fund neither
+# source knows.
+_name_resolve_inflight: set[int] = set()
+_name_resolve_failed_at: dict[int, float] = {}
+_NAME_RESOLVE_RETRY_AFTER = 24 * 3600
 
 
 async def _resolve_fund_name(item_id: int, code: str):
     """Fill in a placeholder fund name (inserted as the bare code) via the
     search API, in the background. Only replaces the placeholder, so a
-    name supplied by the frontend is never overwritten."""
+    name supplied by the frontend is never overwritten. FundSearchAPI
+    knows no 017437 (empty Datas); pingzhongdata does, so it is the
+    second source."""
+    if item_id in _name_resolve_inflight:
+        return
+    _name_resolve_inflight.add(item_id)
+    resolved = False
     try:
         resp = await upstream_get(f"https://fundsuggest.eastmoney.com/FundSearch/api/FundSearchAPI.ashx?m=1&key={code}")
         name = next((d["NAME"] for d in resp.json().get("Datas", []) if d.get("CODE") == code and _is_fund_entry(d)), None)
+        if not name:
+            # Second source: pingzhongdata carries fS_name for funds the
+            # search API misses (017437 华宝纳斯达克精选股票发起式(QDII)C).
+            try:
+                text = await fetch_pingzhong_text(code)
+            except Exception:
+                text = ""
+            m = re.search(r"fS_name\s*=\s*[\"']([^\"']+)[\"']", text)
+            if m:
+                name = m.group(1).strip() or None
         if name:
             with db() as conn:
-                conn.execute(
+                cur = conn.execute(
                     "UPDATE user_funds SET fund_name=? WHERE id=? AND fund_name=?",
                     (name, item_id, code),
                 )
+            resolved = cur.rowcount > 0
     except Exception as e:
         print(f"[watchlist] name resolve failed for {code}: {e!r}", flush=True)
+    finally:
+        _name_resolve_inflight.discard(item_id)
+        if resolved:
+            _name_resolve_failed_at.pop(item_id, None)
+        else:
+            _name_resolve_failed_at[item_id] = time.time()
+
+
+def _maybe_resolve_fund_name(item_id: int, code: str):
+    """Schedule one background _resolve_fund_name unless one is already
+    running for this row or a failed attempt is still inside its 24h
+    cooldown."""
+    if item_id in _name_resolve_inflight:
+        return
+    last = _name_resolve_failed_at.get(item_id)
+    if last is not None and time.time() - last < _NAME_RESOLVE_RETRY_AFTER:
+        return
+    asyncio.create_task(_resolve_fund_name(item_id, code))
+
+
+def _schedule_placeholder_name_resolves(uid):
+    """One-shot backfill for rows stored as a bare-code placeholder
+    (fund_name == fund_code): the next list read that sees one offers
+    it to _resolve_fund_name in the background. A fixed row never
+    matches again, so this runs at most once per row."""
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT id, fund_code FROM user_funds WHERE user_id=? AND fund_name=fund_code",
+            (uid,),
+        ).fetchall()
+    for r in rows:
+        _maybe_resolve_fund_name(r["id"], r["fund_code"])
 
 
 async def _warm_fund_trends(code: str):
@@ -5665,7 +5765,7 @@ async def add_watchlist(body: AddFundBody, session: Optional[str] = Cookie(defau
             raise HTTPException(409, "该基金已在列表中")
     item_id = cur.lastrowid
     if name == code:
-        asyncio.create_task(_resolve_fund_name(item_id, code))
+        _maybe_resolve_fund_name(item_id, code)
     _schedule_user_refresh(uid, warm_code=code)
     # Holder-count library (v1.5.0): a fund joining any watchlist joins
     # the in-library holder ranking; fetched in the background (7d cache).
@@ -6939,6 +7039,9 @@ async def get_holdings(session: Optional[str] = Cookie(default=None)):
     # is normal again on this very response. No background loop.
     _backfill_pending_shares(uid)
     _migrate_holding_categories(uid)
+    # Same placeholder-name backfill as /api/watchlist (names here also
+    # come from user_funds).
+    _schedule_placeholder_name_resolves(uid)
     funds, summary = _aggregate_holdings(uid)
     # Keep the TrueNAV payload warm for the next read without ever
     # blocking this one: same background-refresh-on-stale rule as
@@ -7692,8 +7795,9 @@ async def history_today(session: Optional[str] = Cookie(default=None)):
 
 # ---------------------------------------------------------------- rankings
 # 排行榜 data: Eastmoney rankhandler (full-market period returns, QDII list),
-# holdings (QDII US share), pingzhongdata NAV trend (volatility board, pooled
-# from the returns boards' per-period top-30 union since v1.2.0).
+# holdings (QDII US share), lsjz NAV history + dividends, pingzhongdata
+# fallback (volatility board, pooled from the returns boards' per-period
+# top-30 union since v1.2.0).
 RANK_REF = "https://fund.eastmoney.com/data/fundranking.html"
 RETURNS_TTL = 12 * 3600     # full-market returns dataset
 QDII_US_TTL = 7 * 86400     # holdings are quarterly disclosures
@@ -7940,6 +8044,9 @@ async def fetch_stock_position(code: str) -> Optional[float]:
 # with n=0 is still stored as a negative cache. P4 credibility tiers
 # come from the stored MAE (calibrated when available, else raw).
 BETA_WINDOW = 60        # NAV days per regression
+# Drift monitor v1 (2026-12-03): window = the beta backtest
+# window (60 NAV days, not 30 — see drift_rows).
+DRIFT_WINDOW_DAYS = BETA_WINDOW
 BETA_MIN_N = 20         # minimum pairs to calibrate
 BETA_TTL = 86400        # recompute at most once a day per fund
 _kline_sem = asyncio.Semaphore(5)
@@ -8822,6 +8929,52 @@ def _credibility(row: Optional[dict]) -> Optional[str]:
     return "高" if mae <= 0.3 else ("中" if mae <= 0.6 else "低")
 
 
+# Drift monitor v1 (2026-12-03, minimal): reuse the stored fund_beta
+# backtest MAE — no new table, no scheduled job, no live calls.
+# compute_fund_beta replays the CURRENT disclosed holdings over the past
+# BETA_WINDOW NAV days against official JZZZL, so mae is the mean
+# |TrueNAV daily change − official daily change| in percentage points.
+# v1 reports mae_cal when present, else mae_raw; a fund is flagged when
+# mae > DRIFT_THRESHOLD_PCT. Window is 60 days (the beta window), not
+# 30: a 30-day window would need a second backtest pass for no gain.
+# (Threshold/window constants live with BETA_WINDOW; the endpoint below
+# uses the threshold as its default, so they must be defined before it.)
+def drift_rows(beta_by_code, fund_names, threshold=DRIFT_THRESHOLD_PCT):
+    """Per-fund drift rows from stored fund_beta rows (pure, testable).
+
+    beta_by_code: {fund_code: fund_beta row dict or None};
+    fund_names: {fund_code: display name}. Each row: fund_code,
+    fund_name, mae (calibrated preferred), mae_raw, mae_cal, n (paired
+    days), window_days, over_threshold, status ok/over/unknown.
+    Sorted over-threshold first, then MAE desc; unknown (no backtest)
+    last.
+    """
+    rows = []
+    for code, name in fund_names.items():
+        beta = beta_by_code.get(code) or {}
+        mae_cal = beta.get("mae_cal")
+        mae_raw = beta.get("mae_raw")
+        mae = mae_cal if mae_cal is not None else mae_raw
+        n = beta.get("n") or 0
+        if mae is None or n <= 0:
+            rows.append({"fund_code": code, "fund_name": name, "mae": None,
+                         "mae_raw": mae_raw, "mae_cal": mae_cal, "n": n,
+                         "window_days": DRIFT_WINDOW_DAYS,
+                         "over_threshold": False, "status": "unknown"})
+        else:
+            rows.append({"fund_code": code, "fund_name": name,
+                         "mae": round(float(mae), 2),
+                         "mae_raw": round(float(mae_raw), 2) if mae_raw is not None else None,
+                         "mae_cal": round(float(mae_cal), 2) if mae_cal is not None else None,
+                         "n": n, "window_days": DRIFT_WINDOW_DAYS,
+                         "over_threshold": float(mae) > threshold,
+                         "status": "over" if float(mae) > threshold else "ok"})
+    rows.sort(key=lambda r: (r["status"] != "over",
+                             r["mae"] is None,
+                             -(r["mae"] or 0)))
+    return rows
+
+
 def _calibrate_curve(pts: list, row: Optional[dict]) -> list:
     """Apply the card's beta calibration to every curve bucket except
     the last: the last point is the live estimate, already calibrated by
@@ -9016,7 +9169,9 @@ async def compute_qdii_us() -> dict:
 
 
 # Volatility / return-volatility-ratio boards (v1.4.0): four windows in
-# trading days, computed in one pass per fund from pingzhongdata NAV history.
+# trading days, computed in one pass per fund from the dividend-
+# reinvested (复权) NAV series (lsjz history + _adjusted_nav_series);
+# pingzhongdata DWJZ is the fallback when no history is available.
 VOL_WINDOWS = {"1m": 20, "3m": 60, "6m": 120, "1y": 250}
 # Per-window minimum daily-return counts; fewer -> fund skipped for that
 # window only (other windows unaffected). Stops short-history new funds
@@ -9026,6 +9181,11 @@ VOL_MIN_RETS = {"1m": 15, "3m": 40, "6m": 80, "1y": 120}
 
 def _parse_vol_windows(text: str):
     """Per-window {ret, vol, ratio} from Data_netWorthTrend.
+
+    Fallback for fetch_vol_windows when no lsjz NAV history is
+    available: DWJZ-based, so a dividend payer's ret reads low
+    and its vol reads high here (008163 1y: -0.50% / 12.22 vs
+    the reinvested +8.02% / 11.94).
 
     ret = (last NAV / first NAV - 1) * 100 over the last N+1 NAV points;
     vol = std of last N daily returns (equityReturn, %) x sqrt(250);
@@ -9052,7 +9212,53 @@ def _parse_vol_windows(text: str):
     return out or None
 
 
+def _vol_windows_from_hist(hist):
+    """Per-window {ret, vol, ratio} from lsjz NAV history with dividends.
+
+    Same windows/minimums as _parse_vol_windows, but daily returns come
+    from the dividend-reinvested (复权) series via _adjusted_nav_series:
+    adj(first)=nav(first), adj(t)=adj(t-1)*(nav(t)+div(t))/nav(t-1).
+    The old pingzhongdata path divided raw DWJZs, so a dividend payer's
+    ex-dividend NAV drop read as a loss: its 1y ret understated the
+    reinvested return (008163: -0.50% vs +8.02%) and its vol was
+    inflated by the spurious drops. A fund that never pays dividends
+    gets adj==nav, so its numbers are unchanged. Do NOT substitute
+    累计净值 LJJZ ratios: LJJZ mixes in pre-window dividends
+    (008163 LJJZ 1y gives +4.70%, not +8.02%).
+    """
+    adj = [a for _d, a in _adjusted_nav_series(hist)]
+    if len(adj) < 2 or any(not a for a in adj):
+        return None
+    rets = [(adj[i] / adj[i - 1] - 1) * 100 for i in range(1, len(adj))]
+    out = {}
+    for label, n in VOL_WINDOWS.items():
+        rs = rets[-n:]
+        av = adj[-(n + 1):]
+        if len(rs) < VOL_MIN_RETS[label] or len(av) < 2 or not av[0]:
+            continue
+        mean = sum(rs) / len(rs)
+        var = sum((x - mean) ** 2 for x in rs) / (len(rs) - 1)
+        vol = round(math.sqrt(var) * math.sqrt(250), 2)
+        ret = round((av[-1] / av[0] - 1) * 100, 2)
+        ratio = round(ret / vol, 2) if vol > 0 else None
+        out[label] = {"ret": ret, "vol": vol, "ratio": ratio, "points": len(rs)}
+    return out or None
+
+
 async def fetch_vol_windows(code: str):
+    """Vol windows from the dividend-reinvested series when lsjz NAV
+    history (with FHFCZ dividends, 24h DB cache) is available; falls
+    back to the pingzhongdata DWJZ parse when it is not, so a fund is
+    never dropped from the board for lack of dividend data. 300 NAV
+    days cover the longest (1y / 250-trading-day) window."""
+    try:
+        hist = await fetch_nav_history_detail(code, 300)
+    except Exception:
+        hist = []
+    if hist:
+        w = await asyncio.to_thread(_vol_windows_from_hist, hist)
+        if w:
+            return w
     text = await fetch_pingzhong_text(code)
     # regex/JSON over the full NAV history: keep it off the event loop
     return await asyncio.to_thread(_parse_vol_windows, text)

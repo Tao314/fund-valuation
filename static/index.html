@@ -780,7 +780,7 @@
           <button class="btn-primary" id="backup-now-btn">立即备份</button>
           <button class="btn-secondary" id="backup-download-latest-btn">下载最新备份</button>
           <button class="btn-secondary" id="backup-upload-btn">上传备份</button>
-          <input type="file" id="backup-upload-input" accept=".gz" style="display:none">
+          <input type="file" id="backup-upload-input" accept=".db.gz" style="display:none">
         </div>
         <div class="muted" style="margin-top:6px">每天 01:00 自动备份，保留最近 10 份；恢复前会自动备份当前数据</div>
         <div class="row" style="margin-top:8px"><button class="btn-tertiary" id="backup-history-toggle">备份历史 ⌄</button></div>
@@ -826,6 +826,9 @@
         <h3>系统状态</h3>
         <div class="sub">各模块状态与顶部状态摘要同源，每 30 秒自动刷新；异常行带简短原因。</div>
         <div id="status-modules" style="margin-top:4px"><div class="muted">加载中…</div></div>
+        <h4>持仓漂移监测</h4>
+        <div class="sub">近 60 个净值日 TrueNAV 日涨幅与官方净值日涨幅的平均绝对偏差（β 回测 MAE，校准后优先）；超 1 个百分点标出。只读已存回测，不重新计算。</div>
+        <div id="admin-drift-list" style="margin-top:4px"><div class="muted">加载中…</div></div>
       </div>
       <div class="card" id="admin-panel-danger" style="display:none">
         <div class="admin-subtabs"><button class="tab-btn admin-tab" data-admin-tab="users">用户管理</button><button class="tab-btn admin-tab" data-admin-tab="backups">系统备份</button><button class="tab-btn admin-tab" data-admin-tab="notice">通知</button><button class="tab-btn admin-tab" data-admin-tab="opslog">操作日志</button><button class="tab-btn admin-tab" data-admin-tab="status">系统状态</button><button class="tab-btn admin-tab active" data-admin-tab="danger">危险操作</button><button class="tab-btn admin-tab" data-admin-tab="feedback">问题反馈</button></div>
@@ -1711,6 +1714,24 @@ function stopStatusTimer() {
   if (statusTimer) { clearInterval(statusTimer); statusTimer = null; }
 }
 $("status-refresh-btn").onclick = () => loadSystemStatus();
+async function loadDrift() {
+  if (!isAdmin) return;
+  const el = $("admin-drift-list");
+  try {
+    const d = await api("/api/admin/drift");
+    if (!d.funds || !d.funds.length) {
+      el.innerHTML = '<div class="muted">暂无自选/持仓基金</div>';
+      return;
+    }
+    el.innerHTML = `<div class="muted">共 ${d.total} 只 · 超阈值 ${d.over_count} 只 · 无回测 ${d.unknown_count} 只（阈值 ${d.threshold} 个百分点，窗口 ${d.window_days} 天）</div>`
+      + d.funds.map(f => `<div class="ss-row"><b>${esc(f.fund_name)}</b> <span class="t">${esc(f.fund_code)}</span> · `
+        + (f.mae === null ? '<span class="t">无回测数据</span>'
+          : `MAE ${f.mae.toFixed(2)} 个百分点 · ${f.n} 天 ` + (f.over_threshold ? '<span class="bad">超阈值</span>' : '<span class="ok">正常</span>'))
+        + `</div>`).join("");
+  } catch (e) {
+    el.innerHTML = '<div class="muted">读取失败：' + esc(e.message) + '</div>';
+  }
+}
 async function loadSystemStatus() {
   if (!isAdmin) return;
   try {
@@ -1914,6 +1935,7 @@ function showAdminTab(which) {
   if (which === "status") {
     if (!lastSystemStatus) loadSystemStatus();
     if (!lastDataSources) loadDataSources();
+    loadDrift();
     renderModuleOverview();
   }
 }

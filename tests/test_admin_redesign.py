@@ -68,6 +68,12 @@ def _mk_backup_db(path, usernames):
     conn.execute(
         "CREATE TABLE users(id INTEGER PRIMARY KEY, username TEXT, "
         "password_hash TEXT, created_at TEXT, is_admin INTEGER DEFAULT 0)")
+    # Real fund.db always has user_funds; upload validation requires it.
+    conn.execute(
+        "CREATE TABLE user_funds(id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "user_id INTEGER NOT NULL REFERENCES users(id), fund_code TEXT NOT NULL, "
+        "fund_name TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0, "
+        "created_at TEXT NOT NULL, UNIQUE(user_id, fund_code))")
     for i, name in enumerate(usernames, start=1):
         conn.execute(
             "INSERT INTO users(id, username, password_hash, created_at, is_admin) "
