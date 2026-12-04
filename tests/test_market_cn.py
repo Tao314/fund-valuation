@@ -156,9 +156,19 @@ class TestVtRealSeries(unittest.TestCase):
 class TestMarketCnEndpoint(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         _reset_cache()
+        # Offline by default: the Baostock/Sina fallbacks must never hit
+        # the real network in tests that only exercise the EM path.
+        self._bs_patch = patch.object(
+            app, "_fetch_baostock_amount", AsyncMock(return_value={}))
+        self._bs_patch.start()
+        self._sina_patch = patch.object(
+            app, "_fetch_sina_today_amount", AsyncMock(return_value={}))
+        self._sina_patch.start()
 
     async def asyncTearDown(self):
         await _cancel_refresh()
+        self._bs_patch.stop()
+        self._sina_patch.stop()
         with app.db() as conn:
             conn.execute("DELETE FROM market_cn_turnover WHERE date > '2026-12-01'")
             conn.execute("DELETE FROM market_cn_forecasts")

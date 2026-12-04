@@ -21,6 +21,7 @@ import secrets
 import shutil
 import smtplib
 import sqlite3
+import threading
 import time
 import unicodedata
 from email.message import EmailMessage
@@ -8846,21 +8847,138 @@ async def _fetch_em_index_amount(secid: str, beg: str, end: str) -> dict:
     return {}
 
 
+_BAOSTOCK_LOCK = threading.Lock()  # Baostock is not thread-safe
+
+
+def _baostock_amount_sync(code: str, beg: str, end: str) -> dict:
+    """{date: amount_yi} for one index from Baostock (sync; call via
+    to_thread so it never blocks the event loop). code is 'sh.000001' /
+    'sz.399106'; beg/end are YYYYMMDD. Baostock amount is in yuan.
+    {} on any failure, including a missing baostock install — the import
+    is lazy on purpose so a failed pip install can never brick the app.
+    Baostock shares one socket across calls: concurrent login/query from
+    two threads corrupts it (bad file descriptor / empty results, and in
+    the worst case a thread stuck in recv that blocks interpreter exit),
+    so the whole login -> query -> logout sequence runs under one lock."""
+    try:
+        import baostock as bs
+    except Exception:
+        return {}
+    try:
+        with _BAOSTOCK_LOCK:
+            lg = bs.login()
+            if lg.error_code != "0":
+                return {}
+            try:
+                rs = bs.query_history_k_data_plus(
+                    code, "date,amount",
+                    start_date=f"{beg[:4]}-{beg[4:6]}-{beg[6:]}",
+                    end_date=f"{end[:4]}-{end[4:6]}-{end[6:]}",
+                    frequency="d", adjustflag="3")
+                if rs.error_code != "0":
+                    return {}
+                out = {}
+                for rec in rs.get_data().to_dict("records"):
+                    amt = _fnum(rec.get("amount"))
+                    d = rec.get("date")
+                    if amt is not None and amt > 0 and d:
+                        out[str(d)] = amt / 1e8
+                return out
+            finally:
+                try:
+                    bs.logout()
+                except Exception:
+                    pass
+    except Exception:
+        return {}
+
+
+async def _fetch_baostock_amount(code: str, beg: str, end: str) -> dict:
+    """Async wrapper for the sync Baostock query, bounded at 60s: a hung
+    query must not stall the background refresh loop (the thread keeps
+    running detached, the waiter moves on)."""
+    try:
+        return await asyncio.wait_for(
+            asyncio.to_thread(_baostock_amount_sync, code, beg, end),
+            timeout=60)
+    except Exception:
+        return {}
+
+
+async def _fetch_sina_today_amount() -> dict:
+    """{EM secid: amount_yi} for today from Sina realtime quotes
+    (hq.sinajs.cn, same Referer as the quote path). Sina index amount is
+    in 万元. Only today's date, only legs with amount > 0, {} on any
+    failure. A same-day supplement only — never used for backfill."""
+    try:
+        resp = await upstream_get(
+            "https://hq.sinajs.cn/list=s_sh000001,s_sz399106",
+            referer="https://finance.sina.com.cn/", timeout=8)
+        text = resp.content.decode("gbk", errors="replace")
+    except Exception:
+        return {}
+    out = {}
+    for m in re.finditer(
+            r'var hq_str_(s_sh000001|s_sz399106)="([^"]*)";', text):
+        fields = m.group(2).split(",")
+        # index layout: name, current, change, change%, volume, amount(万元)
+        if len(fields) < 6:
+            continue
+        amt = _fnum(fields[5])
+        if amt is not None and amt > 0:
+            out["1.000001" if m.group(1) == "s_sh000001"
+                else "0.399106"] = amt / 1e4
+    return out
+
+
 async def _market_cn_refresh_series(dates, values):
-    """Best-effort daily append: fetch SH+SZ index amounts after the last
-    stored date from Eastmoney and upsert. Any failure keeps the stored
-    series (the page serves it with a stale marker)."""
+    """Best-effort daily append: fetch SH+SZ index amounts from Eastmoney
+    and upsert. Any failure keeps the stored series (the page serves it
+    with a stale marker).
+
+    Fallbacks, per leg, only for trading days Eastmoney missed: Baostock
+    backfills history, Sina realtime fills today — but only after the
+    15:00 close, so a partial intraday amount can never be stored as the
+    day's value. The fetch window always starts at the last stored day,
+    so a partial today appended by an earlier refresh is re-fetched and
+    replaced by the final close value. Eastmoney stays first; Baostock /
+    Sina never overwrite a date Eastmoney already gave us."""
     if not dates:
         return dates, values
     last = datetime.strptime(dates[-1], "%Y-%m-%d").date()
     today = datetime.now(CN_TZ).date()
-    if last >= today:
+    if last > today:
         return dates, values
-    beg = (last + timedelta(days=1)).strftime("%Y%m%d")
+    beg = last.strftime("%Y%m%d")
     end = today.strftime("%Y%m%d")
     sh, sz = await asyncio.gather(
         _fetch_em_index_amount("1.000001", beg, end),
         _fetch_em_index_amount("0.399106", beg, end))
+    want = []
+    d = last
+    while d <= today:
+        if _is_cn_trading_day(d):
+            want.append(d.isoformat())
+        d += timedelta(days=1)
+    legs = (("1.000001", "sh.000001", sh), ("0.399106", "sz.399106", sz))
+    jobs = {}
+    for secid, code, got in legs:
+        if any(d not in got for d in want):
+            jobs[secid] = _fetch_baostock_amount(code, beg, end)
+    if jobs:
+        for secid, res in zip(jobs, await asyncio.gather(*jobs.values())):
+            got = sh if secid == "1.000001" else sz
+            for d, v in res.items():
+                if d not in got:
+                    got[d] = v
+    today_iso = today.isoformat()
+    if (today_iso in want and (today_iso not in sh or today_iso not in sz)
+            and datetime.now(CN_TZ).hour >= 15):
+        sina = await _fetch_sina_today_amount()
+        if today_iso not in sh and "1.000001" in sina:
+            sh[today_iso] = sina["1.000001"]
+        if today_iso not in sz and "0.399106" in sina:
+            sz[today_iso] = sina["0.399106"]
     new_dates = sorted(set(sh) & set(sz))
     if not new_dates:
         return dates, values
@@ -9031,14 +9149,16 @@ async def _market_cn_recompute() -> tuple:
 async def _market_cn_refresh_once() -> bool:
     """One background append attempt. Returns True when the stored series
     already reaches the last expected trading day; False when it is still
-    behind (hosts down / a leg incomplete). When the series advances, the
-    cached payload is recomputed so the next page open shows the new data."""
+    behind (hosts down / a leg incomplete). When the series advances — or
+    today's value changes (a partial intraday row replaced by the final
+    close value) — the cached payload is recomputed so the next page open
+    shows the new data."""
     dates, values = await asyncio.to_thread(_market_cn_load_series)
-    before = dates[-1] if dates else ""
+    before = (dates[-1], values[-1]) if dates else ("", None)
     dates, values = await _market_cn_refresh_series(dates, values)
     if not dates:
         return False
-    if dates[-1] != before:
+    if (dates[-1], values[-1]) != before:
         await _market_cn_recompute()
     return dates[-1] >= _cn_expected_asof()
 

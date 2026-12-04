@@ -80,9 +80,19 @@ def _kline_multi(amount_yuan, days):
 class RefreshTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         _reset_cache()
+        # Offline by default: the Baostock/Sina fallbacks must never hit
+        # the real network in tests that only exercise the EM path.
+        self._bs_patch = patch.object(
+            app, "_fetch_baostock_amount", AsyncMock(return_value={}))
+        self._bs_patch.start()
+        self._sina_patch = patch.object(
+            app, "_fetch_sina_today_amount", AsyncMock(return_value={}))
+        self._sina_patch.start()
 
     async def asyncTearDown(self):
         await _cancel_refresh()
+        self._bs_patch.stop()
+        self._sina_patch.stop()
         with app.db() as conn:
             conn.execute("DELETE FROM market_cn_turnover WHERE date > '2026-12-01'")
             conn.execute("DELETE FROM market_cn_forecasts")
@@ -232,9 +242,19 @@ class RefreshOnceTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self):
         _reset_cache()
+        # Offline by default: the Baostock/Sina fallbacks must never hit
+        # the real network in tests that only exercise the EM path.
+        self._bs_patch = patch.object(
+            app, "_fetch_baostock_amount", AsyncMock(return_value={}))
+        self._bs_patch.start()
+        self._sina_patch = patch.object(
+            app, "_fetch_sina_today_amount", AsyncMock(return_value={}))
+        self._sina_patch.start()
 
     async def asyncTearDown(self):
         await _cancel_refresh()
+        self._bs_patch.stop()
+        self._sina_patch.stop()
         with app.db() as conn:
             conn.execute("DELETE FROM market_cn_turnover WHERE date > '2026-12-01'")
             conn.execute("DELETE FROM market_cn_forecasts")
@@ -286,6 +306,278 @@ class ExpectedAsofTests(unittest.TestCase):
     def test_stale_boundary(self):
         self.assertFalse(app._market_cn_is_stale(app._cn_expected_asof()))
         self.assertTrue(app._market_cn_is_stale("2020-01-02"))
+
+
+# Real Baostock amounts verified live on 2026-12-04: 12-01 legs sum to
+# the seed's 18995.6; 12-02 SH 835437352073.20 yuan matches the earlier
+# push2his capture digit for digit. Sina amounts are the real 12-04
+# close values (93416027 / 108910041 万元).
+BS_SH = {"2026-12-01": 8872.962630005, "2026-12-02": 8354.373520732,
+         "2026-12-03": 7287.199190266}
+BS_SZ = {"2026-12-01": 10122.6842761619, "2026-12-02": 9828.3823051967,
+         "2026-12-03": 8995.5038952569}
+SINA_TODAY = {"1.000001": 9341.6027, "0.399106": 10891.0041}
+
+
+async def _bs_side_effect(code, beg, end):
+    return {"sh.000001": dict(BS_SH), "sz.399106": dict(BS_SZ)}[code]
+
+
+class BaostockFallbackTests(unittest.IsolatedAsyncioTestCase):
+    """Eastmoney down: Baostock backfills history, Sina fills today."""
+
+    async def asyncSetUp(self):
+        _reset_cache()
+        self._bs_patch = patch.object(
+            app, "_fetch_baostock_amount", AsyncMock(return_value={}))
+        self._bs_patch.start()
+        self._sina_patch = patch.object(
+            app, "_fetch_sina_today_amount", AsyncMock(return_value={}))
+        self._sina_patch.start()
+
+    async def asyncTearDown(self):
+        await _cancel_refresh()
+        self._bs_patch.stop()
+        self._sina_patch.stop()
+        with app.db() as conn:
+            conn.execute("DELETE FROM market_cn_turnover WHERE date > '2026-12-01'")
+            conn.execute("DELETE FROM market_cn_forecasts")
+        _reset_cache()
+
+    async def test_em_down_baostock_advances_to_1203(self):
+        """Both EM hosts down, Baostock answers 12-02/12-03, Sina empty:
+        the series advances to 12-03 (Baostock has no 12-04 yet)."""
+        async def _down(url, **kw):
+            raise httpx.ReadTimeout("timeout")
+
+        with patch.object(app, "upstream_get", AsyncMock(side_effect=_down)), \
+             patch.object(app, "_fetch_baostock_amount",
+                          AsyncMock(side_effect=_bs_side_effect)), \
+             frozen_time(cn(2026, 12, 4, 16, 0)):
+            data = await app.market_cn(session="t1")
+            self.assertEqual(data["as_of"], "2026-12-01")
+            self.assertTrue(data["stale"])
+            await _drain_refresh()
+            data = await app.market_cn(session="t1")
+        self.assertEqual(data["as_of"], "2026-12-03")
+        self.assertEqual(data["latest"], 16282.7)
+        self.assertTrue(data["stale"])  # 12-04 still missing
+        dates, values = app._market_cn_load_series()
+        self.assertEqual(values[dates.index("2026-12-02")], 18182.8)
+
+    async def test_baostock_no_today_sina_fills_it(self):
+        """Baostock stops at 12-03, Sina answers today: series to 12-04."""
+        async def _down(url, **kw):
+            raise httpx.ReadTimeout("timeout")
+
+        with patch.object(app, "upstream_get", AsyncMock(side_effect=_down)), \
+             patch.object(app, "_fetch_baostock_amount",
+                          AsyncMock(side_effect=_bs_side_effect)), \
+             patch.object(app, "_fetch_sina_today_amount",
+                          AsyncMock(return_value=dict(SINA_TODAY))), \
+             frozen_time(cn(2026, 12, 4, 16, 0)):
+            await app.market_cn(session="t1")
+            await _drain_refresh()
+            data = await app.market_cn(session="t1")
+        self.assertEqual(data["as_of"], "2026-12-04")
+        self.assertEqual(data["latest"], 20232.6)
+        self.assertFalse(data["stale"])
+
+    async def test_all_three_down_series_unchanged(self):
+        """EM + Baostock + Sina all down: series untouched, stale=True."""
+        async def _down(url, **kw):
+            raise httpx.ReadTimeout("timeout")
+
+        with patch.object(app, "upstream_get", AsyncMock(side_effect=_down)), \
+             frozen_time(cn(2026, 12, 4, 16, 0)):
+            data = await app.market_cn(session="t1")
+            self.assertEqual(data["as_of"], "2026-12-01")
+            self.assertTrue(data["stale"])
+            await _drain_refresh()
+        dates, _ = app._market_cn_load_series()
+        self.assertEqual(len(dates), 524)
+
+    async def test_baostock_amounts_match_seed_caliber(self):
+        """Truncate the series to 2026-11-27 (last trading day before the
+        11-28 weekend), then let Baostock refill: its 12-01 legs must sum
+        to the seed's 18995.6 — same caliber."""
+        # Load once first: a fresh temp DB seeds on first load, so the
+        # DELETE must run after the seed is in place, not before it.
+        app._market_cn_load_series()
+        with app.db() as conn:
+            conn.execute("DELETE FROM market_cn_turnover WHERE date > '2026-11-27'")
+        try:
+            dates, values = app._market_cn_load_series()
+            self.assertEqual(dates[-1], "2026-11-27")
+
+            async def _down(url, **kw):
+                raise httpx.ReadTimeout("timeout")
+
+            with patch.object(app, "upstream_get", AsyncMock(side_effect=_down)), \
+                 patch.object(app, "_fetch_baostock_amount",
+                              AsyncMock(side_effect=_bs_side_effect)), \
+                 patch.object(app, "_fetch_sina_today_amount",
+                              AsyncMock(return_value={})), \
+                 frozen_time(cn(2026, 12, 4, 16, 0)):
+                dates, values = await app._market_cn_refresh_series(dates, values)
+            self.assertEqual(dates[-1], "2026-12-03")
+            self.assertEqual(values[dates.index("2026-12-01")], 18995.6)
+            self.assertEqual(values[dates.index("2026-12-02")], 18182.8)
+            self.assertEqual(values[dates.index("2026-12-03")], 16282.7)
+        finally:
+            with app.db() as conn:
+                conn.executemany(
+                    "INSERT OR IGNORE INTO market_cn_turnover(date, amount_yi)"
+                    " VALUES(?,?)",
+                    [(r["date"], float(r["amount_yi"])) for r in SEED
+                     if r["date"] > "2026-11-28"])
+
+    async def test_sina_not_called_before_close(self):
+        """At 10:00 Baostock fills 12-02/12-03 but Sina must not be asked:
+        a partial intraday amount must never be stored as the day's."""
+        async def _down(url, **kw):
+            raise httpx.ReadTimeout("timeout")
+
+        sina = AsyncMock(return_value=dict(SINA_TODAY))
+        with patch.object(app, "upstream_get", AsyncMock(side_effect=_down)), \
+             patch.object(app, "_fetch_baostock_amount",
+                          AsyncMock(side_effect=_bs_side_effect)), \
+             patch.object(app, "_fetch_sina_today_amount", sina), \
+             frozen_time(cn(2026, 12, 4, 10, 0)):
+            await app.market_cn(session="t1")
+            await _drain_refresh()
+            data = await app.market_cn(session="t1")
+        self.assertEqual(sina.await_count, 0)
+        self.assertEqual(data["as_of"], "2026-12-03")
+
+    async def test_per_leg_fill_em_sh_ok_sz_down(self):
+        """EM SH answers 12-02, SZ down: Baostock fills only the SZ leg."""
+        async def _get(url, **kw):
+            if "0.399106" in url:
+                raise httpx.ReadTimeout("timeout")
+            if "1.000001" in url:
+                return FakeResp(_kline_multi(900000000000, ["2026-12-02"]))
+            raise AssertionError(f"unexpected url {url}")
+
+        async def _bs(code, beg, end):
+            if code == "sz.399106":
+                return {"2026-12-02": 9828.3823051967,
+                        "2026-12-03": 8995.5038952569}
+            return {"2026-12-01": 8872.962630005,
+                    "2026-12-03": 7287.199190266}
+
+        with patch.object(app, "upstream_get", AsyncMock(side_effect=_get)), \
+             patch.object(app, "_fetch_baostock_amount",
+                          AsyncMock(side_effect=_bs)), \
+             frozen_time(cn(2026, 12, 4, 16, 0)):
+            await app.market_cn(session="t1")
+            await _drain_refresh()
+            data = await app.market_cn(session="t1")
+        self.assertEqual(data["as_of"], "2026-12-03")
+        dates, values = app._market_cn_load_series()
+        # 12-02 mixes EM SH (9000.0) with Baostock SZ; 12-01 has no SZ
+        # leg so its seed value is untouched.
+        self.assertEqual(values[dates.index("2026-12-02")], 18828.4)
+        self.assertEqual(values[dates.index("2026-12-01")], 18995.6)
+
+    async def test_baostock_sync_parses_and_converts(self):
+        """The sync parser: yuan -> 亿元, login failure -> {}."""
+        import sys
+
+        class _DF:
+            def __init__(self, rows):
+                self._rows = rows
+
+            def to_dict(self, *a, **k):
+                return self._rows
+
+        class _Res:
+            error_code = "0"
+
+            def __init__(self, rows):
+                self._rows = rows
+
+            def get_data(self):
+                return _DF(self._rows)
+
+        class _FakeBS:
+            def __init__(self, fail_login=False):
+                self.fail_login = fail_login
+
+            def login(self):
+                class _R:
+                    error_code = "1" if self.fail_login else "0"
+                return _R()
+
+            def logout(self):
+                pass
+
+            def query_history_k_data_plus(self, code, fields, start_date,
+                                          end_date, frequency, adjustflag):
+                rows = {"sh.000001": [
+                    {"date": "2026-12-01", "amount": 887296263000.50}],
+                    "sz.399106": [
+                    {"date": "2026-12-01", "amount": 1012268427616.19}]}[code]
+                return _Res(rows)
+
+        with patch.dict(sys.modules, {"baostock": _FakeBS()}):
+            out = await asyncio.to_thread(
+                app._baostock_amount_sync, "sh.000001", "20261201", "20261201")
+        self.assertEqual(out, {"2026-12-01": 8872.962630005})
+        with patch.dict(sys.modules, {"baostock": _FakeBS(fail_login=True)}):
+            out = await asyncio.to_thread(
+                app._baostock_amount_sync, "sh.000001", "20261201", "20261201")
+        self.assertEqual(out, {})
+
+    async def test_concurrent_baostock_calls_serialized(self):
+        """Two Baostock queries at once must not overlap: the library
+        shares one socket and concurrent login/query corrupts it."""
+        import sys
+        import threading
+        import time
+
+        state = {"cur": 0, "max": 0, "lock": threading.Lock()}
+
+        class _DF2:
+            def to_dict(self, *a, **k):
+                return [{"date": "2026-12-02", "amount": 100000000000.0}]
+
+        class _Res2:
+            error_code = "0"
+
+            def get_data(self):
+                return _DF2()
+
+        class _FakeBS2:
+            def login(self):
+                class _R:
+                    error_code = "0"
+                return _R()
+
+            def logout(self):
+                pass
+
+            def query_history_k_data_plus(self, *a, **k):
+                with state["lock"]:
+                    state["cur"] += 1
+                    state["max"] = max(state["max"], state["cur"])
+                time.sleep(0.05)
+                with state["lock"]:
+                    state["cur"] -= 1
+                return _Res2()
+
+        # asyncSetUp mocks _fetch_baostock_amount; stop that patch so
+        # the real function (and the fake module) is exercised here.
+        self._bs_patch.stop()
+        try:
+            with patch.dict(sys.modules, {"baostock": _FakeBS2()}):
+                r = await asyncio.gather(
+                    app._fetch_baostock_amount("sh.000001", "20261202", "20261202"),
+                    app._fetch_baostock_amount("sz.399106", "20261202", "20261202"))
+        finally:
+            self._bs_patch.start()
+        self.assertEqual(state["max"], 1)
+        self.assertEqual(r, [{"2026-12-02": 1000.0}, {"2026-12-02": 1000.0}])
 
 
 if __name__ == "__main__":
