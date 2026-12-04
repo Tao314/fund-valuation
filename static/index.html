@@ -375,6 +375,12 @@
   .mk-stat .mk-label { font-size: 12px; color: var(--text-secondary); }
   .mk-stat .mk-num { font-size: 20px; font-weight: 600; color: var(--text-primary); }
   .mk-stat .mk-sub { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
+  /* A股三卡（2026-12-04）：三列窄卡，数字 13px + 单位 12px，gap/padding 各 8px；
+     390px 下内容宽 (390-24-24-16)/3-16 ≈ 92.7px，最长 "1.37–2.02万亿" 约 88.4px 一行放得下 */
+  #market-cn .mk-stats { gap: 8px; }
+  #market-cn .mk-stat { padding: 8px; }
+  #market-cn .mk-num { font-size: 13px; white-space: nowrap; }
+  #market-cn .mk-num .mk-unit { font-size: 12px; }
   .mk-legend { display: flex; gap: 16px; font-size: 12px; color: var(--text-secondary); margin-bottom: 6px; align-items: center; flex-wrap: wrap; }
   .mk-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
   .mk-chart { height: 220px; position: relative; }
@@ -615,14 +621,12 @@
     </div>
 
     <div id="view-market" style="display:none">
-      <div class="card">
-        <div class="chip-row" id="market-tabs">
-          <button class="chip active" data-market-tab="us">美股</button>
-          <button class="chip" data-market-tab="cn">A股</button>
-        </div>
-      </div>
       <div id="market-us">
         <div class="card">
+          <div class="chip-row market-tabs">
+            <button class="chip active" data-market-tab="us">美股</button>
+            <button class="chip" data-market-tab="cn">A股</button>
+          </div>
           <div class="mk-stats">
             <div class="mk-stat"><div class="mk-label">VXN（纳指恐慌指数）</div><div class="mk-num" id="mk-vxn-num">--</div><div class="mk-sub" id="mk-vxn-sub"></div></div>
             <div class="mk-stat"><div class="mk-label">纳斯达克 100</div><div class="mk-num" id="mk-ndx-num">--</div><div class="mk-sub" id="mk-ndx-sub"></div></div>
@@ -648,10 +652,14 @@
       </div>
       <div id="market-cn" style="display:none">
         <div class="card">
+          <div class="chip-row market-tabs">
+            <button class="chip" data-market-tab="us">美股</button>
+            <button class="chip active" data-market-tab="cn">A股</button>
+          </div>
           <div class="mk-stats">
             <div class="mk-stat"><div class="mk-label">最新成交额</div><div class="mk-num" id="mk-cn-latest">--</div><div class="mk-sub" id="mk-cn-latest-sub"></div></div>
             <div class="mk-stat"><div class="mk-label">20 日均值</div><div class="mk-num" id="mk-cn-ma20">--</div><div class="mk-sub" id="mk-cn-ma20-sub"></div></div>
-            <div class="mk-stat"><div class="mk-label">混合明日区间（万亿）</div><div class="mk-num" id="mk-cn-mix">--</div><div class="mk-sub" id="mk-cn-mix-sub"></div></div>
+            <div class="mk-stat"><div class="mk-label">混合明日区间</div><div class="mk-num" id="mk-cn-mix">--</div><div class="mk-sub" id="mk-cn-mix-sub"></div></div>
           </div>
           <div class="mk-legend"><span><span class="mk-dot" style="background:#2563EB"></span>方法A</span><span><span class="mk-dot" style="background:#D97706"></span>方法B</span><span><span class="mk-dot" style="background:#7C3AED"></span>混合</span><span><span class="mk-dot" style="background:#64748B"></span>历史实际</span><span><span class="mk-dot" style="background:#98A2B3"></span>20日均值</span></div>
           <div class="mk-chart" id="mk-cn-chart"></div>
@@ -1493,10 +1501,10 @@ function showMarketTab(which) {
   marketTab = which;
   $("market-us").style.display = which === "us" ? "" : "none";
   $("market-cn").style.display = which === "cn" ? "" : "none";
-  document.querySelectorAll("#market-tabs .chip").forEach(b => b.classList.toggle("active", b.dataset.marketTab === which));
+  document.querySelectorAll(".market-tabs .chip").forEach(b => b.classList.toggle("active", b.dataset.marketTab === which));
   if (which === "cn") loadMarketCn();
 }
-document.querySelectorAll("#market-tabs .chip").forEach(b => { b.onclick = () => showMarketTab(b.dataset.marketTab); });
+document.querySelectorAll(".market-tabs .chip").forEach(b => { b.onclick = () => showMarketTab(b.dataset.marketTab); });
 async function loadMarket() {
   showMarketTab(marketTab);
   if (marketMem) { renderMarket(marketMem); return; }
@@ -1563,6 +1571,8 @@ function marketChart(v, n) {
   return { svg, labels: labels.join(""), start: dates[0] || "", end: dates[dates.length - 1] || "" };
 }
 function fmtYi(v) { return v >= 10000 ? (v / 10000).toFixed(2) + "万亿" : Math.round(v) + "亿"; }
+// 三卡数字：与 fmtYi 同口径，只把单位拆进 .mk-unit span（12px，比数字小一号）
+function fmtYiHtml(v) { const p = v >= 10000 ? [(v / 10000).toFixed(2), "万亿"] : [String(Math.round(v)), "亿"]; return p[0] + '<span class="mk-unit">' + p[1] + "</span>"; }
 function marketCnChart(d) {
   // VolumeTide: 10 history bars + 3 forecast bands over 15 days (2026-12-04:
   // window narrowed from 30+5), same SVG approach as marketChart
@@ -1618,13 +1628,13 @@ async function loadMarketCn() {
   }
 }
 function renderMarketCn(d) {
-  $("mk-cn-latest").textContent = fmtYi(d.latest);
-  $("mk-cn-latest-sub").innerHTML = (d.change_pct != null ? fmtPct(d.change_pct) : "") + " · " + d.as_of;
-  $("mk-cn-ma20").textContent = fmtYi(d.ma20_last);
-  $("mk-cn-ma20-sub").textContent = "20 日均值 · " + d.as_of;
+  $("mk-cn-latest").innerHTML = fmtYiHtml(d.latest);
+  $("mk-cn-latest-sub").innerHTML = "较昨日 " + (d.change_pct != null ? fmtPct(d.change_pct) : "--") + "<br>" + d.as_of;
+  $("mk-cn-ma20").innerHTML = fmtYiHtml(d.ma20_last);
+  $("mk-cn-ma20-sub").innerHTML = "近 20 日平均<br>" + d.as_of;
   const nPast = d.dates.length;
-  $("mk-cn-mix").textContent = (d.bands.M.lo[nPast] / 10000).toFixed(2) + "–" + (d.bands.M.hi[nPast] / 10000).toFixed(2);
-  $("mk-cn-mix-sub").textContent = "混合区间 · " + d.future_dates[0].slice(5);
+  $("mk-cn-mix").innerHTML = (d.bands.M.lo[nPast] / 10000).toFixed(2) + "–" + (d.bands.M.hi[nPast] / 10000).toFixed(2) + '<span class="mk-unit">万亿</span>';
+  $("mk-cn-mix-sub").innerHTML = "明日预测区间<br>" + d.future_dates[0];
   const ch = marketCnChart(d);
   $("mk-cn-chart").innerHTML = ch.svg + ch.labels;
   $("mk-cn-x-start").textContent = ch.start;

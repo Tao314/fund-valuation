@@ -204,11 +204,57 @@ assert(tbl.includes("13687–20174"), "future rows show the mixed interval");
 assert(tbl.includes("命中") && tbl.includes("偏低 16.7%"), "past rows show verdicts");
 assert(els["mk-cn-verify"].textContent.includes("命中 1/2"),
   "hit summary must read 命中 1/2, got " + els["mk-cn-verify"].textContent);
-assert(els["mk-cn-mix"].textContent.includes("1.40"),
-  "mixed tomorrow card must show the first future interval (mock M lo[10]=13950), got " + els["mk-cn-mix"].textContent);
+assert(els["mk-cn-mix"].innerHTML.includes("1.40"),
+  "mixed tomorrow card must show the first future interval (mock M lo[10]=13950), got " + els["mk-cn-mix"].innerHTML);
+// --- CN 三卡格式统一（2026-12-04）：标题一行、数值一行、副行两行、日期全格式 ---
+assert(html.includes('<div class="mk-label">混合明日区间</div>'),
+  "mix card label must drop （万亿）");
+assert(!html.includes("混合明日区间（万亿）"), "no card label carries the unit");
+// 390px 内宽：(390-24 page-24 card-16 gap)/3-16 pad ≈ 92.7px；数字 13px
+// （CJK 13，数字/– 7.15），单位 12px：最长 "1.37–2.02万亿" = 8*7.15+7.15+2*12 = 88.35
+const statInner = (390 - 24 - 24 - 16) / 3 - 16;
+const mixW = 8 * 7.15 + 7.15 + 2 * 12;
+assert(mixW <= statInner, "mix interval ~" + mixW.toFixed(1) + "px must fit " + statInner.toFixed(1) + "px at 390px");
+assert(6 * 12 <= statInner, "longest label 混合明日区间 (72px) must fit one line");
+const subW = 3 * 12 + 3.3 + 7 * 6.6;
+assert(subW <= statInner, "longest sub line 较昨日 -18.25% ~" + subW.toFixed(1) + "px must fit");
+assert(/#market-cn \.mk-num \{[^}]*font-size:\s*13px/.test(html), "CN card numbers are 13px");
+assert(/#market-cn \.mk-num \{[^}]*white-space:\s*nowrap/.test(html), "CN card numbers never wrap");
+assert(/#market-cn \.mk-stats \{[^}]*gap:\s*8px/.test(html), "CN card row gap is 8px");
+assert(html.includes(".mk-unit"), "unit span exists for smaller unit");
+const subL = els["mk-cn-latest-sub"].innerHTML;
+assert(subL.includes("较昨日") && subL.includes("<br>") && subL.includes("2026-12-01"),
+  "latest sub must be 较昨日…<br>YYYY-MM-DD, got " + subL);
+assert(els["mk-cn-ma20-sub"].innerHTML === "近 20 日平均<br>2026-12-01",
+  "ma20 sub must be 近 20 日平均<br>2026-12-01, got " + els["mk-cn-ma20-sub"].innerHTML);
+assert(els["mk-cn-mix-sub"].innerHTML === "明日预测区间<br>2026-12-02",
+  "mix sub must be 明日预测区间<br>2026-12-02, got " + els["mk-cn-mix-sub"].innerHTML);
+assert(!els["mk-cn-ma20-sub"].innerHTML.includes("20 日均值 ·")
+  && !els["mk-cn-mix-sub"].innerHTML.includes("混合区间 ·"),
+  "subs must not repeat the title");
+assert(els["mk-cn-mix"].innerHTML.includes("万亿"), "mix number must carry 万亿");
+assert(els["mk-cn-latest"].innerHTML.includes("1.90")
+  && els["mk-cn-latest"].innerHTML.includes("万亿"),
+  "latest number must be 1.90万亿, got " + els["mk-cn-latest"].innerHTML);
+
 cnPayload.stale = true;
 mk.renderMarketCn(cnPayload);
 assert(els["mk-cn-updated"].textContent.includes("（数据可能过期）"),
   "stale payload must show （数据可能过期）, got " + els["mk-cn-updated"].textContent);
+
+// --- 市场页美股/A股切换进主卡片（2026-12-04）：不单独成卡，两主卡顶部各一份 ---
+assert(!html.includes('id="market-tabs"'), "standalone market-tabs id must be gone");
+const tabRows = html.match(/class="chip-row market-tabs"/g) || [];
+assert(tabRows.length === 2, "exactly two market tab rows (US + CN main cards), got " + tabRows.length);
+const usCard = html.indexOf('id="market-us"');
+const cnCard = html.indexOf('id="market-cn"');
+const firstRow = html.indexOf('class="chip-row market-tabs"');
+const secondRow = html.indexOf('class="chip-row market-tabs"', firstRow + 1);
+assert(usCard < firstRow && firstRow < html.indexOf('id="mk-vxn-num"'),
+  "US tab row must be the first row of the US main card");
+assert(cnCard < secondRow && secondRow < html.indexOf('id="mk-cn-latest"'),
+  "CN tab row must be the first row of the CN main card");
+assert(html.includes('document.querySelectorAll(".market-tabs .chip")'),
+  "tab switching must use the shared .market-tabs class selector");
 
 console.log("test_market_overflow: all assertions passed");
