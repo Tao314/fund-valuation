@@ -133,6 +133,7 @@ class FetchVolWindowsTests(unittest.IsolatedAsyncioTestCase):
         mock_pz.assert_not_called()
         self.assertAlmostEqual(w["1y"]["ret"], 8.02, delta=0.05)
         self.assertAlmostEqual(w["1y"]["vol"], 11.94, delta=0.05)
+        self.assertIs(w["1y"]["adjusted"], True)
 
     async def test_falls_back_to_pingzhong(self):
         hist = _load_hist()
@@ -144,6 +145,7 @@ class FetchVolWindowsTests(unittest.IsolatedAsyncioTestCase):
             w = await app.fetch_vol_windows(CODE)
         self.assertAlmostEqual(w["1y"]["ret"], -0.50, places=2)
         self.assertAlmostEqual(w["1y"]["vol"], 12.22, delta=0.05)
+        self.assertIs(w["1y"]["adjusted"], False)
 
     async def test_hist_without_window_falls_back(self):
         # 3 days of history yield no window; pingzhong fills in.
@@ -155,6 +157,53 @@ class FetchVolWindowsTests(unittest.IsolatedAsyncioTestCase):
                            AsyncMock(return_value=text))):
             w = await app.fetch_vol_windows(CODE)
         self.assertAlmostEqual(w["1y"]["ret"], -0.50, places=2)
+        self.assertIs(w["1y"]["adjusted"], False)
+
+
+class Vol2BoardAdjustedTests(unittest.IsolatedAsyncioTestCase):
+    async def test_board_passes_adjusted_flag(self):
+        # Fallback rows must reach the API with adjusted=False so the
+        # frontend can tag them 未含分红; reinvested rows carry True.
+        payload = {
+            "updated_at": "2026-12-04T10:00:00+08:00", "cat": "all",
+            "total": 2, "pool_size": 2,
+            "items": [
+                {"code": "008163", "name": "南方标普红利低波50ETF联接A",
+                 "w": {"1y": {"ret": -0.50, "vol": 12.22, "ratio": -0.04,
+                              "points": 243}},
+                 "y1": -0.5, "periods_hit": ["1y"], "adjusted": False},
+                {"code": "000001", "name": "无分红基金",
+                 "w": {"1y": {"ret": 8.02, "vol": 11.94, "ratio": 0.67,
+                              "points": 243}},
+                 "y1": 8.0, "periods_hit": ["1y"], "adjusted": True},
+            ],
+        }
+        with patch.object(app, "_board_payload",
+                          AsyncMock(return_value=(payload, False))):
+            data = await app._vol2_board("all", "1y", "vol", reverse=False)
+        by_code = {r["code"]: r for r in data["items"]}
+        self.assertIs(by_code["008163"]["adjusted"], False)
+        self.assertIs(by_code["000001"]["adjusted"], True)
+        # numbers untouched by the flag plumbing
+        self.assertAlmostEqual(by_code["008163"]["ret"], -0.50, places=2)
+        self.assertAlmostEqual(by_code["008163"]["vol"], 12.22, delta=0.05)
+
+    async def test_board_defaults_adjusted_true(self):
+        # Pre-change cached payloads have no flag: render untagged.
+        payload = {
+            "updated_at": "2026-12-04T10:00:00+08:00", "cat": "all",
+            "total": 1, "pool_size": 1,
+            "items": [
+                {"code": "000001", "name": "无分红基金",
+                 "w": {"1y": {"ret": 5.0, "vol": 10.0, "ratio": 0.5,
+                              "points": 200}},
+                 "y1": 5.0, "periods_hit": ["1y"]},
+            ],
+        }
+        with patch.object(app, "_board_payload",
+                          AsyncMock(return_value=(payload, False))):
+            data = await app._vol2_board("all", "1y", "vol", reverse=False)
+        self.assertIs(data["items"][0]["adjusted"], True)
 
 
 if __name__ == "__main__":

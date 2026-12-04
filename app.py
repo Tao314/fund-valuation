@@ -3974,6 +3974,27 @@ def _cn_quote_ref_day(now_cn: datetime):
     return _last_cn_trading_day(now_cn.date() - timedelta(days=1))
 
 
+def _jp_kr_quote_ref_day(now_cn: datetime):
+    """Beijing date a JP/KR ulist quote must carry to be fresh.
+    JP/KR open 09:00 JST/KST = 08:00 Beijing; from the open only
+    today's date counts, so a weekday holiday's replay (yesterday's
+    date) is stale. Before the open the fresh quote is the last
+    session's close (previous weekday). Weekends have no JP/KR
+    session at all, so the ref is today and any replayed quote
+    (Friday or earlier) is stale. No JP/KR holiday table exists —
+    a weekday holiday is caught the same way, because its replay
+    carries the previous trading day. Mirrors _cn_quote_ref_day."""
+    today = now_cn.date()
+    if today.weekday() >= 5:
+        return today
+    if now_cn.hour * 60 + now_cn.minute >= 480:
+        return today
+    d = today - timedelta(days=1)
+    while d.weekday() >= 5:
+        d -= timedelta(days=1)
+    return d
+
+
 def us_session(now_et: Optional[datetime] = None) -> str:
     """US market session in ET (Mon-Fri): pre 04:00-09:30, trading 09:30-16:00
     (09:30-13:00 on US_EARLY_CLOSE days), post from the close to 20:00,
@@ -4118,17 +4139,22 @@ async def _fetch_em_quotes(secids: list[str]) -> dict:
     local codes in different markets (2330 JP vs TW) can't collide.
     Returns {secid: {name, prev_close, current, change_pct, quote_time}}
     in the same shape as Sina quotes (verified 2026-11-20: f2 price,
-    f3 change%, f18 prev close match trends2 last close / preClose)."""
+    f3 change%, f18 prev close match trends2 last close / preClose).
+    f124 is the quote's trade timestamp (live-verified 2026-12-04:
+    Nintendo 1796346874 = 10:14 JST, NVDA 1796331600 = 16:00 ET close;
+    trends2 last row 09:16 Beijing agrees to the minute) — the JP/KR
+    date guard below reads the quote date off it."""
     out = {}
     by_prefix: dict = {}
     for s in secids:
         by_prefix.setdefault(s.split(".", 1)[0], []).append(s)
-    qtime = datetime.now(CN_TZ).strftime("%Y-%m-%d %H:%M:%S")
+    now_cn = datetime.now(CN_TZ)
+    qtime = now_cn.strftime("%Y-%m-%d %H:%M:%S")
     for prefix, group in by_prefix.items():
         try:
             resp = await upstream_get(
                 "https://push2delay.eastmoney.com/api/qt/ulist.np/get?secids=" +
-                ",".join(group) + "&fields=f2,f3,f12,f14,f18&fltt=2",
+                ",".join(group) + "&fields=f2,f3,f12,f14,f18,f124&fltt=2",
                 referer="https://quote.eastmoney.com/", timeout=15)
             rows = ((resp.json().get("data") or {}).get("diff")) or []
             want = {s.split(".", 1)[1]: s for s in group}
@@ -4138,6 +4164,22 @@ async def _fetch_em_quotes(secids: list[str]) -> dict:
                 if secid and prev and cur is not None and cur <= 0:
                     # Pre-open current=0; treat as prev close (0 change).
                     cur, chg = prev, 0.0
+                if secid and cur and prev and prefix in ("176", "177"):
+                    # JP/KR date guard (item 7): ulist replays the last
+                    # close with the previous session's change on JP/KR
+                    # holidays and weekends. A quote whose f124 date is
+                    # older than the ref day carries the close with no
+                    # move — same as the A/HK/US holiday handling.
+                    # Missing/zero/unparseable f124 keeps the quote
+                    # (fail-open, like the HK/US stale-date checks).
+                    try:
+                        ts = _fnum(r.get("f124"))
+                        if ts:
+                            qdate = datetime.fromtimestamp(ts, tz=_JP_KR_TZ).date()
+                            if qdate < _jp_kr_quote_ref_day(now_cn):
+                                chg, cur = 0.0, prev
+                    except (ValueError, TypeError, OverflowError, OSError):
+                        pass
                 if secid and cur and prev:
                     out[secid] = {"name": r.get("f14"), "prev_close": prev, "current": cur,
                                   "change_pct": chg if chg is not None else (cur - prev) / prev * 100,
@@ -5950,6 +5992,7 @@ _est_tasks = {}   # uid -> asyncio.Task running _refresh_estimates
 _est_gen = {}     # uid -> mutation counter; stale computes don't overwrite
 _EST_TTL = 30
 _EST_STALE_MAX = 60  # past this age the request waits for the recompute
+_EST_MAX_AGE = 600  # past this age a served payload is flagged _stale_cache (昨日缓存)
 
 
 async def _compute_estimates(uid):
@@ -6063,6 +6106,7 @@ async def _compute_estimates(uid):
         # and hide today's curve. US quotes are already forced to 0.00%
         # in us_quote_with_ext, so mixed funds still estimate normally
         # from their non-US sleeve.
+        today_et = datetime.now(ET_TZ).date()
         us_holiday = _us_holiday_fund(datetime.now(ET_TZ),
                                       hold["holdings"])
         # CN pre-open: weekday before 09:30 with no US holdings — nothing
@@ -6070,6 +6114,9 @@ async def _compute_estimates(uid):
         # curve already uses (_preopen_no_us), so card and curve agree:
         # no estimate at all, instead of a beta-shifted 0.00%.
         cn_preopen = _preopen_no_us(datetime.now(CN_TZ), hold["holdings"])
+        # CN non-trading day (weekend / holiday), no US holdings: the
+        # A/HK quotes are Friday's replay — no estimate (see _cn_closed_no_us).
+        cn_closed = _cn_closed_no_us(datetime.now(CN_TZ), hold["holdings"])
         # ETF feeder funds have no usable stock holdings (est would be a
         # meaningless 0.00%): use the tracking index's latest change.
         feeder_applied = False
@@ -6141,11 +6188,15 @@ async def _compute_estimates(uid):
             # codes) -> fund-level fuyao industry allocation (v1.4.8).
             # Display only: name + disclosed ratio, no live change.
             sector = await fetch_industry_allocation_fuyao(r["fund_code"])
-        # Pre-open / US holiday: drop the estimate entirely — the
-        # feeder/bond overrides above are pre-open quotes too (previous
-        # close, 0.00%), and the beta calibration below would turn that
-        # 0.00% into a fake -0.02%.
-        if cn_preopen or us_holiday:
+        # CN-closed day: the sector change is Friday's replay too —
+        # keep the name/share (disclosed allocation), drop the move.
+        if cn_closed and sector:
+            sector = {**sector, "change_pct": None}
+        # Pre-open / US holiday / CN-closed day: drop the estimate
+        # entirely — the feeder/bond overrides above are pre-open quotes
+        # too (previous close, 0.00%), and the beta calibration below
+        # would turn that 0.00% into a fake -0.02%.
+        if cn_preopen or us_holiday or cn_closed:
             est_pct = None
         # QDII overseas fallback (TrueNAV 1.2 QDII 适配): an estimate
         # built on overseas-archive holdings is published only when
@@ -6197,6 +6248,7 @@ async def _compute_estimates(uid):
             "bond_proxy_name": bond_proxy[2] if bond_applied else None,
             "us_holiday": us_holiday,
             "cn_preopen": cn_preopen,
+            "cn_closed": cn_closed,
             "nav_date": nav["nav_date"], "dwjz": nav["dwjz"], "jzzzl": nav["jzzzl"],
             "prev_nav_date": nav.get("prev_nav_date"), "prev_dwjz": nav.get("prev_dwjz"), "prev_jzzzl": nav.get("prev_jzzzl"),
             "est_nav": round(est_nav, 4) if est_nav else None,
@@ -6375,7 +6427,14 @@ def _holding_nav_map(uid, codes, now: Optional[datetime] = None):
     prev) and renders as 估值暂不可用. Never touches the network.
     The 4th element is the day-P&L anchor: for the estimate branch it
     is the latest official NAV (today's move is measured off
-    yesterday's confirmed close), otherwise prev_dwjz.
+    yesterday's confirmed close); for today's published official NAV
+    it is prev_dwjz (today's published move); for the fallback to the
+    latest official NAV it is that NAV itself, so the day P&L is 0 --
+    with no today's estimate and nothing published today there is no
+    known move for today, and anchoring to prev_dwjz would replay
+    yesterday's move as today's (2026-12-04: pre-open showed -261.93
+    for 006810). A fund with no prev NAV at all keeps None, so its day
+    P&L stays uncomputable instead of 0.
     """
     now = now or datetime.now(CN_TZ)
     today = now.date()
@@ -6407,7 +6466,14 @@ def _holding_nav_map(uid, codes, now: Optional[datetime] = None):
             est_prev = row["dwjz"] if (row and row["dwjz"]) else prev
             out[code] = (Decimal(str(est["est_nav"])), "estimate", est.get("nav_date"), est_prev)
         elif row and row["dwjz"]:
-            out[code] = (Decimal(str(row["dwjz"])), "official", row["nav_date"], prev)
+            # No today's estimate and no official NAV published today:
+            # no known move for today, so the day P&L anchors to the
+            # latest official NAV itself (day = 0). Anchoring to
+            # prev_dwjz would replay yesterday's move as today's.
+            # prev None (first NAV ever) stays None: day uncomputable.
+            nav = Decimal(str(row["dwjz"]))
+            out[code] = (nav, "official", row["nav_date"],
+                         nav if prev is not None else None)
         else:
             out[code] = (None, None, None, prev)
     return out
@@ -6524,15 +6590,22 @@ def _holding_totals(items):
     cost counts every non-pending fund (pending passes 0); mv is None
     when the fund has no usable NAV; day is None when the day P&L is
     not computable. Same rules as the old inline totals: profit uses
-    valued funds only, profit_rate divides by total cost, day rate
-    divides by yesterday's market value (market value - day profit).
-    Up/down split counts day P&L sign; zero or uncomputable is flat.
+    valued funds only, profit_rate divides by valued cost (the cost
+    of the valued funds only -- the numerator covers nothing else),
+    and the day rate divides by yesterday's market value of the
+    day-computable funds only (their market value - day profit). A
+    fund with day None (e.g. first NAV, no prev) contributes its
+    market value to neither the day denominator nor day profit.
+    Up/down split counts the sign of the day P&L rounded to cents
+    (the displayed value, same as _holding_money); a sub-cent move
+    or an uncomputable day is flat.
     Shared by the total card and the per-category headers.
     """
     total_cost = Decimal("0")
     valued_mv = Decimal("0")
     valued_cost = Decimal("0")
     valued_day = Decimal("0")
+    valued_day_mv = Decimal("0")
     n_valued = n_day = 0
     up = down = flat = 0
     for cost, mv, day in items:
@@ -6543,10 +6616,17 @@ def _holding_totals(items):
             n_valued += 1
         if day is not None:
             valued_day += day
+            if mv is not None:
+                valued_day_mv += mv
             n_day += 1
-        if day is not None and day > 0:
+        # Split by the day P&L as displayed (rounded to cents, the same
+        # value _holding_money exposes as day_profit): +0.004 shows as
+        # ¥0.00, so it counts flat, not up. None (e.g. first NAV, no
+        # prev) still counts flat.
+        d = _holding_money(day)
+        if d is not None and d > 0:
             up += 1
-        elif day is not None and day < 0:
+        elif d is not None and d < 0:
             down += 1
         else:
             flat += 1
@@ -6555,10 +6635,10 @@ def _holding_totals(items):
         "market_value": _holding_money(valued_mv) if n_valued else None,
         "cost": _holding_money(total_cost),
         "profit": _holding_money(profit) if profit is not None else None,
-        "profit_rate": round(float(profit / total_cost * 100), 2) if (profit is not None and total_cost) else None,
+        "profit_rate": round(float(profit / valued_cost * 100), 2) if (profit is not None and valued_cost) else None,
         "day_profit": _holding_money(valued_day) if n_day else None,
-        "day_profit_rate": round(float(valued_day / (valued_mv - valued_day) * 100), 2)
-            if (n_day and (valued_mv - valued_day) != 0) else None,
+        "day_profit_rate": round(float(valued_day / (valued_day_mv - valued_day) * 100), 2)
+            if (n_day and (valued_day_mv - valued_day) != 0) else None,
         "fund_count": len(items),
         "valued_fund_count": n_valued,
         "up_count": up,
@@ -6572,7 +6652,8 @@ def _aggregate_holdings(uid, now=None):
 
     V = Q x NAV; G = V - C; R = G / C; G_day = Q x (NAV_today - prev NAV).
     Totals sum valued funds only and are None when nothing is valued;
-    total_profit_rate uses total cost as denominator (plan rule).
+    total_profit_rate uses valued cost as denominator (the numerator
+    covers valued funds only).
     Pending funds (shares awaiting a confirmed NAV) report no NAV /
     market value / profit — the TrueNAV estimate is never used to value
     them — and stay out of every money total; only fund_count counts
@@ -6611,7 +6692,8 @@ def _aggregate_holdings(uid, now=None):
         profit = mv - c if mv is not None else None
         day = q * (nav - Decimal(str(prev))) if (mv is not None and prev is not None) else None
         items.append({"group_id": cat, "group_name": cat or "未分组",
-                      "cost": c if not pending else Decimal("0"), "mv": mv, "day": day})
+                      "cost": c if not pending else Decimal("0"), "mv": mv, "day": day,
+                      "pending": pending})
         onav, onav_date = official_map.get(code, (None, None))
         if pending:
             onav = onav_date = None
@@ -6660,6 +6742,13 @@ def _aggregate_holdings(uid, now=None):
         "total_cost": tot["cost"],
         "total_profit": tot["profit"],
         "total_profit_rate": tot["profit_rate"],
+        # True when any fund counted in total_profit is valued off
+        # a TrueNAV estimate (nav_type == "estimate"); the frontend
+        # shows the same 估算 tag as the per-fund card. Pending /
+        # unvalued funds never set it (market_value is None).
+        "profit_estimated": any(
+            f["nav_type"] == "estimate" and f["market_value"] is not None
+            for f in funds),
         "total_day_profit": tot["day_profit"],
         "total_day_profit_rate": tot["day_profit_rate"],
         "fund_count": tot["fund_count"],
@@ -6676,12 +6765,16 @@ def _aggregate_holdings(uid, now=None):
     for it in items:
         g = by_gid.get(it["group_id"])
         if g is None:
-            g = {"group_id": it["group_id"], "group_name": it["group_name"], "items": []}
+            g = {"group_id": it["group_id"], "group_name": it["group_name"],
+                 "items": [], "pending": 0}
             by_gid[it["group_id"]] = g
             groups.append(g)
         g["items"].append((it["cost"], it["mv"], it["day"]))
+        if it["pending"]:
+            g["pending"] += 1
     summary["groups"] = [
         {"group_id": g["group_id"], "group_name": g["group_name"],
+         "pending_fund_count": g["pending"],
          **_holding_totals(g["items"])} for g in groups
     ]
     return funds, summary
@@ -7455,15 +7548,20 @@ async def estimates(session: Optional[str] = Cookie(default=None)):
             await _await_refresh(_est_tasks, uid)
             fresh = _est_cache.get(uid)
             if fresh is not None:
-                _, payload = fresh
+                computed_at, payload = fresh
+                age = time.time() - computed_at
         # data_flow_ok is attached per response (never baked into the
         # cached payload) so the banner reflects the current judgement.
-        return {**payload, "data_flow_ok": _data_flow_ok()}
+        # Same for _stale_cache: a payload older than _EST_MAX_AGE
+        # (refreshes failing for 10 minutes) is served with the 昨日缓存
+        # flag, reusing the banner + per-card tag.
+        return {**payload, "data_flow_ok": _data_flow_ok(),
+                "_stale_cache": age > _EST_MAX_AGE}
     gen = _est_gen.get(uid, 0)
     payload = await _singleflight(f"est:{uid}", lambda: _compute_estimates(uid))
     if _est_gen.get(uid, 0) == gen:
         _est_cache[uid] = (time.time(), payload)
-    return {**payload, "data_flow_ok": _data_flow_ok()}
+    return {**payload, "data_flow_ok": _data_flow_ok(), "_stale_cache": False}
 
 
 # Per-user cache of the computed curve series: a full recompute touches
@@ -7495,10 +7593,39 @@ def _preopen_no_us(now_cn, holdings: list) -> bool:
     fund's holdings is a US stock: nothing in the fund's markets has
     traded today yet. US holdings are excluded — their overnight session
     (21:30-05:00 Beijing) is the current session and its data is real.
-    Feeder/bond funds (empty holdings) count as non-US."""
+    JP/KR holdings are excluded once their session has started (09:00
+    JST/KST = 08:00 Beijing): from 08:00 a JP/KR QDII fund has live
+    quotes, so 08:00-09:30 is not pre-open for it. Before 08:00 JP/KR
+    have not opened either. Feeder/bond funds (empty holdings) count
+    as non-US."""
     if now_cn.weekday() >= 5:
         return False
-    if now_cn.hour * 60 + now_cn.minute >= 570:
+    mins = now_cn.hour * 60 + now_cn.minute
+    if mins >= 570:
+        return False
+    markets = set()
+    for h in holdings:
+        m = (h.get("market") or "").strip().upper()
+        markets.add(m if m in ("JP", "KR", "TW", "HK", "US", "A")
+                    else market_of_holding(h.get("code")))
+    if "US" in markets:
+        return False
+    if mins >= 480 and markets & {"JP", "KR"}:
+        return False
+    return True
+
+
+def _cn_closed_no_us(now_cn, holdings: list) -> bool:
+    """True on a CN non-trading day (weekend / CN holiday) when none of
+    the fund's holdings is a US stock: nothing in the fund's markets
+    trades today, so the A/HK quotes Sina replays are Friday's move,
+    not a fresh estimate. US holdings are excluded — their Friday
+    session (21:30-05:00 Beijing) closed after the last CN session,
+    so for a QDII fund it is still the valid estimate of the
+    unpublished Friday NAV. Feeder/bond funds (empty holdings) count
+    as non-US. Mirrors _preopen_no_us; the card, detail and series
+    guards reuse it so card and curve agree."""
+    if _is_cn_trading_day(now_cn.date()):
         return False
     return not any(market_of_holding(h.get("code")) == "US" for h in holdings)
 
@@ -7592,6 +7719,12 @@ async def _compute_series(uid):
                 # US holiday: no session today — never draw yesterday's
                 # session tail (21:30-05:00 Beijing spans midnight) as
                 # today's curve.
+                st["pts"], st["terminal"] = [], True
+                continue
+            if _cn_closed_no_us(now_cn, holdings):
+                # CN non-trading day (weekend / holiday), no US holdings:
+                # no session today — never serve Friday's session
+                # (trends / est_history snapshots) as today's curve.
                 st["pts"], st["terminal"] = [], True
                 continue
             if _preopen_no_us(now_cn, holdings):
@@ -8751,7 +8884,7 @@ def _market_cn_compute(dates, values) -> dict:
                  "text": f"缩量回落：未来 5 日混合中枢约 {m5 / 10000:.2f} 万亿，低于 {last_md} 的 {last / 10000:.2f} 万亿"}
     elif m5 > last * 1.05:
         concl = {"key": "up",
-                 "text": f"放量上行：未来 5 日混合中枢约 {m5 / 10000:.2f} 万亿，高于 {last_md} 的 {last / 10000:.2f} 万亿"}
+                 "text": f"量能放大：未来 5 日混合中枢约 {m5 / 10000:.2f} 万亿，高于 {last_md} 的 {last / 10000:.2f} 万亿"}
     else:
         concl = {"key": "flat",
                  "text": f"量能持平：未来 5 日混合中枢约 {m5 / 10000:.2f} 万亿，与 {last_md} 的 {last / 10000:.2f} 万亿接近"}
@@ -9250,7 +9383,11 @@ async def fetch_vol_windows(code: str):
     history (with FHFCZ dividends, 24h DB cache) is available; falls
     back to the pingzhongdata DWJZ parse when it is not, so a fund is
     never dropped from the board for lack of dividend data. 300 NAV
-    days cover the longest (1y / 250-trading-day) window."""
+    days cover the longest (1y / 250-trading-day) window. Each window
+    is stamped "adjusted": True on the reinvested path, False on the
+    DWJZ fallback — pingzhongdata carries no dividend data, so the
+    fallback cannot be reinvested; the board labels those rows 未含分红
+    instead of silently mixing calibers."""
     try:
         hist = await fetch_nav_history_detail(code, 300)
     except Exception:
@@ -9258,10 +9395,16 @@ async def fetch_vol_windows(code: str):
     if hist:
         w = await asyncio.to_thread(_vol_windows_from_hist, hist)
         if w:
+            for m in w.values():
+                m["adjusted"] = True
             return w
     text = await fetch_pingzhong_text(code)
     # regex/JSON over the full NAV history: keep it off the event loop
-    return await asyncio.to_thread(_parse_vol_windows, text)
+    w = await asyncio.to_thread(_parse_vol_windows, text)
+    if w:
+        for m in w.values():
+            m["adjusted"] = False
+    return w
 
 
 async def compute_vol2(cat: str = "all") -> dict:
@@ -9293,7 +9436,8 @@ async def compute_vol2(cat: str = "all") -> dict:
             return None
         r = entry["row"]
         return {"code": code, "name": r["name"], "w": w,
-                "y1": r["y1"], "periods_hit": entry["periods_hit"]}
+                "y1": r["y1"], "periods_hit": entry["periods_hit"],
+                "adjusted": next(iter(w.values())).get("adjusted", True)}
 
     results = await asyncio.gather(*(one(c, e) for c, e in pool.items()))
     items = [x for x in results if x]
@@ -10240,8 +10384,34 @@ async def _estimate_one(code: str, fund_name: str = "") -> dict:
     except Exception:
         stock_position = None
     quotes = await fetch_quotes([s for s in syms if s] + list(BOND_PROXY_SYMBOLS))
+    q_stale = quotes_stale()
     coverage = sum(h["weight"] for h in hold["holdings"])
     est_pct, _ = _live_est_pct(hold["holdings"], syms, quotes, stock_position)
+    # Extended-hours estimate, same loop as /api/estimates (same US
+    # ext-vs-regular choice, same residual fill, raw by design — no
+    # beta calibration): feeds the detail page's 盘前/盘后行, which the
+    # main estimate alone cannot show (in US pre/post it is still the
+    # previous regular session's move).
+    est_pct_ext = 0.0
+    has_us = has_ext = False
+    quoted_w_ext = wchg_ext = 0.0
+    for h, sym in zip(hold["holdings"], syms):
+        q = quotes.get(sym) if sym else None
+        if q:
+            chg_ext = q.get("change_pct_ext")
+            if sym and sym.startswith("gb_"):
+                has_us = True
+                if chg_ext is not None:
+                    has_ext = True
+                chg_used = chg_ext if chg_ext is not None else q["change_pct"]
+            else:
+                chg_used = q["change_pct"]
+            est_pct_ext += h["weight"] * chg_used / 100
+            quoted_w_ext += h["weight"]
+            wchg_ext += h["weight"] * chg_used
+    residual_ext = _residual_pct(coverage, stock_position)
+    if residual_ext > 0 and quoted_w_ext > 0:
+        est_pct_ext += residual_ext * (wchg_ext / quoted_w_ext) / 100
     ftype = await fetch_fund_type(code) or ""
     is_mrf = ftype == "香港互认基金" or code[:3] in ("968", "969")
     today_et = datetime.now(ET_TZ).date()
@@ -10249,6 +10419,9 @@ async def _estimate_one(code: str, fund_name: str = "") -> dict:
     # CN pre-open (same predicate as the card/curve): no estimate — the
     # raw 0.00% plus beta alpha would invent a fake move before the open.
     cn_preopen = _preopen_no_us(datetime.now(CN_TZ), hold["holdings"])
+    # CN non-trading day (weekend / holiday), no US holdings: the A/HK
+    # quotes are Friday's replay — no estimate (see _cn_closed_no_us).
+    cn_closed = _cn_closed_no_us(datetime.now(CN_TZ), hold["holdings"])
     feeder_applied = bond_applied = False
     if coverage == 0 and _is_feeder(fund_name, hold["holdings"]):
         idx = await resolve_fund_index(code)
@@ -10266,7 +10439,7 @@ async def _estimate_one(code: str, fund_name: str = "") -> dict:
         _quoted_weight(hold["holdings"], syms, quotes), ftype, quotes)
     if bond_chg is not None and not feeder_applied:
         bond_applied, est_pct = True, bond_chg
-    if cn_preopen or us_holiday:
+    if cn_preopen or us_holiday or cn_closed:
         est_pct = None
     # QDII overseas fallback (TrueNAV 1.2 QDII 适配): same quality gate
     # as /api/estimates — a thin/stale overseas disclosure degrades to
@@ -10281,11 +10454,24 @@ async def _estimate_one(code: str, fund_name: str = "") -> dict:
         if not ok:
             est_pct = None
     no_stock = coverage == 0 and not feeder_applied and not bond_applied
+    if no_stock:
+        # No stock holdings and no feeder/bond fallback: there is no
+        # estimate at all — None, not the 0.00% _live_est_pct returns
+        # for an empty holding list (the list page shows null/— the
+        # same way; the detail frontend keeps its no_stock_holdings
+        # guard as a fallback).
+        est_pct = None
     if est_pct is not None and not feeder_applied and not bond_applied and not no_stock and not is_mrf:
         est_pct = _apply_beta(est_pct, _beta_row(code))
     est_nav = nav["dwjz"] * (1 + est_pct / 100) if (nav["dwjz"] and est_pct is not None) else None
+    # Ext estimate only when the fund holds US stocks with valid ext data
+    # (change_pct_ext is None during US regular hours -> null then too).
+    show_ext = has_us and has_ext and degraded_reason is None
+    est_nav_ext = nav["dwjz"] * (1 + est_pct_ext / 100) if (show_ext and nav["dwjz"]) else None
     return {"est_change_pct": round(est_pct, 2) if est_pct is not None else None,
             "est_nav": round(est_nav, 4) if est_nav else None,
+            "est_change_pct_ext": round(est_pct_ext, 2) if show_ext else None,
+            "est_nav_ext": round(est_nav_ext, 4) if est_nav_ext else None,
             "nav_date": nav["nav_date"], "dwjz": nav["dwjz"], "jzzzl": nav["jzzzl"],
             "prev_nav_date": nav.get("prev_nav_date"), "prev_dwjz": nav.get("prev_dwjz"),
             "prev_jzzzl": nav.get("prev_jzzzl"),
@@ -10295,9 +10481,11 @@ async def _estimate_one(code: str, fund_name: str = "") -> dict:
             "bond_proxy_name": _bond_proxy_for(ftype)[2] if bond_applied else None,
             "us_holiday": us_holiday,
             "cn_preopen": cn_preopen,
+            "cn_closed": cn_closed,
             "report_label": hold["report_label"], "report_date": hold["report_date"],
             "holdings_source": hold.get("source"),
-            "degraded_reason": degraded_reason}
+            "degraded_reason": degraded_reason,
+            "stale": False if no_stock else (nav.get("stale") or hold.get("stale") or q_stale)}
 
 
 _FTYPE_CAT = (("股票", "gp"), ("混合", "hh"), ("债券", "zq"),
@@ -10458,10 +10646,12 @@ async def fund_detail(code: str, session: Optional[str] = Cookie(default=None)):
         "is_mrf": est["is_mrf"], "bond_est": est["bond_est"],
         "no_stock_holdings": est["no_stock_holdings"],
         "est_change_pct": est["est_change_pct"], "est_nav": est["est_nav"],
+        "est_change_pct_ext": est["est_change_pct_ext"], "est_nav_ext": est["est_nav_ext"],
         "nav_date": est["nav_date"], "dwjz": est["dwjz"], "jzzzl": est["jzzzl"],
         "prev_nav_date": est["prev_nav_date"], "prev_dwjz": est["prev_dwjz"],
         "prev_jzzzl": est["prev_jzzzl"],
         "coverage_pct": est["coverage_pct"],
+        "stale": est.get("stale", False),
         "report_label": est["report_label"], "report_date": est["report_date"],
         "y1_return": y1,
         "warming": warming,
@@ -10593,7 +10783,8 @@ async def _vol2_board(cat: str, window: str, sort_field: str, reverse: bool):
             continue
         rows.append({"code": x["code"], "name": x["name"],
                      "vol": m["vol"], "ret": m["ret"], "ratio": m["ratio"],
-                     "y1": x.get("y1"), "periods_hit": x.get("periods_hit")})
+                     "y1": x.get("y1"), "periods_hit": x.get("periods_hit"),
+                     "adjusted": x.get("adjusted", True)})
     rows.sort(key=lambda r: r[sort_field], reverse=reverse)
     items = [{"rank": i + 1, **r} for i, r in enumerate(rows[:30])]
     return {"cat": payload.get("cat", cat), "window": window,

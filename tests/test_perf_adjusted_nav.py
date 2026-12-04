@@ -151,6 +151,7 @@ def _seed_history():
 
 _EST = {"fund_type": "指数型", "is_mrf": False, "bond_est": False,
         "no_stock_holdings": False, "est_change_pct": 0.0, "est_nav": 1.1188,
+        "est_change_pct_ext": None, "est_nav_ext": None,
         "nav_date": "2026-12-02", "dwjz": 1.1188, "jzzzl": -0.13,
         "prev_nav_date": "2026-12-01", "prev_dwjz": 1.1203, "prev_jzzzl": 0.55,
         "coverage_pct": 100.0, "report_label": None, "report_date": None}

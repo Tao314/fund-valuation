@@ -20,6 +20,15 @@ from tests._common import REPO_ROOT, app, cn, frozen_time
 # 024481-shaped fixture: one A-share holding, quote flat at prev close.
 HOLDINGS = [{"code": "600519", "name": "贵州茅台", "weight": 10.0}]
 US_HOLDINGS = [{"code": "AAPL", "name": "苹果", "weight": 10.0}]
+# 968061-shaped: bare local codes — 7974/005930 don't identify the
+# market by shape (005930 even looks like an A-share code) — the
+# market rides in h["market"]. ISIN holdings resolve via the code.
+JP_HOLDINGS = [{"code": "7974", "name": "任天堂", "weight": 10.0, "market": "JP"}]
+KR_HOLDINGS = [{"code": "005930", "name": "三星电子", "weight": 10.0, "market": "KR"}]
+JP_ISIN_HOLDINGS = [{"code": "JP3236330001", "name": "任天堂", "weight": 10.0}]
+JP_QUOTES = {"176.7974": {"name": "任天堂", "prev_close": 7880.0,
+                          "current": 8037.6, "change_pct": 2.0,
+                          "quote_time": "2026-12-02 09:16"}}
 QUOTES = {"sh600519": {"name": "贵州茅台", "prev_close": 1500.0,
                        "current": 1500.0, "change_pct": 0.0,
                        "quote_time": "2026-11-26 15:00"},
@@ -60,6 +69,8 @@ class _MockUpstream:
     """Mocked fetchers + beta row for _compute_estimates / _estimate_one."""
     holdings = HOLDINGS
     ftype = "混合型基金"
+    sym = {"600519": "sh600519", "AAPL": "gb_AAPL"}
+    quotes = QUOTES
 
     def __init__(self):
         self._saved = {}
@@ -82,13 +93,13 @@ class _MockUpstream:
             return {}
 
         async def fake_sym(h, mmap):
-            return {"600519": "sh600519", "AAPL": "gb_AAPL"}[h["code"]]
+            return self.sym[h["code"]]
 
         async def fake_position(code):
             return 10.0
 
         async def fake_quotes(symbols):
-            return dict(QUOTES)
+            return dict(self.quotes)
 
         async def fake_ftype(code):
             return self.ftype
@@ -134,6 +145,36 @@ class TestPreopenNoUs(unittest.TestCase):
     def test_weekend_is_not_preopen(self):
         self.assertFalse(app._preopen_no_us(cn(2026, 11, 28, 9, 12), HOLDINGS))
 
+    def test_weekday_0830_jp_is_not_preopen(self):
+        # JP session started 08:00 Beijing: live quotes, not pre-open.
+        self.assertFalse(app._preopen_no_us(cn(2026, 12, 2, 8, 30), JP_HOLDINGS))
+
+    def test_weekday_0730_jp_is_preopen(self):
+        self.assertTrue(app._preopen_no_us(cn(2026, 12, 2, 7, 30), JP_HOLDINGS))
+
+    def test_weekday_0800_jp_is_not_preopen(self):
+        self.assertFalse(app._preopen_no_us(cn(2026, 12, 2, 8, 0), JP_HOLDINGS))
+
+    def test_weekday_0759_jp_is_preopen(self):
+        self.assertTrue(app._preopen_no_us(cn(2026, 12, 2, 7, 59), JP_HOLDINGS))
+
+    def test_weekday_0830_kr_is_not_preopen(self):
+        self.assertFalse(app._preopen_no_us(cn(2026, 12, 2, 8, 30), KR_HOLDINGS))
+
+    def test_weekday_0830_jp_isin_is_not_preopen(self):
+        # No market field: the ISIN code itself resolves to JP.
+        self.assertFalse(app._preopen_no_us(cn(2026, 12, 2, 8, 30), JP_ISIN_HOLDINGS))
+
+    def test_weekday_0830_mixed_a_jp_is_not_preopen(self):
+        self.assertFalse(app._preopen_no_us(
+            cn(2026, 12, 2, 8, 30), HOLDINGS + JP_HOLDINGS))
+
+    def test_weekday_0830_a_only_still_preopen(self):
+        self.assertTrue(app._preopen_no_us(cn(2026, 12, 2, 8, 30), HOLDINGS))
+
+    def test_weekend_0830_jp_is_not_preopen(self):
+        self.assertFalse(app._preopen_no_us(cn(2026, 12, 5, 8, 30), JP_HOLDINGS))
+
 
 class TestComputeEstimatesPreopen(unittest.IsolatedAsyncioTestCase):
     async def test_preopen_sends_no_estimate(self):
@@ -168,6 +209,31 @@ class TestComputeEstimatesPreopen(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(fund["cn_preopen"])
         self.assertFalse(fund["us_holiday"])
         self.assertEqual(fund["est_change_pct"], -0.16)
+
+    async def test_jp_holdings_estimate_at_0830(self):
+        # 08:30 Beijing: JP has traded since 08:00, so the fund
+        # estimates instead of showing 未开盘·暂无估值. Raw 10% x
+        # +2.00% = +0.20%, beta-calibrated (alpha -0.02) to +0.18%.
+        with _MockUpstream() as m, _freeze(2026, 12, 2, 8, 30):
+            m.holdings = JP_HOLDINGS
+            m.sym = {"7974": "176.7974"}
+            m.quotes = JP_QUOTES
+            payload = await app._compute_estimates(1)
+        (fund,) = payload["funds"]
+        self.assertFalse(fund["cn_preopen"])
+        self.assertFalse(fund["cn_closed"])
+        self.assertAlmostEqual(fund["est_change_pct"], 0.18)
+
+    async def test_jp_holdings_no_estimate_at_0730(self):
+        # Control: before the 08:00 JP open the gate still fires.
+        with _MockUpstream() as m, _freeze(2026, 12, 2, 7, 30):
+            m.holdings = JP_HOLDINGS
+            m.sym = {"7974": "176.7974"}
+            m.quotes = JP_QUOTES
+            payload = await app._compute_estimates(1)
+        (fund,) = payload["funds"]
+        self.assertTrue(fund["cn_preopen"])
+        self.assertIsNone(fund["est_change_pct"])
 
     async def test_us_holdings_no_estimate_on_us_holiday(self):
         # Beijing 2026-11-27 09:12 is still Thanksgiving in ET: an

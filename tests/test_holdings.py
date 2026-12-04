@@ -817,7 +817,10 @@ class HoldingsTestCase(unittest.TestCase):
         with frozen_time(cn(2026, 11, 30, 16, 0)):
             f = self.ca.get("/api/holdings").json()["funds"][0]
         self.assertEqual((f["nav"], f["nav_type"]), (12.0, "official"))
-        self.assertEqual(f["day_profit"], 75.0)
+        # The fallback NAV is Friday's close, so there is no known
+        # Monday move: the day P&L anchors to the NAV itself (0.0),
+        # not Friday's +75.0 (anchor fix 2026-12-04).
+        self.assertEqual(f["day_profit"], 0.0)
 
     def test_dividend_mode_default_set_and_isolation(self):
         # Default is reinvest; setting cash persists and shows in GET.
@@ -884,8 +887,14 @@ class HoldingsTestCase(unittest.TestCase):
         self.assertEqual(s["total_market_value"], 1875.0)
         self.assertEqual(s["total_cost"], 2100)
         self.assertEqual(s["total_profit"], 275.0)
-        self.assertEqual(s["total_profit_rate"], 13.1)
+        # Item 2A: profit rate divides by valued cost only (1600),
+        # not total cost (2100, incl. the unvalued fund's 500):
+        # 275 / 1600 = 17.19 (was 13.1 on total cost).
+        self.assertEqual(s["total_profit_rate"], 17.19)
         self.assertEqual(s["total_day_profit"], 75.0)
+        # The unvalued fund has no MV, so the day rate is untouched:
+        # 75 / (1875 - 75) = 4.17.
+        self.assertEqual(s["total_day_profit_rate"], 4.17)
         self.assertEqual((s["fund_count"], s["valued_fund_count"]), (2, 1))
 
     # -- isolation / auth ----------------------------------------------

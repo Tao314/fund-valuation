@@ -119,7 +119,12 @@ class HoldingsSummaryDisplayTestCase(unittest.TestCase):
         _seed_watch(self.uid, [(c, n, cat) for c, n, cat, _, _, _ in self.NINE])
         for code, _n, _cat, cost, nav, prev in self.NINE:
             _seed_holding(self.uid, code, "2026-11-20", "1000", cost)
-            _seed_nav(code, nav, prev)
+            # NAV dated today (2026-11-30, the frozen read time), so
+            # the day figures below are today's published move. Friday
+            # dating would land in the fallback branch, whose day P&L
+            # is 0 by the 2026-12-04 anchor fix.
+            _seed_nav(code, nav, prev, nav_date="2026-11-30",
+                      prev_date="2026-11-27")
 
     def test_nine_fund_example(self):
         self._seed_nine()
@@ -161,9 +166,12 @@ class HoldingsSummaryDisplayTestCase(unittest.TestCase):
         _seed_watch(self.uid, [("000001", "涨基", ""), ("000002", "平基", ""),
                                ("000003", "待录基", "")])
         _seed_holding(self.uid, "000001", "2026-11-20", "100", "1000")
-        _seed_nav("000001", 11.00, 10.90)
+        # NAVs dated today (the frozen read time): the +10 day move is
+        # today's published move, not the fallback branch (day 0 since
+        # the 2026-12-04 anchor fix).
+        _seed_nav("000001", 11.00, 10.90, nav_date="2026-11-30")
         _seed_holding(self.uid, "000002", "2026-11-20", "100", "1000")
-        _seed_nav("000002", 10.00, 10.00)
+        _seed_nav("000002", 10.00, 10.00, nav_date="2026-11-30")
         conn = sqlite3.connect(_TMP_DB)
         conn.execute(
             "INSERT INTO user_holdings(user_id, fund_code, buy_date, shares, "
@@ -190,6 +198,59 @@ class HoldingsSummaryDisplayTestCase(unittest.TestCase):
         self.assertEqual((g["up_count"], g["down_count"], g["flat_count"]),
                          (1, 0, 2))
 
+    def test_pending_only_category_group_present(self):
+        # Category with a single pending fund: the backend still lists
+        # the group (market_value None), so the total card's category
+        # detail can render its row instead of dropping it (2026-12-04).
+        _seed_watch(self.uid, [("000001", "指数基", "指数"),
+                               ("000002", "待录基", "待录")])
+        _seed_holding(self.uid, "000001", "2026-11-20", "100", "1000")
+        _seed_nav("000001", 11.00, 10.90, nav_date="2026-11-30")
+        conn = sqlite3.connect(_TMP_DB)
+        conn.execute(
+            "INSERT INTO user_holdings(user_id, fund_code, buy_date, shares, "
+            "cost_amount, shares_pending, pending_amount, created_at, updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (self.uid, "000002", "2026-11-20", "0", "500", 1, "500",
+             "2026-11-26T00:00:00", "2026-11-26T00:00:00"))
+        conn.commit()
+        conn.close()
+        with frozen_time(cn(2026, 11, 30, 10, 0)):
+            got = self.c.get("/api/holdings").json()
+        s = got["summary"]
+        groups = {g["group_name"]: g for g in s["groups"]}
+        self.assertEqual(set(groups), {"指数", "待录"})
+        g = groups["待录"]
+        self.assertIsNone(g["market_value"])
+        self.assertIsNone(g["profit"])
+        self.assertIsNone(g["day_profit"])
+        self.assertEqual((g["fund_count"], g["valued_fund_count"],
+                          g["pending_fund_count"]), (1, 0, 1))
+        self.assertEqual((g["up_count"], g["down_count"], g["flat_count"]),
+                         (0, 0, 1))
+
+    def test_subcent_day_counts_flat(self):
+        # Item 3: a day P&L that rounds to ¥0.00 counts flat, not up/down.
+        # +0.004 / -0.004 display as ¥0.00; +0.01 still counts up.
+        _seed_watch(self.uid, [("000001", "微涨基", ""), ("000002", "微跌基", ""),
+                               ("000003", "一分基", "")])
+        _seed_holding(self.uid, "000001", "2026-11-20", "1", "10")
+        _seed_nav("000001", 10.004, 10.00, nav_date="2026-11-30")
+        _seed_holding(self.uid, "000002", "2026-11-20", "1", "10")
+        _seed_nav("000002", 9.996, 10.00, nav_date="2026-11-30")
+        _seed_holding(self.uid, "000003", "2026-11-20", "1", "10")
+        _seed_nav("000003", 10.01, 10.00, nav_date="2026-11-30")
+        with frozen_time(cn(2026, 11, 30, 10, 0)):
+            got = self.c.get("/api/holdings").json()
+        s = got["summary"]
+        funds = {f["fund_code"]: f for f in got["funds"]}
+        self.assertEqual(funds["000001"]["day_profit"], 0.0)
+        self.assertEqual(funds["000002"]["day_profit"], 0.0)
+        self.assertEqual(funds["000003"]["day_profit"], 0.01)
+        self.assertEqual((s["up_count"], s["down_count"], s["flat_count"]),
+                         (1, 0, 2))
+        self.assertEqual(s["total_day_profit"], 0.01)
+
     def test_empty_holdings(self):
         with frozen_time(cn(2026, 11, 30, 10, 0)):
             got = self.c.get("/api/holdings").json()
@@ -201,6 +262,37 @@ class HoldingsSummaryDisplayTestCase(unittest.TestCase):
         self.assertIsNone(s["total_day_profit_rate"])
         self.assertEqual((s["up_count"], s["down_count"], s["flat_count"]),
                          (0, 0, 0))
+
+    def test_day_rate_excludes_fund_without_prev_nav(self):
+        # Item 2B: A has a day move (+100), B is valued but has no
+        # prev NAV (first NAV ever) so its day P&L is None. The day
+        # rate must divide by yesterday's MV of day-computable funds
+        # only: 100 / (1200 - 100) = 9.09, not 100 / (2200 - 100)
+        # = 4.76 with B's 1000 mixed in. B still counts as flat and
+        # its MV still counts in total_market_value / total_profit.
+        _seed_watch(self.uid, [("000001", "有昨基", ""),
+                               ("000002", "无昨基", "")])
+        _seed_holding(self.uid, "000001", "2026-11-20", "100", "1100")
+        # NAV dated today (the frozen read time), so the day figure
+        # is today's published move, not the fallback branch (day 0
+        # since the 2026-12-04 anchor fix).
+        _seed_nav("000001", 12.00, 11.00, nav_date="2026-11-30")
+        _seed_holding(self.uid, "000002", "2026-11-20", "100", "900")
+        _seed_nav("000002", 10.00, None, nav_date="2026-11-30")
+        with frozen_time(cn(2026, 11, 30, 10, 0)):
+            got = self.c.get("/api/holdings").json()
+        s = got["summary"]
+        funds = {f["fund_code"]: f for f in got["funds"]}
+        self.assertEqual(funds["000001"]["day_profit"], 100.0)
+        self.assertIsNone(funds["000002"]["day_profit"])
+        self.assertEqual(s["total_market_value"], 2200.0)
+        self.assertEqual(s["total_cost"], 2000)
+        self.assertEqual(s["total_profit"], 200.0)
+        self.assertEqual(s["total_profit_rate"], 10.0)
+        self.assertEqual(s["total_day_profit"], 100.0)
+        self.assertEqual(s["total_day_profit_rate"], 9.09)
+        self.assertEqual((s["up_count"], s["down_count"], s["flat_count"]),
+                         (1, 0, 1))
 
     def test_day_rate_none_without_prev_nav(self):
         # valued fund, no prev NAV: day P&L and day rate are both None,

@@ -78,18 +78,19 @@ function fmtPctPlain(v) { if (v == null) return "--"; const s = (v > 0 ? "+" : "
 const esc = (x) => String(x);
 
 const start = html.indexOf("function holdCountHtml");
-const end = html.indexOf("function renderHoldings(data)");
+const end = html.indexOf("/* holdings card settings menu");
 assert(start >= 0 && end > start, "holdings count helpers not found");
 const sandbox = { fmtYuan, fmtYuanSigned, fmtPctPlain, esc };
 vm.createContext(sandbox);
 vm.runInContext(html.slice(start, end), sandbox);
-const { holdCountHtml, holdSumCatsHtml } = sandbox;
+const { holdCountHtml, holdSumCatsHtml, holdCardHtml } = sandbox;
 
 assert.strictEqual(holdCountHtml(9, 2, 5, 2),
   `<span>9只</span> · <span class="up">2涨</span><span class="down">5跌</span><span class="flat">2平</span>`);
 assert.strictEqual(holdCountHtml(9, 5, 4, 0),
   `<span>9只</span> · <span class="up">5涨</span><span class="down">4跌</span>`);
-assert.strictEqual(holdCountHtml(3, 0, 0, 3), `<span>3只</span>`);
+assert.strictEqual(holdCountHtml(3, 0, 0, 3),
+  `<span>3只</span> · <span class="up">0涨</span><span class="down">0跌</span><span class="flat">3平</span>`);
 assert.strictEqual(holdCountHtml(0, 0, 0, 0), "");
 
 // -- per-category detail blocks in the total card -----------------------
@@ -102,13 +103,52 @@ assert(catsHtml.includes("浮动盈亏") && catsHtml.includes("-¥19,885.18") &&
 assert(catsHtml.includes("+¥44.40") && catsHtml.includes("+0.05%"), "cat block must show day profit + %");
 assert(catsHtml.includes("4只") && catsHtml.includes("2涨") && catsHtml.includes("2跌"), "cat blocks must show the count split");
 assert(catsHtml.includes('<div class="hold-sum-label-row"><div class="hold-sum-label">稳健理财</div><div class="hold-sum-count">'), "cat count must sit in the label row");
-assert(catsHtml.includes("<span>2只</span>"), "all-flat cat shows count only");
+assert(catsHtml.includes("0涨") && catsHtml.includes("0跌") && catsHtml.includes("2平"),
+  "all-flat cat must show 0涨0跌2平");
 assert(fmtPctPlain(-18.04).includes('class="pct down"'), "fmtPctPlain must tag % with .pct");
 assert(catsHtml.indexOf("激进") > catsHtml.indexOf("稳健理财"), "cats must follow group order");
-assert(!holdSumCatsHtml([catB]).includes("当日盈亏"), "day row must be omitted when day profit is not computable");
+// both P&L rows always render (2026-12-04, like the total card):
+// null shows -- instead of dropping the row
+assert(holdSumCatsHtml([catB]).includes("当日盈亏"), "day row must render even when day profit is not computable");
+assert(holdSumCatsHtml([catB]).includes("当日盈亏</span><b>--</b>"), "null day profit must show --");
 assert.strictEqual(holdSumCatsHtml([]), "");
 assert.strictEqual(holdSumCatsHtml(null), "");
-assert.strictEqual(holdSumCatsHtml([{ group_name: "空", market_value: null }]), "");
+
+// -- unvalued category still renders a row (2026-12-04) --------------
+const catPend = { group_name: "待录", market_value: null, profit: null, profit_rate: null, day_profit: null, day_profit_rate: null, fund_count: 1, up_count: 0, down_count: 0, flat_count: 1, pending_fund_count: 1 };
+const pendHtml = holdSumCatsHtml([catPend]);
+assert(pendHtml.includes("待录"), "pending-only category must still render");
+assert(pendHtml.includes("1只") && pendHtml.includes("0涨") && pendHtml.includes("0跌") && pendHtml.includes("1平"),
+  "pending-only category must show the count split");
+assert(pendHtml.includes("1只净值缺失，等待录入"), "pending-only category must note the missing NAV, same wording as the fund card");
+assert(pendHtml.includes("浮动盈亏</span><b>--</b>") && pendHtml.includes("当日盈亏</span><b>--</b>"),
+  "unvalued category P&L rows must show --");
+// no pending fund, NAV just unavailable: 估值暂不可用
+const catNoNav = { group_name: "断档", market_value: null, profit: null, profit_rate: null, day_profit: null, day_profit_rate: null, fund_count: 1, up_count: 0, down_count: 0, flat_count: 1, pending_fund_count: 0 };
+assert(holdSumCatsHtml([catNoNav]).includes("估值暂不可用"), "unvalued non-pending category must say 估值暂不可用");
+assert(!holdSumCatsHtml([catNoNav]).includes("净值缺失"), "unvalued non-pending category must not claim missing NAV");
+
+// -- 估算 tag on the per-fund card + total card (2026-12-04, rule A) ---
+// single card: 浮动盈亏 row reuses the nav row's .fc-state 估算 tag
+// (same class, no new style); official NAV shows no tag anywhere.
+const estFund = { fund_name: "基金一", fund_code: "000001", group_name: "指数", holding_days: 10, dividend_mode: "reinvest", market_value: 40000, profit: -10000, profit_rate: -20, day_profit: -100, total_shares: "1000", total_cost: 50000, nav: 40, nav_type: "estimate", nav_date: "2026-12-04", shares_pending: false };
+const estHtml = holdCardHtml(estFund);
+assert.strictEqual((estHtml.match(/<span class="fc-state">估算<\/span>/g) || []).length, 2,
+  "estimate card must tag both the 浮动盈亏 row and the 净值 row");
+const profitRow = estHtml.split("浮动盈亏")[1].split("fc-row")[0];
+assert(profitRow.includes('<span class="fc-state">估算</span>'),
+  "estimate card 浮动盈亏 row must carry the 估算 tag");
+assert(profitRow.includes("-20.00%"), "estimate card 浮动盈亏 row must still show %");
+const offHtml = holdCardHtml({ ...estFund, nav_type: "official" });
+assert(!offHtml.includes("估算"), "official card must not carry the 估算 tag");
+// total card: tagged iff summary.profit_estimated; the tag reuses
+// .fc-state, scoped into the total card (plain .card, not .fund-card).
+assert(html.includes(`s.profit_estimated ? ' <span class="fc-state">估算</span>'`),
+  "total card must tag 浮动盈亏 when summary.profit_estimated");
+const sumFcStateCss = html.match(/\.hold-sum-side \.hold-sum-row b \.fc-state \{[^}]*\}/);
+assert(sumFcStateCss && sumFcStateCss[0].includes("font-size: 11px") && sumFcStateCss[0].includes("color: var(--text-muted)"),
+  "total card .fc-state must reuse the fund-card tag style (11px muted)");
+
 
 // -- 390px width budget -------------------------------------------------
 // char-width model, calibrated against the real phone (2026-12-03):
@@ -133,14 +173,21 @@ const INNER = 342;
 // gap 8 + money 12px + % 11px); columns separated by gap 8.
 const labelRow = w("总资产", 12) + 8 + w("9只 · 3涨6跌", 12);
 const left = Math.max(w("¥153,974.71", 12), labelRow);
-const rightRow = w("浮动盈亏", 12) + 8 + w("-¥43,394.71", 12) + w(" ", 12) + w("-21.99%", 11);
+const rightRowNoTag = w("浮动盈亏", 12) + 8 + w("-¥43,394.71", 12) + w(" ", 12) + w("-21.99%", 11);
+const rightRow = rightRowNoTag + 4 + w("估算", 11); // + 估算 tag when any fund is estimate-valued
 assert(left + 8 + rightRow <= INNER,
   `total row overflows at 390px: ${left + 8 + rightRow}`);
 assert(labelRow <= INNER, "label row overflows");
 // with a flat fund the count grows by one segment; still must fit
 const labelRowFlat = w("总资产", 12) + 8 + w("9只 · 3涨5跌1平", 12);
-assert(Math.max(w("¥153,974.71", 12), labelRowFlat) + 8 + rightRow <= INNER,
+assert(Math.max(w("¥153,974.71", 12), labelRowFlat) + 8 + rightRowNoTag <= INNER,
   "total row with a flat fund overflows at 390px");
+// 估算 tag + flat fund: 343.2 vs INNER 342 in this conservative
+// model, so the side wraps below (4 rows) instead of squeezing;
+// same graceful flex-wrap as the pre-existing flat corner, no
+// clipping — each column still fits alone.
+assert(Math.max(Math.max(w("¥153,974.71", 12), labelRowFlat), rightRow) <= INNER,
+  "total columns must fit alone when the 估算 tag wraps the side below");
 // category block: label row (name + count) / MV left, longest P&L row right
 const catLabelRow = w("稳健理财", 12) + 8 + w("4只 · 2涨2跌", 12);
 const catLeft = Math.max(catLabelRow, w("¥90,337.61", 12));
@@ -148,4 +195,11 @@ const catRight = w("浮动盈亏", 12) + 8 + w("-¥19,885.18", 12) + w(" ", 12) 
 assert(catLabelRow <= INNER, "cat label row overflows");
 assert(catLeft + 8 + catRight <= INNER,
   `category block overflows at 390px: ${catLeft + 8 + catRight}`);
+// pending-only category block: label row (name + count) / MV -- /
+// note left, "--" P&L rows right — all far inside the budget
+const pendLabelRow = w("待录", 12) + 8 + w("1只 · 0涨0跌1平", 12);
+const pendNote = w("1只净值缺失，等待录入", 12);
+const pendRight = w("浮动盈亏", 12) + 8 + w("--", 12);
+assert(pendLabelRow <= INNER && pendNote <= INNER, "pending category left column overflows");
+assert(Math.max(pendLabelRow, pendNote) + 8 + pendRight <= INNER, "pending category block overflows at 390px");
 console.log("holdings summary display: OK");

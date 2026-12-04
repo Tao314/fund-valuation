@@ -852,6 +852,107 @@ class TestYahooFallbackInRefresh(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([u for u in calls if "finance.yahoo.com" in u], [])
         self.assertAlmostEqual(out["176.7974"]["current"], 8000.0)  # ulist value
 
+# f124 epochs (JST = UTC+9): Wed 2026-12-02 10:00 JST, Tue 2026-12-01
+# 14:00 JST (Tue close), Fri 2026-12-04 14:00 JST (Fri close).
+_TS_WED = int(datetime(2026, 12, 2, 1, 0, tzinfo=timezone.utc).timestamp())
+_TS_TUE = int(datetime(2026, 12, 1, 5, 0, tzinfo=timezone.utc).timestamp())
+_TS_FRI = int(datetime(2026, 12, 4, 5, 0, tzinfo=timezone.utc).timestamp())
+
+
+def _ulist_rows(f124):
+    return {"data": {"diff": [
+        {"f12": "7974", "f14": "任天堂", "f2": 8000.0, "f3": 1.5,
+         "f18": 7880.0, "f124": f124},
+        {"f12": "005930", "f14": "三星电子", "f2": 190000.0, "f3": 1.0,
+         "f18": 188000.0, "f124": f124}]}}
+
+
+class TestFetchEmQuotesJpKrDate(unittest.IsolatedAsyncioTestCase):
+    """JP/KR ulist date guard (item 7): a quote whose f124 date is
+    older than the ref day replays the previous session — carry the
+    close with no move instead. f124 is the trade timestamp
+    (live-verified 2026-12-04)."""
+
+    def _fake(self, f124, calls=None):
+        async def fake_upstream(url, referer=None, timeout=10, headers=None):
+            if calls is not None:
+                calls.append(url)
+            assert "ulist.np/get" in url
+            return FakeResp(text=json.dumps(_ulist_rows(f124)))
+        return fake_upstream
+
+    async def _run(self, f124, year, month, day, hour, minute):
+        with patch.object(app, "upstream_get", self._fake(f124)), \
+                frozen_time(cn(year, month, day, hour, minute)):
+            return await app._fetch_em_quotes(["176.7974", "177.005930"])
+
+    async def test_fresh_today_keeps_change(self):
+        out = await self._run(_TS_WED, 2026, 12, 2, 15, 0)
+        self.assertAlmostEqual(out["176.7974"]["change_pct"], 1.5)
+        self.assertAlmostEqual(out["177.005930"]["change_pct"], 1.0)
+        self.assertAlmostEqual(out["176.7974"]["current"], 8000.0)
+
+    async def test_stale_yesterday_zeroes(self):
+        # Wed session, quote dated Tue: JP holiday replay.
+        out = await self._run(_TS_TUE, 2026, 12, 2, 15, 0)
+        self.assertEqual(out["176.7974"]["change_pct"], 0.0)
+        self.assertEqual(out["176.7974"]["current"], 7880.0)
+        self.assertEqual(out["177.005930"]["change_pct"], 0.0)
+        self.assertEqual(out["177.005930"]["current"], 188000.0)
+
+    async def test_weekend_replay_zeroes(self):
+        # Sat 10:00, quote dated Fri: no JP/KR session today.
+        out = await self._run(_TS_FRI, 2026, 12, 5, 10, 0)
+        self.assertEqual(out["176.7974"]["change_pct"], 0.0)
+        self.assertEqual(out["176.7974"]["current"], 7880.0)
+
+    async def test_monday_with_friday_quote_zeroes(self):
+        # Mon session, quote still dated Fri: holiday (or stuck feed).
+        out = await self._run(_TS_FRI, 2026, 12, 7, 15, 0)
+        self.assertEqual(out["176.7974"]["change_pct"], 0.0)
+
+    async def test_preopen_keeps_yesterday_close(self):
+        # Wed 07:30, JP not open yet: yesterday's close is fresh.
+        out = await self._run(_TS_TUE, 2026, 12, 2, 7, 30)
+        self.assertAlmostEqual(out["176.7974"]["change_pct"], 1.5)
+
+    async def test_0759_keeps_yesterday(self):
+        out = await self._run(_TS_TUE, 2026, 12, 2, 7, 59)
+        self.assertAlmostEqual(out["176.7974"]["change_pct"], 1.5)
+
+    async def test_0800_switch_zeroes_yesterday(self):
+        # From the 08:00 open only today's date counts.
+        out = await self._run(_TS_TUE, 2026, 12, 2, 8, 0)
+        self.assertEqual(out["176.7974"]["change_pct"], 0.0)
+
+    async def test_missing_f124_keeps_quote(self):
+        out = await self._run(None, 2026, 12, 2, 15, 0)
+        self.assertAlmostEqual(out["176.7974"]["change_pct"], 1.5)
+
+    async def test_zero_f124_keeps_quote(self):
+        out = await self._run(0, 2026, 12, 2, 15, 0)
+        self.assertAlmostEqual(out["176.7974"]["change_pct"], 1.5)
+
+    async def test_f124_is_requested(self):
+        calls = []
+        with patch.object(app, "upstream_get",
+                          self._fake(_TS_WED, calls)), \
+                frozen_time(cn(2026, 12, 2, 15, 0)):
+            await app._fetch_em_quotes(["176.7974"])
+        self.assertTrue(any("f124" in u for u in calls))
+
+    def test_ref_day(self):
+        self.assertEqual(app._jp_kr_quote_ref_day(cn(2026, 12, 2, 7, 30)),
+                         date(2026, 12, 1))
+        self.assertEqual(app._jp_kr_quote_ref_day(cn(2026, 12, 2, 8, 0)),
+                         date(2026, 12, 2))
+        self.assertEqual(app._jp_kr_quote_ref_day(cn(2026, 12, 2, 15, 0)),
+                         date(2026, 12, 2))
+        self.assertEqual(app._jp_kr_quote_ref_day(cn(2026, 12, 5, 10, 0)),
+                         date(2026, 12, 5))
+        self.assertEqual(app._jp_kr_quote_ref_day(cn(2026, 12, 7, 7, 30)),
+                         date(2026, 12, 4))
+
 
 if __name__ == "__main__":
     unittest.main()

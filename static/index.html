@@ -227,6 +227,10 @@
   .hold-sum-side .hold-sum-row { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--text-secondary); margin-top: 2px; align-items: center; }
   .hold-sum-side .hold-sum-row b { font-size: 12px; font-weight: 600; color: var(--text-primary); font-variant-numeric: tabular-nums; }
   .hold-sum-side .hold-sum-row b .pct { font-size: 11px; }
+  /* same 估算 tag as .fund-card .fc-state, scoped for the total
+     card (plain .card, not .fund-card, so the .fund-card rule
+     does not reach it) */
+  .hold-sum-side .hold-sum-row b .fc-state { font-size: 11px; color: var(--text-muted); font-weight: 400; margin-left: 4px; white-space: nowrap; }
   .hold-sum-count { font-size: 12px; color: var(--text-primary); font-variant-numeric: tabular-nums; }
   .hold-sum-label-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
   .hold-sum-cats { border-top: 1px solid var(--border); margin-top: 12px; padding-top: 12px; }
@@ -249,6 +253,11 @@
   .dt-top .dt-label { font-size: 12px; color: var(--text-secondary); }
   .dt-top .dt-val { font-size: 20px; font-weight: 700; margin-top: 3px; color: var(--text-primary); }
   .dt-top .dt-val small { font-size: 11px; color: var(--text-muted); font-weight: 400; }
+  .dt-top .dt-ext { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-top: 4px; font-size: 13px; line-height: 1.4; color: var(--text-secondary); text-align: left; }
+  .dt-top .dt-ext .dt-label { font-size: 12px; }
+  .dt-top .dt-ext .dt-val { font-size: 13px; font-weight: 500; margin-top: 0; }
+  .dt-top .dt-ext .dt-val b { font-size: 16px; font-weight: 600; color: var(--text-primary); }
+  .dt-top .dt-ext .up, .dt-top .dt-ext .down, .dt-top .dt-ext .flat { font-size: 13px; font-weight: 500; }
   .dt-tabs { display: flex; gap: 6px; margin: 12px 0 10px; align-items: center; }
   .dt-chart { position: relative; }
   .dt-chart svg { display: block; width: 100%; height: 170px; }
@@ -352,6 +361,7 @@
   .rk-num.top { color: var(--primary); font-weight: 700; font-size: 16px; }
   .rk-main { flex: 1; min-width: 0; }
   .rk-name { font-size: 14px; font-weight: 600; line-height: 1.35; overflow-wrap: break-word; }
+  .rank-row .fc-state { font-size: 11px; color: var(--text-muted); font-weight: 400; margin-left: 4px; white-space: nowrap; }
   .rk-sub { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
   .rk-val { font-size: 16px; font-weight: 700; white-space: nowrap; flex: none; }
   .rk-add { flex: none; min-height: 32px; height: 32px; padding: 0 10px; font-size: 12px; border-radius: 8px; background: var(--bg-secondary); color: #374151; font-weight: 500; white-space: nowrap; }
@@ -1164,22 +1174,27 @@ function resetCountdown() {
   }, 1000);
 }
 function startAutoRefresh() { clearInterval(timer); if (refreshSeconds > 0) timer = setInterval(loadEstimates, refreshSeconds * 1000); }
-// Market status from browser local time (assumes Asia/Shanghai). Holidays not handled.
+// Market status from browser local time (assumes Asia/Shanghai).
+// Holidays: A股 follows CN_HOLIDAYS, 港股 follows HK_HOLIDAYS (HKEX
+// 2026 full closures — HK trades on some CN holidays, e.g. 2026-10-02,
+// and closes on some CN trading days, e.g. 2026-04-03 Good Friday).
 function marketStatusText() {
   const now = new Date();
   const day = now.getDay(); // 0 Sun .. 6 Sat
   const mins = now.getHours() * 60 + now.getMinutes();
   const weekday = day >= 1 && day <= 5;
-  function cnStatus(open1, close1, open2, close2) {
+  const today = todayStr(now);
+  function cnStatus(open1, close1, open2, close2, holidays) {
     if (!weekday) return "休市";
+    if (holidays.has(today)) return "休市";
     if (mins < open1) return "待开";
     if (mins < close1) return "盘中";
     if (mins < open2) return "午休";
     if (mins < close2) return "盘中";
     return "收盘";
   }
-  const a = cnStatus(570, 690, 780, 900);   // A股 09:30-11:30, 13:00-15:00
-  const hk = cnStatus(570, 720, 780, 960);  // 港股 09:30-12:00, 13:00-16:00
+  const a = cnStatus(570, 690, 780, 900, CN_HOLIDAYS);   // A股 09:30-11:30, 13:00-15:00
+  const hk = cnStatus(570, 720, 780, 960, HK_HOLIDAYS);  // 港股 09:30-12:00, 13:00-16:00
   // 美股 sessions computed in ET (America/New_York, DST-aware); reuse per-fund session logic
   const usSess = marketSession("us", now);
   const usEarly = usSess === "post" && US_EARLY_CLOSE.has(etDateStr(now));
@@ -1223,8 +1238,9 @@ const ET_DATE_FMT = new Intl.DateTimeFormat("en-CA", {
 function etDateStr(now) { return ET_DATE_FMT.format(now || new Date()); }
 // Trading-holiday calendars (mirror of app.py US_HOLIDAYS / CN_HOLIDAYS).
 // NYSE full closures 2026-2027 (+2025-12-25 lookback); SSE 2026 weekday
-// closures (上证公告〔2025〕45号). HK keeps weekday-only: its calendar
-// differs (it trades on some CN holidays) and is out of scope.
+// closures (上证公告〔2025〕45号). HKEX 2026 full closures in
+// HK_HOLIDAYS (hkex.com.hk 2026 calendar) — the header uses it; the
+// per-fund marketSession("hk") below stays weekday-only (out of scope).
 // NYSE early closes 13:00 ET (nyse.com): 2026-11-27, 2026-12-24,
 // 2027-11-26 only — 2027-12-24 is Christmas observed (full closure,
 // already in US_HOLIDAYS) and 2027-07-02 is a full session.
@@ -1239,6 +1255,14 @@ const CN_HOLIDAYS = new Set(["2026-01-01",
   "2026-02-23", "2026-04-06", "2026-05-01", "2026-05-04", "2026-05-05",
   "2026-06-19", "2026-09-25", "2026-10-01", "2026-10-02", "2026-10-05",
   "2026-10-06", "2026-10-07"]);
+// HKEX 2026 full-day closures (hkex.com.hk 2026 calendar). Half days
+// (2026-02-16, 09-25, 12-24, 12-31 — morning session only) are NOT
+// in here: at 10:00 HK is still 盘中 on those days.
+const HK_HOLIDAYS = new Set(["2026-01-01",
+  "2026-02-17", "2026-02-18", "2026-02-19",
+  "2026-04-03", "2026-04-06", "2026-04-07",
+  "2026-05-01", "2026-05-25", "2026-06-19", "2026-07-01",
+  "2026-10-01", "2026-10-19", "2026-12-25"]);
 function marketOfCode(code) {
   const c = String(code || "").trim();
   if (/^\d{6}$/.test(c)) return "a";
@@ -1291,6 +1315,11 @@ function fundMarketStatus(f, now) {
   const allUs = (f.holdings || []).length > 0 &&
     (f.holdings || []).every(h => marketOfCode(h.code) === "us");
   if (f.us_holiday || (allUs && US_HOLIDAYS.has(etDateStr(now)))) {
+    return { session: "closed", label: "休市", state: "休市无估值" };
+  }
+  // CN non-trading day, no US holdings (backend cn_closed): the A/HK
+  // quotes are Friday's replay — no fresh estimate today.
+  if (f.cn_closed) {
     return { session: "closed", label: "休市", state: "休市无估值" };
   }
   let s = "closed"; // priority: trading > pre > post > postext > lunch > preopen > closed
@@ -2211,9 +2240,9 @@ const WINDOW_LABELS = { "1m": "近1月", "3m": "近3月", "6m": "近6月", "1y":
 const BOARD_EXPLAINS = {
   returns: "数据来自东方财富全市场基金排行，按所选周期涨幅从高到低取前 30（选了分类就只在该分类内排），每 12 小时更新。用法：找近期强势的方向和品种；注意涨幅榜是事后排名，涨得多的未必能继续涨，适合用来发现候选、再结合波动率和收益波动比筛选。",
   us: "池子是全部 QDII 基金（约 216 只），逐只取最新披露的前十大持仓，把其中美股持仓的权重加总就是美股占比（占基金净值），从高到低取前 30，每 7 天更新。用法：想配美股敞口时按占比选；只算前十大持仓，实际美股仓位可能更高。",
-  vol: "池子是所选分类涨幅榜 7 个周期前 30 合并去重（约 100–150 只），用每只基金的历史净值算日涨跌幅的标准差、年化（×√250）得到波动率，从低到高取前 30，每日更新；每个窗口有最低样本门槛（近1年至少 120 天）。用法：在涨得好的基金里挑拿得住的；债券型天然低、股票型天然高，同分类内比较才有意义；近1月窗口噪音大，长期性格看近1年。",
+  vol: "池子是所选分类涨幅榜 7 个周期前 30 合并去重（约 100–150 只），用每只基金的历史净值算日涨跌幅的标准差、年化（×√250）得到波动率，从低到高取前 30，每日更新；每个窗口有最低样本门槛（近1年至少 120 天）。用法：在涨得好的基金里挑拿得住的；债券型天然低、股票型天然高，同分类内比较才有意义；近1月窗口噪音大，长期性格看近1年。收益率按复权净值计算（含分红再投）；标“未含分红”的行是历史净值取不到时用单位净值算的，未含分红。",
   flow: "行业板块（申万/东财行业口径，约 100 个板块）按今日主力净流入（超大单+大单主动性净额）从高到低取前 50，每 60 秒更新。用法：看钱在往哪些板块流、从哪些板块出；流入不等于会涨，单日读数要连着看几天。数据来自东方财富板块资金流。",
-  ratio: "与波动率榜同一池子：区间涨幅 ÷ 同期年化波动率，从高到低取前 30，每日更新。衡量每承担一份波动换来多少收益（类似夏普比率，越高越好）。用法：找涨得又好又稳的基金；注意只看过去、不代表未来，窗口越短越容易被单段行情带偏。",
+  ratio: "与波动率榜同一池子：区间涨幅 ÷ 同期年化波动率，从高到低取前 30，每日更新。衡量每承担一份波动换来多少收益（类似夏普比率，越高越好）。用法：找涨得又好又稳的基金；注意只看过去、不代表未来，窗口越短越容易被单段行情带偏。收益率按复权净值计算（含分红再投）；标“未含分红”的行未含分红。",
 };
 const rankMem = {};  // in-memory cache per board+period for this session
 const PERIOD_KEY = { daily: "daily", "1w": "w1", "1m": "m1", "3m": "m3", "6m": "m6", "1y": "y1", ytd: "ytd" };
@@ -2224,11 +2253,12 @@ function fmtLocalTime(iso) {
 }
 function rankRow(it, valHtml, sub) {
   const inList = addedCodes.has(it.code);
+  const adjTag = it.adjusted === false ? ' <span class="fc-state">未含分红</span>' : "";
   const btn = inList
     ? `<button class="rk-add btn-secondary btn-sm" data-code="${esc(it.code)}" disabled>已在自选</button>`
     : `<button class="rk-add btn-secondary btn-sm" data-code="${esc(it.code)}" data-name="${esc(it.name)}" onclick="rankAdd('${esc(it.code)}', this)">+ 加入</button>`;
   return `<div class="rank-row"><div class="rk-num${it.rank <= 3 ? " top" : ""}">${it.rank}</div>`
-    + `<div class="rk-main"><div class="rk-name">${esc(it.name)}</div><div class="rk-sub">${esc(it.code)}${sub ? " · " + sub : ""}</div></div>`
+    + `<div class="rk-main"><div class="rk-name">${esc(it.name)}${adjTag}</div><div class="rk-sub">${esc(it.code)}${sub ? " · " + sub : ""}</div></div>`
     + `<div class="rk-val">${valHtml}</div>${btn}</div>`;
 }
 // One-click add from rankings (v1.4.1): default uncategorized; the user
@@ -2718,13 +2748,56 @@ function estNavExtFromPrev(f) {
   if (f.prev_dwjz != null && f.est_change_pct_ext != null) return (f.prev_dwjz * (1 + f.est_change_pct_ext / 100)).toFixed(4);
   return f.est_nav_ext ?? "-";
 }
+// Narrow window (item 8): a QDII NAV published tonight while the US is
+// still in pre-market. Regular change is still yesterday's US session
+// move -- already inside the just-published NAV -- so backend est_nav
+// (latest NAV + that move) counts one day twice. Re-anchor on prev NAV,
+// like the published&&!live branch. Session "pre" only arises for US
+// holdings (marketSession "us"), so no separate market check is needed;
+// in every other live session the regular change is today's move and
+// backend est_nav stays correct.
+function estNavLive(f, published, st) {
+  if (published && st.session === "pre") return estNavFromPrev(f);
+  return f.est_nav ?? "-";
+}
+// Unpublished T-1 fund (QDII/MRF) in a pre/post session: backend
+// est_nav_ext anchors the ext move on the stale NAV, one session behind --
+// the move is measured against the session whose NAV is still
+// unpublished. Anchor on the main estimate instead, which already targets
+// that session's NAV. Same-day publishers are unaffected: their dwjz
+// already covers the session the ext move is measured against, so keep
+// backend est_nav_ext. (Base is the beta-calibrated main estimate; the
+// ext % itself stays raw, as designed.)
+function estNavExtUnpublished(f) {
+  if ((f.is_qdii || f.is_mrf) && f.est_nav != null && f.est_change_pct_ext != null)
+    return (f.est_nav * (1 + f.est_change_pct_ext / 100)).toFixed(4);
+  return f.est_nav_ext ?? "-";
+}
+// Extended-hours label: pre-market vs post-market, from the US session.
+function extLabel() {
+  return marketSession("us", new Date()) === "pre" ? "盘前估值" : "盘后估值";
+}
+// Extended-hours estimate NAV anchor (item 8 narrow window): published +
+// live -> backend est_nav_ext (the just-published NAV already covers the
+// session the ext move is measured against); published + closed -> prev
+// NAV (existing); not published -> the main estimate (see
+// estNavExtUnpublished). Shared by the card extRow and the detail-page
+// ext row, so both anchor the same way.
+function extNav(f, published, live) {
+  return published ? (live ? (f.est_nav_ext ?? "-") : estNavExtFromPrev(f)) : estNavExtUnpublished(f);
+}
 // Extended-hours estimate row (US holdings, pre/post prices); empty when the
 // backend has no ext estimate (no US holdings / US regular session / no data).
-function extRow(f, published) {
+function extRow(f, published, live) {
   if (f.est_change_pct_ext == null) return "";
-  const label = marketSession("us", new Date()) === "pre" ? "盘前估值" : "盘后估值";
-  const nav = published ? estNavExtFromPrev(f) : (f.est_nav_ext ?? "-");
-  return `<div class="fc-row"><span class="fc-label">${label}</span><span class="fc-val"><b>${nav}</b> ${fmtPct(f.est_change_pct_ext)}</span></div>`;
+  return `<div class="fc-row"><span class="fc-label">${extLabel()}</span><span class="fc-val"><b>${extNav(f, published, live)}</b> ${fmtPct(f.est_change_pct_ext)}</span></div>`;
+}
+// Detail-page extended-hours row (item 9): same label + anchor as the
+// card's extRow, dt-top styling (full-width row under the three stats).
+// Empty when the backend has no ext estimate.
+function detailExtRow(d, published, live) {
+  if (d.est_change_pct_ext == null) return "";
+  return `<div class="dt-ext"><span class="dt-label">${extLabel()}</span><span class="dt-val"><b>${extNav(d, published, live)}</b> ${fmtPct(d.est_change_pct_ext)}</span></div>`;
 }
 // Intraday estimate sparkline: series from /api/history/today (backend computes
 // it from holdings' Eastmoney minute trends, downsampled to 5-min buckets).
@@ -2889,9 +2962,10 @@ function emptyCurveLabel(f, preopen) {
   return "暂无曲线";
 }
 function sparklineHtml(f, published, preopen) {
-  // US holiday: no session today — show that instead of a curve
-  // (the backend also suppresses today's series for these funds).
-  if (f.us_holiday) return `<div class="fc-spark" data-code="${f.fund_code}" style="height:94px"><span class="sp-loading" style="top:40px">今日休市</span></div>`;
+  // US holiday / CN non-trading day: no session today — show that
+  // instead of a curve (the backend also suppresses today's series
+  // for these funds).
+  if (f.us_holiday || f.cn_closed) return `<div class="fc-spark" data-code="${f.fund_code}" style="height:94px"><span class="sp-loading" style="top:40px">今日休市</span></div>`;
   const raw = historySeries[f.fund_code];
   const hasPts = Array.isArray(raw) && raw.length >= 2;
   const segs = sparkSegments(f);
@@ -3100,9 +3174,19 @@ async function loadDetail(code) {
 function renderDetail() {
   const d = detailData; if (!d) return;
   $("detail-name").textContent = d.fund_name + " " + d.fund_code;
-  $("detail-sub").textContent = [d.fund_type || "", d.report_label || "", d.report_date || ""].filter(Boolean).join(" · ");
+  const subParts = [d.fund_type || "", d.report_label || "", d.report_date || ""].filter(Boolean);
+  if (d.stale && !d.no_stock_holdings) subParts.push("数据可能过期");
+  $("detail-sub").textContent = subParts.join(" · ");
   $("detail-updated").textContent = d.nav_date ? "净值 " + d.nav_date : "";
   const dayChg = d.no_stock_holdings ? "—" : fmtDiff(d.est_change_pct);
+  // Extended-hours row (item 9): same ext data/anchor as the card. The
+  // detail payload carries no holdings, so the fund's session can't come
+  // from fundMarketStatus; ext != null already implies US holdings with
+  // ext data, and the card's live is true in every state where ext exists
+  // (a US holiday yields no ext at all).
+  const published = !!d.nav_date && d.nav_date >= expectedNavDate(d);
+  const live = marketSession("us", new Date()) !== "closed";
+  const extHtml = detailExtRow(d, published, live);
   const y1 = d.y1_return != null ? fmtDiff(d.y1_return) : "—";
   const h = d.holders;
   const hVal = h ? fmtHolders(h.count) : "—";
@@ -3110,7 +3194,8 @@ function renderDetail() {
   $("detail-top").innerHTML =
     '<div><div class="dt-label">当日涨幅（自算估值）</div><div class="dt-val">' + dayChg + '</div></div>'
     + '<div><div class="dt-label">近1年</div><div class="dt-val">' + y1 + '</div></div>'
-    + '<div><div class="dt-label">持有人数</div><div class="dt-val">' + hVal + '</div><div class="dt-label" style="font-size:11px">' + esc(hSub) + '</div></div>';
+    + '<div><div class="dt-label">持有人数</div><div class="dt-val">' + hVal + '</div><div class="dt-label" style="font-size:11px">' + esc(hSub) + '</div></div>'
+    + extHtml;
   $("dt-industries").innerHTML = (d.industries || []).length
     ? d.industries.map(x => '<div class="dt-bar-row"><span class="dt-bar-name">' + esc(x.name) + '</span>'
       + '<span class="dt-bar-track"><span class="dt-bar-fill" style="display:block;width:' + Math.min(100, Math.max(0, x.share_pct)) + '%"></span></span>'
@@ -3228,7 +3313,7 @@ function detailIntradaySvg(f) {
     + `<line x1="0" y1="${zero.toFixed(1)}" x2="${W}" y2="${zero.toFixed(1)}" stroke="#EAECF0" stroke-width="1" stroke-dasharray="4 3"/>`
     + `<line x1="0" y1="${YB}" x2="${W}" y2="${YB}" stroke="#F0F2F5" stroke-width="1"/>${lines}</svg>`
     + `<span class="sp-max">${fmtLbl(bound)}</span><span class="sp-zero">0.00%</span><span class="sp-min">${fmtLbl(-bound)}</span>`
-    + (hasPts ? "" : `<span class="sp-loading">${preopen ? "今日尚未开盘" : "曲线加载中"}</span>`)
+    + (hasPts ? "" : `<span class="sp-loading">${preopen ? "今日尚未开盘" : f.cn_closed ? "今日休市" : "曲线加载中"}</span>`)
     + dot
     + `<div class="dt-times"><span>${fmtHM(t0)}</span><span>${fmtHM(t1)}</span></div>`;
 }
@@ -3459,16 +3544,13 @@ async function loadHoldings() {
   finally { holdLoading = false; }
 }
 /* Holdings count line: "N只 · X涨Y跌[Z平]" — split by day P&L sign
-   (>0 up, <0 down, 0 or uncomputable flat); flat shows only when > 0;
-   no split at all when nothing moved. Used by the total card's
-   count line. */
+   (>0 up, <0 down, 0 or uncomputable flat); the split always shows
+   when n > 0, even all-flat ("N只 · 0涨0跌N平"); flat shows only
+   when > 0. Used by the total card's count line. */
 function holdCountHtml(n, up, down, flat) {
   if (!n) return "";
-  let h = `<span>${n}只</span>`;
-  if (up > 0 || down > 0) {
-    h += ` · <span class="up">${up}涨</span><span class="down">${down}跌</span>`;
-    if (flat > 0) h += `<span class="flat">${flat}平</span>`;
-  }
+  let h = `<span>${n}只</span> · <span class="up">${up}涨</span><span class="down">${down}跌</span>`;
+  if (flat > 0) h += `<span class="flat">${flat}平</span>`;
   return h;
 }
 /* Per-category detail blocks inside the total card (2026-12-03): one
@@ -3477,15 +3559,25 @@ function holdCountHtml(n, up, down, flat) {
    right: floating
    P&L + % / day P&L + % (same % rules as the total card).
    Amounts 13px, % one step smaller at 12px.
-   Only categories with a valued market value are listed. */
+   Every category is listed (2026-12-04): one with no valued fund
+   shows -- for the market value plus the per-fund card's note
+   ("N只净值缺失，等待录入" / "估值暂不可用", same wording as the
+   total card's note), and both P&L rows always render (-- when
+   null), like the total card above. */
 function holdSumCatsHtml(groups) {
   if (!groups || !groups.length) return "";
   let h = "";
   for (const gs of groups) {
-    if (!gs || gs.market_value == null) continue;
-    h += `<div class="hold-sum-top"><div><div class="hold-sum-label-row"><div class="hold-sum-label">${esc(gs.group_name)}</div><div class="hold-sum-count">${holdCountHtml(gs.fund_count || 0, gs.up_count || 0, gs.down_count || 0, gs.flat_count || 0)}</div></div><div class="hold-sum-total">${fmtYuan(gs.market_value)}</div></div><div class="hold-sum-side">`;
-    if (gs.profit != null) h += `<div class="hold-sum-row"><span>浮动盈亏</span><b>${fmtYuanSigned(gs.profit)}${gs.profit_rate != null ? " " + fmtPctPlain(gs.profit_rate) : ""}</b></div>`;
-    if (gs.day_profit != null) h += `<div class="hold-sum-row"><span>当日盈亏</span><b>${fmtYuanSigned(gs.day_profit)}${gs.day_profit_rate != null ? " " + fmtPctPlain(gs.day_profit_rate) : ""}</b></div>`;
+    if (!gs) continue;
+    const pendN = gs.pending_fund_count || 0;
+    const notes = [];
+    if (gs.market_value == null) {
+      if (pendN) notes.push(pendN + "只净值缺失，等待录入");
+      if ((gs.fund_count || 0) - pendN > 0) notes.push("估值暂不可用");
+    }
+    h += `<div class="hold-sum-top"><div><div class="hold-sum-label-row"><div class="hold-sum-label">${esc(gs.group_name)}</div><div class="hold-sum-count">${holdCountHtml(gs.fund_count || 0, gs.up_count || 0, gs.down_count || 0, gs.flat_count || 0)}</div></div><div class="hold-sum-total">${fmtYuan(gs.market_value)}</div>${notes.length ? `<div class="muted">${esc(notes.join("；"))}</div>` : ""}</div><div class="hold-sum-side">`;
+    h += `<div class="hold-sum-row"><span>浮动盈亏</span><b>${fmtYuanSigned(gs.profit)}${gs.profit_rate != null ? " " + fmtPctPlain(gs.profit_rate) : ""}</b></div>`;
+    h += `<div class="hold-sum-row"><span>当日盈亏</span><b>${fmtYuanSigned(gs.day_profit)}${gs.day_profit_rate != null ? " " + fmtPctPlain(gs.day_profit_rate) : ""}</b></div>`;
     h += `</div></div>`;
   }
   return h ? `<div class="hold-sum-cats">${h}</div>` : "";
@@ -3493,7 +3585,7 @@ function holdSumCatsHtml(groups) {
 function renderHoldings(data) {
   const s = data.summary || {}, funds = data.funds || [];
   $("hold-sum-total").textContent = s.total_market_value != null ? fmtYuan(s.total_market_value) : "--";
-  $("hold-sum-profit").innerHTML = fmtYuanSigned(s.total_profit) + (s.total_profit_rate != null ? " " + fmtPctPlain(s.total_profit_rate) : "");
+  $("hold-sum-profit").innerHTML = fmtYuanSigned(s.total_profit) + (s.total_profit_rate != null ? " " + fmtPctPlain(s.total_profit_rate) : "") + (s.profit_estimated ? ' <span class="fc-state">估算</span>' : "");
   $("hold-sum-day").innerHTML = fmtYuanSigned(s.total_day_profit) + (s.total_day_profit_rate != null ? " " + fmtPctPlain(s.total_day_profit_rate) : "");
   $("hold-sum-count").innerHTML = holdCountHtml(s.fund_count || 0, s.up_count || 0, s.down_count || 0, s.flat_count || 0);
   $("hold-sum-cats").innerHTML = holdSumCatsHtml((data.summary && data.summary.groups) || []);
@@ -3546,7 +3638,7 @@ function holdCardHtml(f) {
   <div class="hold-menu"><button class="btn-tertiary" onclick="event.stopPropagation(); holdMenuEdit('${f.fund_code}')">修改</button><button class="btn-tertiary hold-menu-del" onclick="event.stopPropagation(); deleteHoldFund('${f.fund_code}')">删除</button></div>
   <div class="fc-meta">${esc(f.group_name)} · 持有 ${f.holding_days} 天${f.dividend_mode === "reinvest" ? " · 红利再投" : ""}</div>
   <div class="fc-row"><span class="fc-label">持有市值</span><span class="fc-val"><b>${valued ? fmtYuan(f.market_value) : "--"}</b></span></div>
-  <div class="fc-row"><span class="fc-label">浮动盈亏</span><span class="fc-val">${fmtYuanSigned(f.profit)}${f.profit_rate != null ? " " + fmtPctPlain(f.profit_rate) : ""}</span></div>
+  <div class="fc-row"><span class="fc-label">浮动盈亏</span><span class="fc-val">${fmtYuanSigned(f.profit)}${f.profit_rate != null ? " " + fmtPctPlain(f.profit_rate) : ""}${estTag}</span></div>
   <div class="fc-row"><span class="fc-label">当日盈亏</span><span class="fc-val">${fmtYuanSigned(f.day_profit)}</span></div>
   <div class="fc-row"><span class="fc-label">持有份额 / 总成本</span><span class="fc-val">${pending ? "--" : f.total_shares} 份 · ${fmtYuan(f.total_cost)}</span></div>
   ${navRow}
@@ -4244,7 +4336,11 @@ function renderFunds(data) {
       //   secondary, estimate recomputed from prev NAV plus its accuracy diff.
       // - market still live (e.g. QDII in US pre/trading): published NAV row
       //   on top, then the normal estimate (base = latest NAV, targets the
-      //   next NAV) still labeled 预估, ext row as-is, no accuracy diff.
+      //   next NAV) still labeled 预估, ext row as-is, no accuracy diff --
+      //   except US pre-market (item 8 narrow window): regular change is
+      //   still yesterday's session move, already in the published NAV, so
+      //   the estimate re-anchors on prev NAV via estNavLive; the ext row
+      //   keeps the backend anchor (just-published NAV covers that session).
       // navLabelFor compares against the calendar day (v1.4.9): yesterday's
       // NAV is 昨日净值 even before 09:30, when lastTradingDay() is still
       // yesterday. The estimate in the published&&!live branch is the
@@ -4269,21 +4365,34 @@ function renderFunds(data) {
         ? `<div class="fc-row"><span class="fc-label">${navLabel}</span><span class="fc-val"><b>${f.dwjz ?? "-"}</b>${published ? ` ${fmtPct(f.jzzzl)}<span class="fc-pub">已确认</span>` : ""}</span></div>
         ${prevRow}
         <div class="fc-row"><span class="fc-label fc-note">未开盘·暂无估值</span></div>`
+        : f.cn_closed
+        // CN non-trading day (weekend / holiday), no US holdings: the
+        // backend sends no estimate — Friday's quotes are a replay, not
+        // a fresh move. Yesterday's NAV only.
+        ? `<div class="fc-row"><span class="fc-label">${navLabel}</span><span class="fc-val"><b>${f.dwjz ?? "-"}</b>${published ? ` ${fmtPct(f.jzzzl)}<span class="fc-pub">已确认</span>` : ""}</span></div>
+        ${prevRow}
+        <div class="fc-row"><span class="fc-label fc-note">休市·暂无估值</span></div>`
         : (published && !live)
         ? `<div class="fc-row"><span class="fc-label">${navLabel}</span><span class="fc-val"><b>${f.dwjz ?? "-"}</b> ${fmtPct(f.jzzzl)}<span class="fc-pub">已确认</span></span></div>
         ${prevRow}
         <div class="fc-row"><span class="fc-label">${estLabel}</span><span class="fc-val"><b>${estNavFromPrev(f)}</b> ${fmtPct(f.est_change_pct)}<span class="fc-state">预估</span></span></div>
-        ${extRow(f, true)}
+        ${extRow(f, published, live)}
         ${(() => { const t = todayStr(); const showDiff = f.jzzzl != null && (f.nav_date === t || f.nav_date === prevTradingDay(t)); return showDiff ? `<div class="fc-row fc-row-diff"><span class="fc-label">估值偏差</span><span class="fc-val fc-diff">${fmtDiff(estDiff(f))}</span></div>` : ""; })()}`
         : published
         ? `<div class="fc-row"><span class="fc-label">${navLabel}</span><span class="fc-val"><b>${f.dwjz ?? "-"}</b> ${fmtPct(f.jzzzl)}<span class="fc-pub">已确认</span></span></div>
         ${prevRow}
-        <div class="fc-row"><span class="fc-label">${estLabel}</span><span class="fc-val"><b>${f.est_nav ?? "-"}</b> ${fmtPct(f.est_change_pct)}<span class="fc-state" data-code="${f.fund_code}">${st.state}</span></span></div>
-        ${extRow(f, false)}`
+        <div class="fc-row"><span class="fc-label">${estLabel}</span><span class="fc-val"><b>${estNavLive(f, published, st)}</b> ${fmtPct(f.est_change_pct)}<span class="fc-state" data-code="${f.fund_code}">${st.state}</span></span></div>
+        ${extRow(f, published, live)}`
         : `<div class="fc-row"><span class="fc-label">${navLabel}</span><span class="fc-val"><b>${f.dwjz ?? "-"}</b>${f.jzzzl != null ? ` ${fmtPct(f.jzzzl)}<span class="fc-pub">已确认</span>` : ""}</span></div>
         ${prevRow}
         <div class="fc-row"><span class="fc-label">${estLabel}</span><span class="fc-val"><b>${f.est_nav ?? "-"}</b> ${fmtPct(f.est_change_pct)}<span class="fc-state" data-code="${f.fund_code}">${st.state}</span></span></div>
-        ${extRow(f, false)}`;
+        ${extRow(f, published, live)}`;
+      // No NAV at all (all sources failed, no cache) on a non-MRF fund:
+      // the NAV/estimate rows above only show "-", so add one weak-hint
+      // line with the same wording as the holdings card ("估值暂不可用").
+      // MRF keeps its own note; staleness stays in the meta line.
+      const noNavNote = (!f.is_mrf && f.dwjz == null)
+        ? `<div class="fc-row"><span class="fc-label fc-note">估值暂不可用</span></div>` : "";
       const metaParts = [];
       if (f.sector) metaParts.push(`板块 ${esc(f.sector.name)} ${f.sector.share_pct}%${f.sector.change_pct != null ? " " + fmtPct(f.sector.change_pct) : ""}`);
       if (ov != null) metaParts.push(ov);
@@ -4300,6 +4409,7 @@ function renderFunds(data) {
       </div>
       <div class="fc-meta">${ch ? '<span class="badge">已更新</span>' : ""}${metaParts.join(" · ")}</div>
       ${rows}
+      ${noNavNote}
       ${f.no_stock_holdings ? "" : sparklineHtml(f, published, st.session === "preopen")}
       </div>`;
     });
