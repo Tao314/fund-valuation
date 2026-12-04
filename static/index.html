@@ -386,7 +386,7 @@
   .mk-band-name { font-size: 13px; font-weight: 600; color: var(--text-primary); white-space: nowrap; }
   .mk-band-adv { font-size: 13px; color: var(--text-primary); }
   .mk-concl { font-size: 13px; font-weight: 600; color: var(--text-primary); margin: 12px 0 8px; }
-  .mk-div-label { position: absolute; right: 14.71%; top: 0; font-size: 11px; color: #64748B; }
+  .mk-div-label { position: absolute; top: 0; font-size: 11px; color: #64748B; }
   .mk-yl { position: absolute; left: 4px; font-size: 11px; color: var(--text-muted); transform: translateY(-50%); }
   .rk-note { font-size: 12px; color: var(--text-muted); line-height: 1.5; margin: 0 0 8px; }
   .rk-explain { font-size: 12px; color: var(--text-secondary); background: var(--bg-secondary); border: 0; border-radius: 8px; padding: 10px 12px; line-height: 1.5; margin: 0 0 12px; }
@@ -660,8 +660,9 @@
           <div class="rk-updated" id="mk-cn-updated"></div>
         </div>
         <div class="card">
-          <h3>未来 5 日预测（亿元）</h3>
-          <div class="tbl-scroll"><table class="mk-table"><thead><tr><th>日期</th><th>方法A</th><th>方法B</th><th>混合</th></tr></thead><tbody id="mk-cn-table"></tbody></table></div>
+          <h3>预测与验证（亿元）</h3>
+          <div class="tbl-scroll"><table class="mk-table"><thead><tr><th>日期</th><th>混合区间</th><th>实际成交量</th><th>准不准</th></tr></thead><tbody id="mk-cn-table"></tbody></table></div>
+          <div class="muted" id="mk-cn-verify"></div>
           <div class="mk-concl" id="mk-cn-concl"></div>
           <div class="muted" id="mk-cn-backtest"></div>
           <div class="muted">只看量能区间，不判断涨跌，仅供参考，不构成投资建议。</div>
@@ -1563,11 +1564,14 @@ function marketChart(v, n) {
 }
 function fmtYi(v) { return v >= 10000 ? (v / 10000).toFixed(2) + "万亿" : Math.round(v) + "亿"; }
 function marketCnChart(d) {
-  // VolumeTide: 30 history bars + 3 forecast bands over 35 days, same
-  // SVG approach as marketChart (viewBox 0 0 100 56, preserveAspectRatio
-  // none). Bands drawn B -> M -> A, bars and MA20 on top.
+  // VolumeTide: 10 history bars + 3 forecast bands over 15 days (2026-12-04:
+  // window narrowed from 30+5), same SVG approach as marketChart
+  // (viewBox 0 0 100 56, preserveAspectRatio none). Bands drawn
+  // B -> M -> A, bars and MA20 on top. All x positions derive from the
+  // payload lengths, so the window can change without touching this.
   const W = 100, H = 56, PAD = 2;
   const actual = d.actual, bands = d.bands, ma20 = d.ma20;
+  const nPast = d.dates.length, nTot = bands.M.lo.length;
   const lo = Math.min(...bands.A.lo, ...bands.B.lo, ...bands.M.lo, ...actual);
   const hi = Math.max(...bands.A.hi, ...bands.B.hi, ...bands.M.hi, ...actual);
   const ymin = Math.floor(lo * 0.92 / 500) * 500;
@@ -1576,25 +1580,25 @@ function marketCnChart(d) {
   // Leave breathing room at both edges: the first bar is fully visible
   // and the last band no longer sits flush at the card edge (390px
   // overflow report, 2026-12-02). X range is 2..98, not 0..100.
-  const X = i => 2 + i / 34 * 96;
+  const X = i => 2 + i / (nTot - 1) * 96;
   const COLORS = { A: "#2563EB", B: "#D97706", M: "#7C3AED" };
   let svg = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">`
-    + `<rect x="${X(29.5).toFixed(2)}" y="${PAD}" width="${(98 - X(29.5)).toFixed(2)}" height="${(H - 2 * PAD).toFixed(2)}" fill="#E8EEF4" opacity="0.55"/>`;
+    + `<rect x="${X(nPast - 0.5).toFixed(2)}" y="${PAD}" width="${(98 - X(nPast - 0.5)).toFixed(2)}" height="${(H - 2 * PAD).toFixed(2)}" fill="#E8EEF4" opacity="0.55"/>`;
   ["B", "M", "A"].forEach(k => {
     const fwd = bands[k].lo.map((v, i) => X(i).toFixed(2) + "," + Y(v).toFixed(2));
     const rev = bands[k].hi.map((v, i) => X(i).toFixed(2) + "," + Y(v).toFixed(2)).reverse();
     svg += `<polygon points="${fwd.concat(rev).join(" ")}" fill="${COLORS[k]}" fill-opacity="0.12" stroke="${COLORS[k]}" stroke-width="1" vector-effect="non-scaling-stroke"/>`;
     svg += `<polyline points="${bands[k].mid.map((v, i) => X(i).toFixed(2) + "," + Y(v).toFixed(2)).join(" ")}" fill="none" stroke="${COLORS[k]}" stroke-width="2" stroke-dasharray="4 2" vector-effect="non-scaling-stroke"/>`;
   });
-  const bw = 0.7 / 34 * W;
+  const bw = 0.7 / (nTot - 1) * W;
   actual.forEach((v, i) => {
     svg += `<rect x="${(X(i) - bw / 2).toFixed(2)}" y="${Y(v).toFixed(2)}" width="${bw.toFixed(2)}" height="${(Y(ymin) - Y(v)).toFixed(2)}" fill="#64748B"/>`;
   });
   svg += `<polyline points="${ma20.map((v, i) => X(i).toFixed(2) + "," + Y(v).toFixed(2)).join(" ")}" fill="none" stroke="#98A2B3" stroke-width="1" stroke-dasharray="2 2" vector-effect="non-scaling-stroke"/>`;
-  svg += `<line x1="${X(29.5).toFixed(2)}" y1="${PAD}" x2="${X(29.5).toFixed(2)}" y2="${(H - PAD).toFixed(2)}" stroke="#94A3B8" stroke-width="1.2" stroke-dasharray="4 3" vector-effect="non-scaling-stroke"/>`;
+  svg += `<line x1="${X(nPast - 0.5).toFixed(2)}" y1="${PAD}" x2="${X(nPast - 0.5).toFixed(2)}" y2="${(H - PAD).toFixed(2)}" stroke="#94A3B8" stroke-width="1.2" stroke-dasharray="4 3" vector-effect="non-scaling-stroke"/>`;
   svg += `<line x1="0" y1="${H}" x2="98" y2="${H}" stroke="#EAECF0" stroke-width="0.6" vector-effect="non-scaling-stroke"/>`;
   svg += `</svg>`;
-  const labels = `<span class="mk-div-label">预测起点</span>`
+  const labels = `<span class="mk-div-label" style="right:${(100 - X(nPast - 0.5)).toFixed(2)}%">预测起点</span>`
     + `<span class="mk-yl" style="top:2%">${fmtYi(ymax)}</span>`
     + `<span class="mk-yl" style="top:98%">${fmtYi(ymin)}</span>`;
   return { svg, labels, start: d.dates[0].slice(5), mid: "预测起点 " + d.future_dates[0].slice(5), end: d.future_dates[4].slice(5) };
@@ -1618,7 +1622,8 @@ function renderMarketCn(d) {
   $("mk-cn-latest-sub").innerHTML = (d.change_pct != null ? fmtPct(d.change_pct) : "") + " · " + d.as_of;
   $("mk-cn-ma20").textContent = fmtYi(d.ma20_last);
   $("mk-cn-ma20-sub").textContent = "20 日均值 · " + d.as_of;
-  $("mk-cn-mix").textContent = (d.bands.M.lo[30] / 10000).toFixed(2) + "–" + (d.bands.M.hi[30] / 10000).toFixed(2);
+  const nPast = d.dates.length;
+  $("mk-cn-mix").textContent = (d.bands.M.lo[nPast] / 10000).toFixed(2) + "–" + (d.bands.M.hi[nPast] / 10000).toFixed(2);
   $("mk-cn-mix-sub").textContent = "混合区间 · " + d.future_dates[0].slice(5);
   const ch = marketCnChart(d);
   $("mk-cn-chart").innerHTML = ch.svg + ch.labels;
@@ -1626,10 +1631,15 @@ function renderMarketCn(d) {
   $("mk-cn-x-mid").textContent = ch.mid;
   $("mk-cn-x-end").textContent = ch.end;
   const wd = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
-  $("mk-cn-table").innerHTML = d.future_dates.map((dt, i) => {
-    const dd = new Date(dt + "T00:00:00");
-    return `<tr><td>${esc(dt.slice(5))} ${wd[dd.getDay()]}</td><td>${d.bands.A.lo[30 + i]}–${d.bands.A.hi[30 + i]}</td><td>${d.bands.B.lo[30 + i]}–${d.bands.B.hi[30 + i]}</td><td><b>${d.bands.M.lo[30 + i]}–${d.bands.M.hi[30 + i]}</b></td></tr>`;
+  const fmtRange = r => (r.lo == null || r.hi == null) ? "--" : `${r.lo}–${r.hi}`;
+  $("mk-cn-table").innerHTML = (d.verify ? d.verify.rows : []).map(r => {
+    const dd = new Date(r.date + "T00:00:00");
+    return `<tr><td>${esc(r.date.slice(5))} ${wd[dd.getDay()]}</td><td><b>${fmtRange(r)}</b></td><td>${r.actual == null ? "--" : r.actual}</td><td>${r.verdict == null ? "--" : esc(r.verdict)}</td></tr>`;
   }).join("");
+  const v = d.verify;
+  $("mk-cn-verify").textContent = v && v.verified > 0
+    ? `最近 10 个已验证交易日命中 ${v.hits}/${v.verified}`
+    : "命中统计：暂无已验证交易日，预测发出后按首发区间验证";
   $("mk-cn-concl").textContent = d.conclusion.text;
   $("mk-cn-backtest").textContent = `回测：混合区间 ${d.backtest.window}覆盖下一日 ${d.backtest.mixed_next_day}%、5 日 ${d.backtest.mixed_5d}%；过去 30 天实际落在混合区间内 ${d.coverage30.M} 天。`;
   $("mk-cn-updated").textContent = "截至 " + d.as_of + (d.stale ? "（数据可能过期）" : "") + " · 数据来源 " + d.source;

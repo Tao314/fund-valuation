@@ -271,6 +271,11 @@ def init_db():
         CREATE TABLE IF NOT EXISTS market_cn_turnover(
             date TEXT PRIMARY KEY,
             amount_yi REAL NOT NULL);
+        CREATE TABLE IF NOT EXISTS market_cn_forecasts(
+            date TEXT PRIMARY KEY,
+            lo REAL NOT NULL,
+            hi REAL NOT NULL,
+            issued_on TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS market_us_series(
             date TEXT PRIMARY KEY,
             vxn REAL NOT NULL,
@@ -2019,6 +2024,8 @@ _SOURCE_CATALOG = [
      "A股持仓行业（板块识别，证监会行业）", "主源"),
     ("em_kline", "东财股票日线", "东方财富",
      "股票日线收盘价（β 校准/可信度回测）", "主源"),
+    ("em_kline_his", "东财股票日线（历史主机）", "东方财富",
+     "股票日线 kline（push2his 主机；量潮成交额日更）", "主源"),
     ("em_rank", "东财排行榜 rankhandler", "东方财富",
      "全市场基金涨跌数据（涨幅榜/波动率榜池子）", "主源"),
     ("em_suggest", "东财代码联想", "东方财富",
@@ -2059,7 +2066,7 @@ _SOURCE_GROUPS = [
     ("股票仓位", ["em_pingzhong", "fuyao_asset"]),
     ("分时曲线", ["em_trends", "yahoo_trends", "tencent"]),
     ("股票行情", ["sina", "em_ulist", "twse", "yahoo_quotes", "fuyao_snapshot"]),
-    ("股票日线", ["em_kline", "fuyao_kline"]),
+    ("股票日线", ["em_kline", "em_kline_his", "fuyao_kline"]),
     ("基金搜索", ["em_search"]),
     ("排行榜", ["em_rank", "em_sector_flow"]),
     ("行业板块", ["em_f10", "fuyao_industry"]),
@@ -2092,6 +2099,8 @@ def _classify_source(url: str) -> str:
     if "CompanySurvey" in u:
         return "em_f10"
     if "kline/get" in u:
+        if "push2his.eastmoney.com" in u:
+            return "em_kline_his"
         return "em_kline"
     if "rankhandler" in u:
         return "em_rank"
@@ -2444,6 +2453,7 @@ async def _close_http_client() -> None:
 _UPSTREAM_TIMEOUT_CAPS = {
     "sina": 10, "em_trends": 15, "em_ulist": 15, "twse": 15, "em_nav": 15,
     "em_holdings": 15, "em_pingzhong": 30, "em_f10": 10, "em_kline": 15,
+    "em_kline_his": 15,
     "em_rank": 30, "em_sector_flow": 15, "em_search": 10, "em_suggest": 10,
     "em_jbgk": 15, "yahoo_nav": 15, "yahoo_trends": 15,
     "yahoo_quotes": 15, "tencent": 10,
@@ -8480,7 +8490,8 @@ async def _market_us_payload() -> tuple:
 _MARKET_CN_TTL = 3600  # series changes once a day after close; 1h is plenty
 _MARKET_CN_CACHE = {"payload": None, "fetched_at": 0.0}
 _MARKET_CN_SEED = BASE_DIR / "data" / "market_cn_turnover_seed.json"
-_MARKET_CN_MIN_ROWS = 270  # 120 (fit) + 120 (backtest) + 30 (display)
+_MARKET_CN_MIN_ROWS = 270  # 120 (fit) + 120 (backtest) + 30 (past window)
+_MARKET_CN_SHOW_PAST = 10  # chart shows the last 10 trading days + 5 forecast
 _VT_W_WINDOW = 40    # origins for the inverse-MAE dynamic weights
 _VT_Q_WINDOW = 120   # origins for the quantile calibration
 _VT_LAM_WINDOW = 120  # origins for the lambda fit
@@ -8798,26 +8809,39 @@ def _market_cn_load_series():
     return [r[0] for r in rows], [float(r[1]) for r in rows]
 
 
+_EM_KLINE_HOSTS = ("push2his.eastmoney.com", "push2.eastmoney.com")
+
+
 async def _fetch_em_index_amount(secid: str, beg: str, end: str) -> dict:
     """{date: amount_yi} for one index secid from the Eastmoney kline API
-    (klt=101, fqt=1, fields f51 date / f57 amount in yuan). {} on failure."""
-    try:
-        resp = await upstream_get(
-            "https://push2.eastmoney.com/api/qt/stock/kline/get"
-            f"?secid={secid}&klt=101&fqt=1&beg={beg}&end={end}"
-            "&fields1=f1,f2,f3,f4,f5&fields2=f51,f57", timeout=15)
-        data = resp.json().get("data") or {}
-        out = {}
-        for kl in data.get("klines") or []:
-            parts = kl.split(",")
-            if len(parts) < 2:
-                continue
-            amt = _fnum(parts[1])
-            if amt is not None and amt > 0:
-                out[parts[0]] = amt / 1e8
-        return out
-    except Exception:
-        return {}
+    (klt=101, fqt=1, fields f51 date / f57 amount in yuan). Tries push2his
+    then push2, each with one retry on transient failure (timeout / 5xx /
+    empty payload); {} only when both hosts fail. A non-empty answer from
+    the first host wins, so a slow host never blocks the other."""
+    for host in _EM_KLINE_HOSTS:
+        for attempt in range(2):
+            try:
+                resp = await upstream_get(
+                    f"https://{host}/api/qt/stock/kline/get"
+                    f"?secid={secid}&klt=101&fqt=1&beg={beg}&end={end}"
+                    "&fields1=f1,f2,f3,f4,f5&fields2=f51,f57",
+                    referer=TRENDS_REF, timeout=15)
+                data = resp.json().get("data") or {}
+                out = {}
+                for kl in data.get("klines") or []:
+                    parts = kl.split(",")
+                    if len(parts) < 2:
+                        continue
+                    amt = _fnum(parts[1])
+                    if amt is not None and amt > 0:
+                        out[parts[0]] = amt / 1e8
+                if out:
+                    return out
+            except Exception:
+                pass
+            if attempt == 0:
+                await asyncio.sleep(_UPSTREAM_RETRY_BACKOFF)
+    return {}
 
 
 async def _market_cn_refresh_series(dates, values):
@@ -8832,8 +8856,9 @@ async def _market_cn_refresh_series(dates, values):
         return dates, values
     beg = (last + timedelta(days=1)).strftime("%Y%m%d")
     end = today.strftime("%Y%m%d")
-    sh = await _fetch_em_index_amount("1.000001", beg, end)
-    sz = await _fetch_em_index_amount("0.399106", beg, end)
+    sh, sz = await asyncio.gather(
+        _fetch_em_index_amount("1.000001", beg, end),
+        _fetch_em_index_amount("0.399106", beg, end))
     new_dates = sorted(set(sh) & set(sz))
     if not new_dates:
         return dates, values
@@ -8854,19 +8879,21 @@ async def _market_cn_refresh_series(dates, values):
 
 def _market_cn_compute(dates, values) -> dict:
     """VolumeTide payload from the full series. Pure function (no I/O):
-    one rolling pass gives the past-30d bands, the future 5d, and the
-    120-day backtest row; the future uses the trailing 120d fit."""
+    one rolling pass gives the past-30d bands (the chart shows the last
+    10), the future 5d, and the 120-day backtest row; the future uses the
+    trailing 120d fit."""
     n = len(values)
     if n < _MARKET_CN_MIN_ROWS:
         raise ValueError("turnover series too short")
     y = values
     roll = _vt_roll(dates, y)
     bands = {}
+    past = roll["past"][-_MARKET_CN_SHOW_PAST:]
     for k in ("A", "B", "M"):
         bands[k] = {
-            "lo": [round(p[k][0]) for p in roll["past"]] + [round(f[k][0]) for f in roll["fut"]],
-            "mid": [round(p[k][1]) for p in roll["past"]] + [round(f[k][1]) for f in roll["fut"]],
-            "hi": [round(p[k][2]) for p in roll["past"]] + [round(f[k][2]) for f in roll["fut"]],
+            "lo": [round(p[k][0]) for p in past] + [round(f[k][0]) for f in roll["fut"]],
+            "mid": [round(p[k][1]) for p in past] + [round(f[k][1]) for f in roll["fut"]],
+            "hi": [round(p[k][2]) for p in past] + [round(f[k][2]) for f in roll["fut"]],
         }
     coverage = {"A": 0, "B": 0, "M": 0}
     for i, p in enumerate(roll["past"]):
@@ -8874,8 +8901,8 @@ def _market_cn_compute(dates, values) -> dict:
         for k in ("A", "B", "M"):
             if p[k][0] <= actual <= p[k][2]:
                 coverage[k] += 1
-    ma20 = _vt_ma20(y)[-30:]
-    mids5 = bands["M"]["mid"][30:]
+    ma20 = _vt_ma20(y)[-_MARKET_CN_SHOW_PAST:]
+    mids5 = [round(f["M"][1]) for f in roll["fut"]]
     m5 = sum(mids5) / len(mids5)
     last = y[-1]
     last_md = dates[-1][5:]
@@ -8896,7 +8923,8 @@ def _market_cn_compute(dates, values) -> dict:
         "latest": round(last, 1), "prev": round(y[-2], 1),
         "change_pct": round((last - y[-2]) / y[-2] * 100, 2) if y[-2] else None,
         "ma20_last": round(ma20[-1], 1),
-        "dates": dates[-30:], "actual": [round(v, 1) for v in y[-30:]],
+        "dates": dates[-_MARKET_CN_SHOW_PAST:],
+        "actual": [round(v, 1) for v in y[-_MARKET_CN_SHOW_PAST:]],
         "ma20": [round(v, 1) for v in ma20],
         "future_dates": [d.strftime("%Y-%m-%d") for d in fut_dates],
         "bands": bands,
@@ -8910,6 +8938,74 @@ def _market_cn_compute(dates, values) -> dict:
     }
 
 
+def _cn_expected_asof(now: Optional[datetime] = None) -> str:
+    """Latest trading day whose turnover should exist by `now` (ISO date):
+    today once the 15:00 close has passed, else the previous trading day."""
+    now = now or datetime.now(CN_TZ)
+    d = now.date()
+    if now.hour < 15:
+        d -= timedelta(days=1)
+    while not _is_cn_trading_day(d):
+        d -= timedelta(days=1)
+    return d.isoformat()
+
+
+def _market_cn_is_stale(as_of: str) -> bool:
+    """True when the series ends before the last trading day whose data
+    should exist — the page then shows （数据可能过期）. A refresh that
+    fails quietly must not look fresh."""
+    return (as_of or "") < _cn_expected_asof()
+
+
+def _market_cn_verify(payload):
+    """Verify table for /api/market/cn: persist first-issued mixed
+    forecasts and judge the past 10 trading days against them. Sync:
+    call via to_thread. First issue wins (INSERT OR IGNORE); a past
+    date with no record predates this feature and shows -- until the
+    table fills up over ~2 weeks. Hit/miss is always judged against
+    the forecast as issued, never a recomputed band."""
+    fut_dates = payload["future_dates"]
+    n_past = len(payload["dates"])
+    fut_lo = payload["bands"]["M"]["lo"][n_past:]
+    fut_hi = payload["bands"]["M"]["hi"][n_past:]
+    issued_on = datetime.now(CN_TZ).date().isoformat()
+    actual_by_date = dict(zip(payload["dates"], payload["actual"]))
+    with db() as conn:
+        conn.executemany(
+            "INSERT OR IGNORE INTO market_cn_forecasts(date, lo, hi, issued_on)"
+            " VALUES(?,?,?,?)",
+            [(d, float(lo), float(hi), issued_on)
+             for d, lo, hi in zip(fut_dates, fut_lo, fut_hi)])
+        rows = conn.execute(
+            "SELECT date, lo, hi FROM market_cn_forecasts").fetchall()
+    fc = {r["date"]: (float(r["lo"]), float(r["hi"])) for r in rows}
+    out_rows = []
+    hits = verified = 0
+    for d in list(payload["dates"]) + list(fut_dates):
+        lo_hi = fc.get(d)
+        actual = actual_by_date.get(d)
+        if lo_hi is None or actual is None:
+            verdict = None
+        else:
+            lo, hi = lo_hi
+            verified += 1
+            if lo <= actual <= hi:
+                verdict = "命中"
+                hits += 1
+            elif actual < lo:
+                verdict = f"偏低 {round((lo - actual) / lo * 100, 1)}%"
+            else:
+                verdict = f"偏高 {round((actual - hi) / hi * 100, 1)}%"
+        out_rows.append({
+            "date": d,
+            "lo": round(lo_hi[0], 1) if lo_hi else None,
+            "hi": round(lo_hi[1], 1) if lo_hi else None,
+            "actual": round(actual, 1) if actual is not None else None,
+            "verdict": verdict,
+        })
+    return {"rows": out_rows, "hits": hits, "verified": verified}
+
+
 async def _market_cn_payload() -> tuple:
     """(payload, stale) for /api/market/cn. Global cache, 1h TTL; the
     series is refreshed (best effort) on recompute, so a new trading day
@@ -8919,14 +9015,15 @@ async def _market_cn_payload() -> tuple:
     now = time.time()
     hit = _MARKET_CN_CACHE
     if hit["payload"] is not None and now - hit["fetched_at"] < _MARKET_CN_TTL:
-        return hit["payload"], False
+        return hit["payload"], _market_cn_is_stale(hit["payload"]["as_of"])
     try:
         dates, values = await asyncio.to_thread(_market_cn_load_series)
         dates, values = await _market_cn_refresh_series(dates, values)
         payload = _market_cn_compute(dates, values)
+        payload["verify"] = await asyncio.to_thread(_market_cn_verify, payload)
         hit["payload"] = payload
         hit["fetched_at"] = now
-        return payload, False
+        return payload, _market_cn_is_stale(payload["as_of"])
     except Exception:
         if hit["payload"] is not None:
             return hit["payload"], True

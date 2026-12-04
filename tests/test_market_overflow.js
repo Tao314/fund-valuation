@@ -5,6 +5,10 @@
 // - CN chart: bars/bands must stay inside the SVG viewBox with breathing
 //   room at both edges (first bar fully visible, last band not flush).
 // - US chart (举一反三）: same .mk-chart container, lines must stay in bounds.
+// - 2026-12-04: window narrowed to 10 history + 5 forecast days, and the
+//   table became 15 rows (past 10 + future 5) with mixed interval, actual
+//   turnover and a hit/miss verdict. Chart x positions and the table must
+//   still fit 390px without scrolling.
 // Run: node tests/test_market_overflow.js
 "use strict";
 const fs = require("fs");
@@ -57,12 +61,13 @@ const sandbox = {
   $: (id) => { if (!els[id]) els[id] = fakeEl(); return els[id]; },
   api: async () => ({}),
   fmtPct: (x) => String(x),
+  fmtYi: (x) => String(x),
   esc: (x) => String(x),
   console,
 };
 vm.createContext(sandbox);
 vm.runInContext(
-  block + "\n;globalThis.__mk = { marketChart, marketCnChart, renderMarket };",
+  block + "\n;globalThis.__mk = { marketChart, marketCnChart, renderMarket, renderMarketCn };",
   sandbox
 );
 const mk = sandbox.__mk;
@@ -117,13 +122,87 @@ assert(html.includes(".mk-table th, .mk-table td { padding: 9px 4px; }"),
   ".mk-table has tight padding on small screens");
 
 // --- 390px fit arithmetic: content width 390-24(page)-24(card)=342.
-// Worst row: date "12-02 周三" + three "14992–18911" ranges at 12px
-// (CJK 12px, digit/dash ~6.6px), 4px side padding per cell.
-const rowW = (5 * 6.6 + 4 + 2 * 12) + 3 * (11 * 6.6) + 8 * 4;
+// Worst row: date "12-02 周三" + mixed "13687–20174" + actual "18995.6"
+// + verdict "偏低 12.3%" at 12px (CJK 12px, digit/dash ~6.6px), 4px
+// side padding per cell. The .tbl-scroll wrapper is a safety net, but
+// the row should fit without scrolling.
+const rowW = (5 * 6.6 + 4 + 2 * 12) + (11 * 6.6) + (7 * 6.6) + (2 * 12 + 6 * 6.6) + 8 * 4;
 assert(rowW <= 342, "forecast row ~" + rowW.toFixed(0) + "px must fit 342px at 390px");
 
 // --- stale US label names the last trading day (Bug 1 frontend) ---
 assert(block.includes("截至上个交易日"),
   "renderMarket shows 截至上个交易日 when stale");
+
+// --- CN chart 10+5 window: 10 bars, bands span 15 points, label on the line ---
+const histDates15 = dayList("2026-11-18", 10);
+const futDates5 = dayList("2026-12-02", 5);
+const actual15 = [];
+for (let i = 0; i < 10; i++) actual15.push(Math.round(12000 + 4000 * Math.abs(Math.sin(i / 5))));
+function mkBand15(base, spread) {
+  const lo = [], mid = [], hi = [];
+  for (let i = 0; i < 15; i++) {
+    const c = base - i * 60;
+    lo.push(Math.round(c - spread)); mid.push(Math.round(c)); hi.push(Math.round(c + spread));
+  }
+  return { lo, mid, hi };
+}
+const cnData15 = {
+  actual: actual15,
+  bands: { A: mkBand15(17000, 2000), B: mkBand15(16500, 3000), M: mkBand15(16750, 2200) },
+  ma20: actual15.map((_, i) => Math.round(16000 + 500 * Math.sin(i / 6))),
+  dates: histDates15, future_dates: futDates5,
+};
+const ch15 = mk.marketCnChart(cnData15);
+assert((ch15.svg.match(/fill="#64748B"/g) || []).length === 10,
+  "10+5 window must draw 10 history bars");
+// 3 band polygons (30 points each: 15 fwd + 15 rev) + 3 mid polylines (15)
+// + MA20 polyline (10: past bars only, never extended into the forecast)
+const pts = [...ch15.svg.matchAll(/points="([^"]+)"/g)].map(m => m[1].trim().split(/\s+/).length);
+assert(pts.filter(n => n === 30).length === 3, "3 bands must span 15 points, got " + pts);
+assert(pts.filter(n => n === 15).length === 3, "3 mid lines must have 15 points, got " + pts);
+assert(pts.filter(n => n === 10).length === 1, "MA20 must have 10 points, got " + pts);
+const xs15 = svgCoords(ch15.svg);
+assert(Math.min(...xs15) > 0 && Math.max(...xs15) < 99,
+  "10+5 chart must stay in bounds with breathing room");
+// forecast line at X(9.5) = 67.14; label right edge sits on the same line
+assert(ch15.svg.includes('x1="67.14"'), "forecast line must be at X(9.5)=67.14");
+assert(ch15.labels.includes("right:32.86%"), "预测起点 label must sit on the line, got " + ch15.labels);
+
+// --- CN table: 15 rows, mixed only, actual + verdict, hit summary ---
+assert(html.includes("<h3>预测与验证（亿元）</h3>"), "table title is 预测与验证");
+assert(html.includes("<th>日期</th><th>混合区间</th><th>实际成交量</th><th>准不准</th>"),
+  "table header is date / mixed / actual / verdict");
+const verifyRows = [
+  ...histDates15.map((dt, i) => ({
+    date: dt, lo: 12000 + i * 100, hi: 18000 + i * 100,
+    actual: 15000 + i * 100,
+    verdict: i === 0 ? "命中" : (i === 1 ? "偏低 16.7%" : null),
+  })),
+  ...futDates5.map((dt) => ({ date: dt, lo: 13687, hi: 20174, actual: null, verdict: null })),
+];
+const cnPayload = {
+  as_of: "2026-12-01", latest: 18995.6, prev: 17000, change_pct: 1.2,
+  ma20_last: 16617.8, dates: histDates15, actual: actual15,
+  ma20: cnData15.ma20, bands: cnData15.bands, future_dates: futDates5,
+  coverage30: { A: 24, B: 25, M: 24 },
+  backtest: { mixed_next_day: 84.9, mixed_5d: 89.6, window: "120 天回测（截至 2026-12-01）" },
+  conclusion: { key: "down", text: "缩量回落" },
+  verify: { rows: verifyRows, hits: 1, verified: 2 },
+  stale: false, source: "上证+深证成交额（Baostock 种子数据，东财日更）",
+};
+mk.renderMarketCn(cnPayload);
+const tbl = els["mk-cn-table"].innerHTML;
+assert((tbl.match(/<tr>/g) || []).length === 15, "table must have 15 rows, got " + tbl);
+assert(!tbl.includes("方法A") && !tbl.includes("方法B"), "table must be mixed only");
+assert(tbl.includes("13687–20174"), "future rows show the mixed interval");
+assert(tbl.includes("命中") && tbl.includes("偏低 16.7%"), "past rows show verdicts");
+assert(els["mk-cn-verify"].textContent.includes("命中 1/2"),
+  "hit summary must read 命中 1/2, got " + els["mk-cn-verify"].textContent);
+assert(els["mk-cn-mix"].textContent.includes("1.40"),
+  "mixed tomorrow card must show the first future interval (mock M lo[10]=13950), got " + els["mk-cn-mix"].textContent);
+cnPayload.stale = true;
+mk.renderMarketCn(cnPayload);
+assert(els["mk-cn-updated"].textContent.includes("（数据可能过期）"),
+  "stale payload must show （数据可能过期）, got " + els["mk-cn-updated"].textContent);
 
 console.log("test_market_overflow: all assertions passed");

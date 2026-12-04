@@ -69,13 +69,13 @@ class TestVtForecasts(unittest.TestCase):
         # Widths no longer scale with sqrt(h), and the band is asymmetric.
         p = app._market_cn_compute(SEED_DATES, SEED_VALUES)
         for k in ("A", "B", "M"):
-            w1 = p["bands"][k]["hi"][30] - p["bands"][k]["lo"][30]
-            w5 = p["bands"][k]["hi"][34] - p["bands"][k]["lo"][34]
+            w1 = p["bands"][k]["hi"][10] - p["bands"][k]["lo"][10]
+            w5 = p["bands"][k]["hi"][14] - p["bands"][k]["lo"][14]
             self.assertGreater(w1, 0)
             self.assertGreater(w5, 0)
             self.assertLess(w5 / w1, 1.5)
-        lo, mid, hi = (p["bands"]["M"]["lo"][30], p["bands"]["M"]["mid"][30],
-                       p["bands"]["M"]["hi"][30])
+        lo, mid, hi = (p["bands"]["M"]["lo"][10], p["bands"]["M"]["mid"][10],
+                       p["bands"]["M"]["hi"][10])
         self.assertNotEqual(mid - lo, hi - mid)
         self.assertEqual((lo, mid, hi), (13687, 17383, 20174))
 
@@ -97,9 +97,9 @@ class TestVtForecasts(unittest.TestCase):
         p1 = app._market_cn_compute(SEED_DATES[:i + 1], SEED_VALUES[:i + 1])
         p2 = app._market_cn_compute(SEED_DATES[:i + 2], SEED_VALUES[:i + 2])
         for k in ("A", "B", "M"):
-            self.assertEqual(p1["bands"][k]["lo"][29], p2["bands"][k]["lo"][28])
-            self.assertEqual(p1["bands"][k]["mid"][29], p2["bands"][k]["mid"][28])
-            self.assertEqual(p1["bands"][k]["hi"][29], p2["bands"][k]["hi"][28])
+            self.assertEqual(p1["bands"][k]["lo"][9], p2["bands"][k]["lo"][8])
+            self.assertEqual(p1["bands"][k]["mid"][9], p2["bands"][k]["mid"][8])
+            self.assertEqual(p1["bands"][k]["hi"][9], p2["bands"][k]["hi"][8])
 
 
 class TestVtRealSeries(unittest.TestCase):
@@ -112,14 +112,17 @@ class TestVtRealSeries(unittest.TestCase):
         self.assertEqual(p["future_dates"],
                          ["2026-12-02", "2026-12-03", "2026-12-04",
                           "2026-12-07", "2026-12-08"])
-        self.assertEqual((p["bands"]["A"]["lo"][30], p["bands"]["A"]["hi"][30]),
+        self.assertEqual((p["bands"]["A"]["lo"][10], p["bands"]["A"]["hi"][10]),
                          (13848, 19830))
-        self.assertEqual((p["bands"]["B"]["lo"][34], p["bands"]["B"]["hi"][34]),
+        self.assertEqual((p["bands"]["B"]["lo"][14], p["bands"]["B"]["hi"][14]),
                          (11795, 19069))
-        self.assertEqual((p["bands"]["M"]["lo"][30], p["bands"]["M"]["hi"][30]),
+        self.assertEqual((p["bands"]["M"]["lo"][10], p["bands"]["M"]["hi"][10]),
                          (13687, 20174))
-        self.assertEqual((p["bands"]["M"]["lo"][34], p["bands"]["M"]["hi"][34]),
+        self.assertEqual((p["bands"]["M"]["lo"][14], p["bands"]["M"]["hi"][14]),
                          (12360, 18431))
+        # display window is the last 10 trading days + 5 forecast days
+        self.assertEqual(len(p["dates"]), 10)
+        self.assertEqual(len(p["bands"]["M"]["lo"]), 15)
         self.assertEqual(p["conclusion"]["key"], "down")
         self.assertEqual(p["coverage30"], {"A": 24, "B": 25, "M": 24})
         self.assertEqual(p["backtest"],
@@ -147,10 +150,13 @@ class TestMarketCnEndpoint(unittest.IsolatedAsyncioTestCase):
         with patch.object(app, "upstream_get", AsyncMock(side_effect=_down)):
             data = await app.market_cn(session="t1")
         self.assertEqual(data["as_of"], "2026-12-01")
-        self.assertFalse(data["stale"])
-        self.assertEqual(data["bands"]["M"]["lo"][30], 13687)
-        self.assertEqual(len(data["dates"]), 30)
-        self.assertEqual(len(data["bands"]["M"]["lo"]), 35)
+        # Honest stale (2026-12-04): the seed ends 2026-12-01, older than
+        # the last trading day whose data should exist, so the page must
+        # show （数据可能过期） instead of looking fresh.
+        self.assertTrue(data["stale"])
+        self.assertEqual(data["bands"]["M"]["lo"][10], 13687)
+        self.assertEqual(len(data["dates"]), 10)
+        self.assertEqual(len(data["bands"]["M"]["lo"]), 15)
 
     async def test_second_call_uses_cache(self):
         calls = []
@@ -162,8 +168,9 @@ class TestMarketCnEndpoint(unittest.IsolatedAsyncioTestCase):
         with patch.object(app, "upstream_get", AsyncMock(side_effect=_down)):
             await app.market_cn(session="t1")
             await app.market_cn(session="t1")
-        # One refresh (SH + SZ), then the memory cache serves the 2nd call.
-        self.assertEqual(len(calls), 2)
+        # One refresh when everything is down: 2 legs x 2 hosts x 2 attempts,
+        # then the memory cache serves the 2nd call.
+        self.assertEqual(len(calls), 8)
 
     async def test_refresh_appends_new_day(self):
         async def _get(url, **kw):
