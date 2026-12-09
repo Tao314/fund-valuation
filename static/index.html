@@ -2014,6 +2014,9 @@ function adminUserRow(u) {
       ? '<span class="au-dot on"></span><span class="au-online">在线</span>'
       : '<span class="au-dot off"></span><span class="au-offline">离线</span>';
     const open = adminExpandedUser === u.id;
+    const lastLoginTxt = u.last_login ? fmtLocalTime(u.last_login)
+      : (!u.login_count && u.last_seen_at) ? fmtLocalTime(u.last_seen_at) + "（活跃）"
+      : "从未登录";
     const detail = open ? `<div style="margin-top:8px">`
       + `<div class="au-sub">注册 ${esc(fmtLocalTime(u.created_at) || "-")} · 自选 ${u.fund_count} 只 · 登录 ${u.login_count || 0} 次</div>`
       + `<div class="au-sub">邮箱 ${esc(u.email || "—")} · IP ${esc(u.last_ip || "-")}（${esc(u.ip_region || "未知")}）</div>`
@@ -2027,7 +2030,7 @@ function adminUserRow(u) {
       + `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span class="au-seq">#${u.id}</span><span class="au-name">${esc(u.username)}</span>`
       + (u.is_admin ? '<span class="badge">管理员</span>' : "") + " " + statusBadge + " " + online
       + `<span style="margin-left:auto" class="muted">${open ? "收起 ⌃" : "详情 ⌄"}</span></div>`
-      + `<div class="au-sub">上次登录 ${esc(u.last_login ? fmtLocalTime(u.last_login) : "从未登录")} · 累计在线 ${esc(fmtOnlineDur(u.total_online_seconds))}</div>`
+      + `<div class="au-sub">上次登录 ${esc(lastLoginTxt)} · 累计在线 ${esc(fmtOnlineDur(u.total_online_seconds))}</div>`
       + detail + `</div>`;
 }
 function adminUserSection(title, users) {

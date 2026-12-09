@@ -905,7 +905,7 @@ def send_email_code(body: SendCodeBody, session: Optional[str] = Cookie(default=
 
 
 @app.post("/api/register")
-def register(body: RegisterBody, response: Response):
+def register(body: RegisterBody, response: Response, request: Request):
     username = body.username.strip()
     if len(username) < 3 or len(username) > 32:
         raise HTTPException(400, "用户名需 3-32 个字符")
@@ -927,6 +927,10 @@ def register(body: RegisterBody, response: Response):
         user_id = cur.lastrowid
         token = secrets.token_urlsafe(32)
         conn.execute("INSERT INTO sessions(token, user_id, created_at) VALUES(?,?,?)", (token, user_id, now_iso()))
+        # Registration is the first login: log it, or admin stats (last
+        # login / login count / IP) stay empty forever for users who only
+        # ever use the registration session.
+        _log_login(conn, username, user_id, True, request)
     response.set_cookie("session", token, max_age=SESSION_DAYS * 86400, httponly=True, samesite="lax", path="/")
     return {"ok": True, "user_id": user_id, "username": username, "email": email}
 
@@ -1204,7 +1208,8 @@ def admin_list_users(session: Optional[str] = Cookie(default=None)):
                 "created_at": r["created_at"], "fund_count": r["fund_count"],
                 "last_login": r["last_login"], "email": r["email"],
                 "online": online, "last_seen_at": r["last_seen_at"],
-                "last_ip": last_ip, "ip_region": _ip_region(conn, last_ip),
+                "last_ip": last_ip,
+                "ip_region": _ip_region(conn, last_ip) if last_ip else "暂无记录",
                 "total_online_seconds": r["total_online_seconds"] or 0,
                 "login_count": r["login_count"], "last_logins": last_logins,
             })
