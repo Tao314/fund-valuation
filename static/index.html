@@ -1812,6 +1812,7 @@ function fmtOnlineDur(sec) {
   return h > 0 ? h + " 小时 " + (m % 60) + " 分" : m + " 分钟";
 }
 let adminUserQuery = "", adminExpandedUser = null;
+let adminOfflineOpen = false;  // 离线清单默认收起，点标题行展开
 let lastSystemStatus = null, lastDataSources = null;
 // Admin sub-tabs (v2.1.0): 用户管理 / 系统备份 / 通知 / 操作日志 /
 // 系统状态 / 危险操作. Same pattern as evo/settings: the tab row sits
@@ -1878,8 +1879,15 @@ function adminUserRow(u) {
       + detail + `</div>`;
 }
 function adminUserSection(title, users) {
-  const h = `<div class="group-title"><span class="gt-bar${title === "在线" ? "" : " gt-bar-gray"}"></span><span class="gt-name">${title}</span><span class="gt-stats">${users.length} 人</span></div>`;
+  // 离线清单默认收起（人多撑长页面），点标题行展开/收起，折叠样式同持仓页分组；
+  // 搜索时自动展开，免得命中的离线用户被藏起来，清掉搜索恢复手动展开/收起状态。
+  const collapsible = title === "离线" && users.length > 0;
+  const open = !collapsible || adminOfflineOpen || !!(adminUserQuery || "").trim();
+  const h = `<div class="group-title"${collapsible ? ' onclick="toggleAdminOffline()" style="cursor:pointer"' : ""}>`
+    + (collapsible ? `<span class="gt-toggle">${open ? "▾" : "▸"}</span>` : "")
+    + `<span class="gt-bar${title === "在线" ? "" : " gt-bar-gray"}"></span><span class="gt-name">${title}</span><span class="gt-stats">${users.length} 人</span></div>`;
   if (!users.length) return h + '<div class="au-sub" style="padding:2px 0 8px">暂无</div>';
+  if (!open) return h;
   return h + users.map(adminUserRow).join("");
 }
 function renderAdminUsers() {
@@ -1890,6 +1898,7 @@ function renderAdminUsers() {
   $("admin-user-list").innerHTML = adminUserSection("在线", list.filter(u => u.online)) + adminUserSection("离线", list.filter(u => !u.online));
 }
 function toggleAdminUser(id) { adminExpandedUser = adminExpandedUser === id ? null : id; renderAdminUsers(); }
+function toggleAdminOffline() { adminOfflineOpen = !adminOfflineOpen; renderAdminUsers(); }
 $("admin-user-search").addEventListener("input", e => { adminUserQuery = e.target.value; renderAdminUsers(); });
 async function adminDisableUser(id) {
   const u = adminUsers.find(x => x.id === id); if (!u) return;

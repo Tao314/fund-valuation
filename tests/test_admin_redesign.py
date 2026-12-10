@@ -337,6 +337,15 @@ class TestUserListFrontend(unittest.TestCase):
         self.assertNotIn(".au-group", html)
         self.assertNotIn("u.seq", html)
 
+    def test_offline_section_collapsed_by_default(self):
+        html = TestClient(app.app).get("/").text
+        # Offline list starts collapsed; header row toggles it (holdings-style ▸/▾).
+        self.assertIn("let adminOfflineOpen = false;", html)
+        self.assertIn('onclick="toggleAdminOffline()"', html)
+        self.assertIn("function toggleAdminOffline()", html)
+        # Searching auto-expands so matched offline users are not hidden.
+        self.assertIn("adminOfflineOpen || !!(adminUserQuery", html)
+
 
 class TestAdminSubtabs(unittest.TestCase):
     def test_six_panels_each_with_tab_row(self):
