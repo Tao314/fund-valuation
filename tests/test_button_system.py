@@ -262,7 +262,6 @@ class TestButtonSystem(unittest.TestCase):
         self.assertIn(".evo-soft .es-ver { flex: none; width: 52px; font-weight: 600;", st)
         self.assertIn('<span class="badge success">当前</span>', h)
         self.assertIn('<span class="badge neutral">已放弃</span>', h)
-        self.assertIn('<span class="badge ${badgeCls}">', h)
         self.assertIn('<span class="badge">管理员</span>', h)
         self.assertIn('class="group-title"', h)
 
@@ -342,7 +341,6 @@ class TestButtonSystem(unittest.TestCase):
         self.assertIn(".evo-ver .ev-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }", st)
         for rule in (
             ".admin-subtabs { display: flex; gap: 6px; margin-bottom: 10px; flex-wrap: wrap; align-items: center; }",
-            ".ss-stat { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; padding: 8px 0; border-bottom: 1px solid var(--border); min-width: 0; align-items: center; }",
             ".ft-row { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--text-secondary); padding: 8px 0; border-bottom: 1px solid var(--border); min-width: 0; align-items: center; }",
             ".dt-tabs { display: flex; gap: 6px; margin: 12px 0 10px; align-items: center; }",
             ".dt-times { display: flex; justify-content: space-between; font-size: 11px; color: var(--text-muted); padding-top: 2px; align-items: center; }",

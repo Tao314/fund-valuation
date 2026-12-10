@@ -355,14 +355,19 @@ class TestAdminSubtabs(unittest.TestCase):
         self.assertIn("function showAdminTab(which)", html)
         self.assertIn('document.querySelectorAll(".admin-tab")', html)
 
-    def test_status_summary_stays_above_tabs(self):
+    def test_status_summary_card_removed(self):
+        # The always-visible status summary card above the admin tabs was
+        # removed (2026-12-10, Tristan's call); system status lives only
+        # in its own sub-tab panel, fed by the same cached payload.
         html = TestClient(app.app).get("/").text
         admin = html[html.index('id="view-admin"'):html.index('id="view-settings"')]
-        self.assertLess(admin.index('id="admin-status-card"'),
-                        admin.index('id="admin-panel-users"'))
-        between = admin[admin.index('id="admin-status-card"'):admin.index('id="admin-panel-users"')]
-        self.assertNotIn("admin-tab", between)
-        self.assertIn('id="admin-status-badge"', between)
+        self.assertNotIn('id="admin-status-card"', admin)
+        self.assertNotIn('id="admin-status-badge"', admin)
+        self.assertNotIn('id="admin-status-toggle"', admin)
+        self.assertIn('id="admin-panel-status"', admin)
+        self.assertIn('id="status-modules"', admin)
+        self.assertIn("function loadSystemStatus()", html)
+        self.assertIn("function renderModuleOverview()", html)
 
 
 class TestModuleOverview(unittest.TestCase):

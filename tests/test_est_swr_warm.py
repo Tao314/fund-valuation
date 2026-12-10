@@ -230,8 +230,8 @@ class ServedPageSwrTests(unittest.TestCase):
         self.assertIn("estCatchUpLeft = 10", html)
         self.assertIn('document.visibilityState !== "visible"', html)
         # est_warm shows on the admin system-status page like the
-        # other warm loops.
-        self.assertIn('wline("估值预热", w.est_warm)', html)
+        # other warm loops (module-overview worker rows).
+        self.assertIn('["估值预热", "est_warm"]', html)
 
 
 if __name__ == "__main__":

@@ -149,10 +149,6 @@
   .ms-dot.warn { background: var(--warning); }
   .admin-subtabs { display: flex; gap: 6px; margin-bottom: 10px; flex-wrap: wrap; align-items: center; }
   /* system status (v1.4.3): stat grid + list rows, 360px safe */
-  .ss-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 14px; }
-  .ss-stat { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; padding: 8px 0; border-bottom: 1px solid var(--border); min-width: 0; align-items: center; }
-  .ss-stat .k { color: var(--text-secondary); }
-  .ss-stat .v { font-weight: 600; color: var(--text-primary); white-space: nowrap; font-variant-numeric: tabular-nums; }
   .ss-row { font-size: 13px; color: var(--text-secondary); padding: 8px 0; border-bottom: 1px solid var(--border); line-height: 1.55; word-break: break-all; }
   .mod-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
   .mod-head b { font-size: 13px; color: var(--text-primary); }
@@ -162,14 +158,6 @@
   .ss-row .ok { color: var(--success); font-weight: 600; }
   .dataflow-banner { display: block; margin: 0 auto 12px; max-width: 520px; background: var(--danger-bg); color: var(--danger); font-size: 12px; font-weight: 600; border-radius: 8px; padding: 10px 12px; text-align: center; box-sizing: border-box; }
   .stale-cache-banner { display: block; margin: 0 auto 12px; max-width: 520px; background: var(--warning-bg); color: var(--warning); font-size: 12px; font-weight: 700; border-radius: 8px; padding: 10px 12px; text-align: center; box-sizing: border-box; }
-  .ds-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; vertical-align: middle; margin-right: 4px; }
-  .ds-dot.ok { background: var(--success); }
-  .ds-dot.bad { background: var(--danger); }
-  .ds-dot.none { background: var(--text-muted); }
-  .ds-err { color: var(--danger); word-break: break-all; }
-  .ds-overview { font-size: 13px; color: var(--text-secondary); margin-bottom: 10px; }
-  .ds-group-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 4px; }
-  .ds-group-name { font-size: 14px; font-weight: 600; color: var(--text-primary); }
   .ft-dir > summary { cursor: pointer; list-style: none; }
   .ft-dir > summary::-webkit-details-marker { display: none; }
   .ft-row { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--text-secondary); padding: 8px 0; border-bottom: 1px solid var(--border); min-width: 0; align-items: center; }
@@ -759,25 +747,6 @@
 
     <div id="view-admin" style="display:none">
       <div class="err" id="admin-err"></div>
-      <div class="card" id="admin-status-card">
-        <h3>系统状态 <span class="badge success" id="admin-status-badge">正常</span></h3>
-        <div id="admin-status-lines"><div class="muted">加载中…</div></div>
-        <div class="row" style="margin-top:8px"><button class="btn-tertiary" id="admin-status-toggle">查看详情 ⌄</button></div>
-        <div id="admin-status-detail" style="display:none;margin-top:8px">
-          <div class="row">
-            <button class="btn-secondary btn-sm" id="status-refresh-btn">刷新</button>
-            <span class="muted" id="status-updated">加载中…</span>
-          </div>
-          <div id="status-body" style="margin-top:8px"><div class="muted">加载中…</div></div>
-          <h4>数据接口</h4>
-          <div class="row">
-            <button class="btn-secondary btn-sm" id="sources-refresh-btn">刷新</button>
-            <span class="muted" id="sources-updated">加载中…</span>
-          </div>
-          <div class="muted" style="margin-top:6px">状态为服务进程内统计（成功/失败次数自本次启动起累计，重启后清零）。</div>
-          <div id="sources-body" style="margin-top:8px"><div class="empty-state">未加载，点刷新查看</div></div>
-        </div>
-      </div>
       <div class="card" id="admin-panel-users">
         <div class="admin-subtabs"><button class="tab-btn admin-tab active" data-admin-tab="users">用户管理</button><button class="tab-btn admin-tab" data-admin-tab="backups">系统备份</button><button class="tab-btn admin-tab" data-admin-tab="notice">通知</button><button class="tab-btn admin-tab" data-admin-tab="opslog">操作日志</button><button class="tab-btn admin-tab" data-admin-tab="status">系统状态</button><button class="tab-btn admin-tab" data-admin-tab="danger">危险操作</button><button class="tab-btn admin-tab" data-admin-tab="feedback">问题反馈</button></div>
         <h3>用户管理 · <span id="admin-user-count">—</span></h3>
@@ -1705,52 +1674,13 @@ function showConfirmModal(opts) {
 let isAdmin = false, myUserId = null, adminUsers = [], myUsername = "";
 let adminSubTab = "users";
 /* ---- data sources (v1.4.6, admin only) ---- */
-$("sources-refresh-btn").onclick = () => loadDataSources();
 async function loadDataSources() {
   if (!isAdmin) return;
-  $("sources-body").innerHTML = '<div class="muted">加载中…</div>';
   try {
     const d = await api("/api/admin/data-sources");
-    $("sources-updated").textContent = "更新于 " + fmtLocalTime(d.now) + (d.data_flow_ok === false ? " · 数据流异常" : " · 数据流正常");
-    $("sources-body").innerHTML = renderDataSources(d);
     lastDataSources = d;
     renderModuleOverview();
-  } catch (e) {
-    $("sources-body").innerHTML = '<div class="muted">读取失败：' + esc(e.message) + '</div>';
-  }
-}
-function dsSourceRow(s) {
-  const t = iso => iso ? fmtLocalTime(iso) : "—";
-  const dotCls = s.last_status === "成功" ? "ok" : (s.last_status === "失败" ? "bad" : "none");
-  const stCls = s.last_status === "成功" ? "ok" : (s.last_status === "失败" ? "bad" : "");
-  const roleCls = s.role === "主源" ? "" : " neutral";
-  return `<div class="ss-row"><b>${esc(s.name)}</b><span class="badge${roleCls}">${esc(s.role)}</span>`
-    + `<br>${esc(s.purpose)}`
-    + `<br><span class="ds-dot ${dotCls}"></span><span class="${stCls}">${esc(s.last_status)}</span>`
-    + `<span class="t"> · ${esc(s.provider)} · 最近 ${t(s.last_time)} · 成功 ${s.success_count} · 失败 ${s.fail_count}</span>`
-    + (s.last_error ? `<br><span class="ds-err">${esc(s.last_error)}</span>` : "")
-    + `</div>`;
-}
-function renderDataSources(d) {
-  const groups = d.groups || [];
-  if (!groups.length) {  // old backend shape: flat list
-    return (d.sources || []).map(dsSourceRow).join("") || '<div class="muted">暂无接口数据</div>';
-  }
-  const nOk = groups.filter(g => g.group_status === "正常").length;
-  const nBad = groups.filter(g => g.group_status === "异常").length;
-  const nNoFb = groups.filter(g => !g.has_fallback).length;
-  let h = `<div class="ds-overview">共 ${groups.length} 组 · ${nOk} 组正常 · ${nBad} 组异常 · ${nNoFb} 组无兜底（待补）</div>`;
-  h += groups.map(g => {
-    const badgeCls = g.group_status === "正常" ? "success" : (g.group_status === "异常" ? "danger" : "neutral");
-    const fbBadge = g.has_fallback
-      ? '<span class="badge">有兜底</span>'
-      : '<span class="badge warning">无兜底·待补</span>';
-    return `<div class="card"><div class="ds-group-head"><span class="ds-group-name">${esc(g.group)}</span>`
-      + `<span class="badge ${badgeCls}">${esc(g.group_status)}</span>${fbBadge}</div>`
-      + (g.sources || []).map(dsSourceRow).join("")
-      + `</div>`;
-  }).join("");
-  return h;
+  } catch (e) { /* keep the last good cache; the overview keeps its prior rows */ }
 }
 /* ---- system status (v1.4.3, admin only) ---- */
 let statusTimer = null;
@@ -1762,7 +1692,6 @@ function startStatusTimer() {
 function stopStatusTimer() {
   if (statusTimer) { clearInterval(statusTimer); statusTimer = null; }
 }
-$("status-refresh-btn").onclick = () => loadSystemStatus();
 async function loadDrift() {
   if (!isAdmin) return;
   const el = $("admin-drift-list");
@@ -1785,99 +1714,14 @@ async function loadSystemStatus() {
   if (!isAdmin) return;
   try {
     const d = await api("/api/admin/system-status");
-    $("status-updated").textContent = "更新于 " + fmtLocalTime(d.now) + " · 每 30 秒自动刷新";
-    $("status-body").innerHTML = renderSystemStatus(d);
-    renderAdminSummary(d);
     lastSystemStatus = d;
     renderModuleOverview();
   } catch (e) {
-    $("status-body").innerHTML = '<div class="muted">读取失败：' + esc(e.message) + '</div>';
+    if (!lastSystemStatus) {
+      const box = $("status-modules");
+      if (box) box.innerHTML = '<div class="muted">读取失败：' + esc(e.message) + '</div>';
+    }
   }
-}
-let adminStatusDetailOpen = false, adminSourcesLoaded = false;
-function renderAdminSummary(d) {
-  const boards = d.boards || [], w = d.workers || {}, pw = w.prewarm || {};
-  const badBoards = boards.filter(b => !b.ready);
-  const marketOk = boards.length > 0 && badBoards.length === 0;
-  const marketLine = marketOk ? "行情数据 正常" : "行情数据 异常（" + badBoards.length + " 组榜单未就绪）";
-  let warmLine;
-  if (!pw.enabled) warmLine = "数据预热 已关闭";
-  else if (pw.paused) warmLine = "数据预热 暂停中（上游异常退避）";
-  else if (pw.current) warmLine = "数据预热 进行中 · 正在补 " + pw.current;
-  else warmLine = "数据预热 正常";
-  const ok = marketOk && !pw.paused;
-  const badge = $("admin-status-badge");
-  badge.textContent = ok ? "正常" : "异常";
-  badge.className = "badge " + (ok ? "success" : "danger");
-  $("admin-status-lines").innerHTML = `<div class="sub">${esc(marketLine)}</div><div class="sub">${esc(warmLine)}</div>`;
-  if (!ok && !adminStatusDetailOpen) toggleAdminStatusDetail(true);
-}
-function toggleAdminStatusDetail(force) {
-  adminStatusDetailOpen = force !== undefined ? force : !adminStatusDetailOpen;
-  $("admin-status-detail").style.display = adminStatusDetailOpen ? "" : "none";
-  $("admin-status-toggle").textContent = adminStatusDetailOpen ? "收起详情 ⌃" : "查看详情 ⌄";
-  if (adminStatusDetailOpen && !adminSourcesLoaded) { adminSourcesLoaded = true; loadDataSources(); }
-}
-$("admin-status-toggle").onclick = () => toggleAdminStatusDetail();
-function renderSystemStatus(d) {
-  const s = d.stats || {}, w = d.workers || {}, pw = w.prewarm || {};
-  const stat = (k, v) => `<div class="ss-stat"><span class="k">${esc(k)}</span><span class="v">${esc(v)}</span></div>`;
-  const row = html => `<div class="ss-row">${html}</div>`;
-  const t = iso => iso ? fmtLocalTime(iso) : "—";
-  const wline = (label, x, extra) => row(`<b>${esc(label)}</b>` + (extra ? " · " + extra : "")
-    + `<br><span class="t">上次 ${t(x && x.last_run)}${x && x.last_result ? " · " + esc(x.last_result) : ""} · 下次 ${t(x && x.next_run)}</span>`);
-  let h = "<h4>基金数据统计</h4><div class=\"ss-grid\">"
-    + stat("自选基金（去重）", s.watchlist_funds + " 只")
-    + stat("自选记录", s.watchlist_rows + " 条")
-    + stat("用户数", s.users)
-    + stat("持仓缓存", s.holdings_cached + " 只")
-    + stat("净值缓存", s.nav_cached + " 只")
-    + stat("β/可信度", s.beta_ok + " 只")
-    + stat("β 跳过（债/货币等）", s.beta_skip + " 只")
-    + stat("股票仓位缓存", s.stock_position_cached + " 只")
-    + stat("基金类型缓存", s.fund_type_cached + " 只")
-    + stat("股票日线", s.daily_stocks + " 只")
-    + stat("分时缓存", s.trends_rows + " 条")
-    + stat("今日分时", s.trends_today + " 条")
-    + stat("行业缓存", s.industry_cached + " 只")
-    + stat("预热队列", "完成 " + (s.prewarm ? s.prewarm.done : 0) + " / 待补 " + (s.prewarm ? s.prewarm.pending : 0) + " / 失败 " + (s.prewarm ? s.prewarm.failed : 0))
-    + "</div>";
-  h += "<h4>榜单缓存</h4>" + (d.boards || []).map(b => row(
-    `<b>${esc(b.label)}</b> · ` + (b.ready ? (b.fresh ? '<span class="ok">已就绪</span>' : "已就绪（待刷新）") : '<span class="bad">未就绪</span>')
-    + (b.computing ? " · 计算中" : "")
-    + `<br><span class="t">更新 ${t(b.fetched_at)} · 下次刷新 ${t(b.next_refresh)}</span>`)).join("");
-  h += "<h4>正在进行的任务</h4>";
-  let pwExtra = pw.enabled ? ("速率 " + pw.per_min + " 只/分钟") : "已关闭";
-  if (pw.current) pwExtra += " · 正在补 " + pw.current;
-  if (pw.paused) pwExtra += " · 暂停中（" + t(pw.paused_until) + " 恢复）";
-  if (pw.eta_at) pwExtra += " · 预计完成 " + t(pw.eta_at) + "（约 " + fmtOnlineDur(pw.eta_seconds) + "）";
-  if (pw.next_code) pwExtra += " · 下一只 " + pw.next_code;
-  h += wline("排行榜预热补全", pw, pwExtra);
-  h += wline("行情预热", w.quote_warm);
-  h += wline("估值预热", w.est_warm);
-  h += wline("分时预热", w.trends_warm);
-  h += wline("榜单预热检查", w.rank_warm);
-  h += wline("每日备份", w.backup);
-  h += wline("β 每日重算", w.beta, w.beta && w.beta.last_beta_at ? "最近 β 更新 " + t(w.beta.last_beta_at) : "");
-  h += "<h4>下次任务</h4>" + ((d.next_tasks || []).map(x => row(
-    `<b>${esc(x.name)}</b> · ${t(x.at)}` + (x.detail ? `<br><span class="t">${esc(x.detail)}</span>` : ""))).join("") || '<div class="muted">暂无</div>');
-  const errs = d.errors || { total_24h: 0, groups: [], latest: [] };
-  h += "<h4>最近 24 小时错误（共 " + errs.total_24h + " 条）</h4>";
-  if (!errs.total_24h) {
-    h += '<div class="muted">最近 24 小时无错误记录</div>';
-  } else {
-    h += errs.groups.map(g => row(`<b>${esc(g.source)}</b> · ${g.count} 次 · <span class="t">最近 ${t(g.last_at)}</span>`)).join("");
-    h += errs.latest.map(e => row(`<span class="t">${t(e.ts)}</span> <b>${esc(e.source)}</b> ${esc(e.message)}`)).join("");
-  }
-  const files = d.files || {};
-  h += "<h4>系统文件</h4>";
-  if (files.tree) {
-    h += renderFileTree(files.tree, true);
-    if (files.truncated) h += '<div class="muted">条目过多，仅显示前 ' + files.total_entries + ' 项</div>';
-  } else {
-    h += '<div class="muted">暂无文件信息</div>';
-  }
-  return h;
 }
 /* ---- system status module overview (v2.1.0, admin only) ----
    One row per module, name left, status badge right (green 正常 / red
@@ -1972,8 +1816,7 @@ let lastSystemStatus = null, lastDataSources = null;
 // Admin sub-tabs (v2.1.0): 用户管理 / 系统备份 / 通知 / 操作日志 /
 // 系统状态 / 危险操作. Same pattern as evo/settings: the tab row sits
 // at the top of each panel card (not a separate card) and is duplicated
-// in all six cards, toggled by class. The status summary card above
-// stays outside the tabs, always visible.
+// in all six cards, toggled by class.
 let currentAdminTab = "users";
 function showAdminTab(which) {
   currentAdminTab = which;
