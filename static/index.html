@@ -1854,6 +1854,7 @@ function renderSystemStatus(d) {
   if (pw.next_code) pwExtra += " · 下一只 " + pw.next_code;
   h += wline("排行榜预热补全", pw, pwExtra);
   h += wline("行情预热", w.quote_warm);
+  h += wline("估值预热", w.est_warm);
   h += wline("分时预热", w.trends_warm);
   h += wline("榜单预热检查", w.rank_warm);
   h += wline("每日备份", w.backup);
@@ -1910,7 +1911,7 @@ function renderModuleOverview() {
       : !pw.enabled ? "已关闭"
       : pw.current ? "进行中 · 正在补 " + pw.current
       : "队列已空 · 完成 " + (counts.done || 0) + " / 待补 " + (counts.pending || 0) + " / 失败 " + (counts.failed || 0) });
-  [["排行榜预热检查", "rank_warm"], ["行情预热", "quote_warm"], ["分时预热", "trends_warm"]]
+  [["排行榜预热检查", "rank_warm"], ["行情预热", "quote_warm"], ["估值预热", "est_warm"], ["分时预热", "trends_warm"]]
     .forEach(([label, key]) => rows.push(moduleWorkerRow(label, (d.workers || {})[key])));
   const beta = (d.workers || {}).beta || {};
   const betaFail = /fail/i.test(beta.last_result || "");
@@ -4712,7 +4713,29 @@ function refreshSparklines(data) {
     if (tmp.firstChild) box.replaceWith(tmp.firstChild);
   });
 }
+// Stale-while-revalidate catch-up: /api/estimates serves a cached
+// payload immediately however old it is (age_s says how old) while
+// the recompute runs in the background. When a paint used a stale
+// payload, quietly re-pull every 3s until a fresh one lands (bounded
+// budget, re-armed by each fresh-intent load) so the numbers catch
+// up in seconds instead of at the next 60s poll. A hidden page never
+// re-pulls, and a successful catch-up resets the countdown through
+// the normal loadEstimates path.
+let estCatchUpTimer = null, estCatchUpLeft = 0, estCatchUpNext = false;
+function noteEstFreshness(data, viaCatchUp) {
+  clearTimeout(estCatchUpTimer);
+  if (!data || data.age_s == null || data.age_s <= 30) { estCatchUpLeft = 0; return; }
+  if (!viaCatchUp) estCatchUpLeft = 10;
+  if (estCatchUpLeft <= 0) return;
+  estCatchUpTimer = setTimeout(() => {
+    if (document.visibilityState !== "visible") return;
+    estCatchUpLeft--;
+    estCatchUpNext = true;
+    loadEstimates();
+  }, 3000);
+}
 async function loadEstimates() {
+  const viaCatchUp = estCatchUpNext; estCatchUpNext = false;
   if (refreshing) return;
   refreshing = true;
   resetCountdown();
@@ -4741,6 +4764,7 @@ async function loadEstimates() {
     syncRefreshCaps();
     setErr("");
     histP.then(() => { if (window.estimateData === data) refreshSparklines(data); });
+    noteEstFreshness(data, viaCatchUp);
   } catch (e) { if (String(e.message).includes("登录")) showAuth(); else setErr(e.message); }
   finally { refreshing = false; rb.disabled = false; rb.classList.remove("spinning"); }
 }

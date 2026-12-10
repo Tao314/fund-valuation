@@ -137,7 +137,8 @@ async def lifespan(_app):
              asyncio.create_task(_backup_loop()),
              asyncio.create_task(_beta_loop()),
              asyncio.create_task(_prewarm_loop()),
-             asyncio.create_task(_market_cn_refresh_loop())]
+             asyncio.create_task(_market_cn_refresh_loop()),
+             asyncio.create_task(_est_warm_loop())]
     try:
         yield
     finally:
@@ -5543,6 +5544,98 @@ async def _quote_warm_loop():
         await asyncio.sleep(interval)
 
 
+
+# ------------------------------------------------------- estimates warmer
+# The quote-warm loop only recomputes payloads for users active in the
+# last 10 min, so anyone returning after a longer break opened onto a
+# stale payload (served instantly since the SWR change, but still old
+# until the background refresh landed). During trading windows this
+# loop refreshes payloads for users seen in the last 7 days, most
+# recent first, capped to protect the small box.
+_EST_WARM_ACTIVE_WINDOW = 7 * 86400    # session heartbeat within 7 days
+_EST_WARM_MAX_USERS = 30               # per-cycle cap, most recent first
+_EST_WARM_BATCH = 5                    # serial batch before a breather
+_EST_WARM_BATCH_GAP_S = 2.0
+_EST_WARM_INTERVAL = 50                # seconds between in-window cycles
+
+
+def _est_warm_uids(limit=_EST_WARM_MAX_USERS,
+                   window=_EST_WARM_ACTIVE_WINDOW) -> list:
+    """User ids with a session heartbeat in the last `window` seconds,
+    most recently active first, capped at `limit`."""
+    try:
+        with db() as conn:
+            rows = conn.execute(
+                "SELECT user_id, MAX(last_seen_at) FROM sessions "
+                "WHERE last_seen_at IS NOT NULL GROUP BY user_id").fetchall()
+    except Exception:
+        return []
+    now = datetime.now(timezone.utc)
+    recent = []
+    for uid, last_seen in rows:
+        last = _parse_iso(last_seen)
+        if last is None:
+            continue
+        if last.tzinfo is None:
+            last = last.replace(tzinfo=timezone.utc)
+        age = (now - last).total_seconds()
+        if age <= window:
+            recent.append((age, uid))
+    recent.sort()
+    return [uid for _age, uid in recent[:limit]]
+
+
+async def _est_warm_once(now: Optional[datetime] = None,
+                         sleep=asyncio.sleep) -> dict:
+    """One estimates-warm cycle (extracted for testing, like
+    _quote_warm_once). Outside a trading window there is nothing to
+    keep hot -- the first opener is served stale-while-revalidate
+    anyway -- so the cycle is a no-op. Payloads still fresh and users
+    with a refresh already in flight are skipped; the rest refresh
+    serially in small batches with a breather, mirroring the morning
+    warm's throttling. `sleep` is injectable for tests."""
+    now = now or datetime.now(CN_TZ)
+    if not _in_trading_window(now):
+        return {"warmed": 0, "skipped": 0, "users": 0}
+    warmed = skipped = 0
+    uids = _est_warm_uids()
+    for i, uid in enumerate(uids):
+        if i and i % _EST_WARM_BATCH == 0:
+            await sleep(_EST_WARM_BATCH_GAP_S)
+        if uid in _est_tasks:
+            skipped += 1
+            continue
+        hit = _est_cache.get(uid)
+        if hit is not None and time.time() - hit[0] <= _EST_TTL:
+            skipped += 1
+            continue
+        await _refresh_estimates(uid)
+        warmed += 1
+    return {"warmed": warmed, "skipped": skipped, "users": len(uids)}
+
+
+async def _est_warm_loop():
+    """Keep recently-active users' estimates payloads hot during
+    trading windows (~50s cadence), so a page open lands on a fresh
+    cache instead of a stale-while-revalidate bridge. Startup is never
+    blocked; errors are logged and skipped."""
+    await asyncio.sleep(15 + random.uniform(0, 5))
+    while True:
+        try:
+            res = await _est_warm_once()
+            _wstat("est_warm", last_run=time.time(),
+                   last_result=(f"warmed {res['warmed']} of {res['users']} "
+                                f"active users ({res['skipped']} skipped)"))
+        except Exception as e:
+            log_error("est-warm", repr(e))
+            _wstat("est_warm", last_run=time.time(),
+                   last_result=f"failed: {e!r}")
+            print(f"[est-warm] failed: {e!r}", flush=True)
+        interval = _EST_WARM_INTERVAL if _in_trading_window() else 300
+        _wstat("est_warm", next_run=time.time() + interval)
+        await asyncio.sleep(interval)
+
+
 async def _jittered(coro):
     """Stagger warm-loop upstream fetches with a random 0-0.3s delay so a
     whole watchlist's worth of requests doesn't burst at once (v1.4.0)."""
@@ -6000,15 +6093,17 @@ def set_category(item_id: int, body: CategoryBody, session: Optional[str] = Cook
 # Per-user cache of the computed estimates payload: a full recompute
 # fetches NAV + holdings + quotes for every fund and takes seconds, so
 # page opens serve the cached payload instantly. Fresh (<30s) ->
-# returned as-is; stale -> returned immediately while a deduped
-# background task recomputes; no entry -> computed synchronously. The
-# quote warmer also precomputes it every cycle, so even the first open
-# after a server start hits the cache.
+# returned as-is; stale -> returned immediately at any age
+# (stale-while-revalidate) while a deduped background task
+# recomputes; no entry -> computed synchronously. The quote warmer
+# also precomputes it every cycle, and the est warmer keeps
+# recently-active users' payloads hot in trading hours, so even the
+# first open after a server start hits the cache.
 _est_cache = {}   # uid -> (computed_at_epoch, payload dict)
 _est_tasks = {}   # uid -> asyncio.Task running _refresh_estimates
 _est_gen = {}     # uid -> mutation counter; stale computes don't overwrite
 _EST_TTL = 30
-_EST_STALE_MAX = 60  # past this age the request waits for the recompute
+_EST_STALE_MAX = 60  # holdings reads kick a background refresh past this age
 _EST_MAX_AGE = 600  # past this age a served payload is flagged _stale_cache (昨日缓存)
 
 
@@ -7557,28 +7652,28 @@ async def estimates(session: Optional[str] = Cookie(default=None)):
         age = time.time() - computed_at
         if age > _EST_TTL and uid not in _est_tasks:
             _est_tasks[uid] = asyncio.create_task(_refresh_estimates(uid))
-        if age > _EST_STALE_MAX:
-            # Too stale to show: wait for the recompute (started above,
-            # or already in flight) instead of serving minutes-old
-            # numbers. A failed refresh leaves the cache untouched, so
-            # the old payload is still the fallback below.
-            await _await_refresh(_est_tasks, uid)
-            fresh = _est_cache.get(uid)
-            if fresh is not None:
-                computed_at, payload = fresh
-                age = time.time() - computed_at
+        # Stale-while-revalidate: however old the cached payload is,
+        # it is served immediately -- the request never waits on the
+        # recompute (a failed refresh leaves the cache untouched, so
+        # the old payload remains the fallback). age_s tells the
+        # frontend how stale the paint is; it quietly re-pulls until
+        # the background refresh lands, and the est warmer keeps
+        # active users' payloads fresh in trading hours, so a stale
+        # serve is a seconds-long bridge, not the norm.
         # data_flow_ok is attached per response (never baked into the
         # cached payload) so the banner reflects the current judgement.
         # Same for _stale_cache: a payload older than _EST_MAX_AGE
         # (refreshes failing for 10 minutes) is served with the 昨日缓存
         # flag, reusing the banner + per-card tag.
         return {**payload, "data_flow_ok": _data_flow_ok(),
-                "_stale_cache": age > _EST_MAX_AGE}
+                "_stale_cache": age > _EST_MAX_AGE,
+                "age_s": int(age)}
     gen = _est_gen.get(uid, 0)
     payload = await _singleflight(f"est:{uid}", lambda: _compute_estimates(uid))
     if _est_gen.get(uid, 0) == gen:
         _est_cache[uid] = (time.time(), payload)
-    return {**payload, "data_flow_ok": _data_flow_ok(), "_stale_cache": False}
+    return {**payload, "data_flow_ok": _data_flow_ok(), "_stale_cache": False,
+            "age_s": 0}
 
 
 # Per-user cache of the computed curve series: a full recompute touches
@@ -7590,18 +7685,15 @@ _series_cache = {}   # uid -> (computed_at_epoch, series dict)
 _series_tasks = {}   # uid -> asyncio.Task running _refresh_series
 _series_gen = {}     # uid -> mutation counter; stale computes don't overwrite
 _SERIES_TTL = 60
-# A series older than this is too stale to show: the card already shows
-# the live estimate, so serving minutes-old points makes the two visibly
-# disagree (reported case: card +4.11% while the curve peaked at 2.44%).
-# Past this age the request waits for the recompute instead of returning
-# the old series; a failed refresh leaves the cache untouched, so the
-# old series is still the fallback. 120s, not minutes: the frontend polls
-# every ~60s, and a 60s-old series was observed live to sit 0.43pp away
-# from the card on a fast-moving fund — but the sparkline's last point
-# is overridden with the card value (sparkGeom) and cards now render
-# before curves, so mid-curve staleness is the only cost; the old 20s
-# TTL forced a full recompute (seconds of upstream calls) on nearly
-# every load. The wait only triggers past the 60s TTL.
+# Staleness bound kept from the pre-SWR policy (the tier-1 perf tests
+# pin it): past this age a series used to make the request wait for
+# the recompute, for fear of the curve visibly disagreeing with the
+# live card (reported case: card +4.11% while the curve peaked at
+# 2.44%). The handler now serves stale-while-revalidate like
+# /api/estimates -- the sparkline's last point is overridden with the
+# card value (sparkGeom) and cards render before curves, so only
+# mid-curve staleness is at stake, and only for the seconds the
+# background refresh takes.
 _SERIES_STALE_MAX = 120
 
 
@@ -7924,16 +8016,10 @@ async def history_today(session: Optional[str] = Cookie(default=None)):
         age = time.time() - computed_at
         if age > _SERIES_TTL and uid not in _series_tasks:
             _series_tasks[uid] = asyncio.create_task(_refresh_series(uid))
-        if age > _SERIES_STALE_MAX:
-            # Too stale to show: wait for the recompute (started above,
-            # or already in flight) instead of returning minutes-old
-            # points while the card shows the live estimate. A failed
-            # refresh leaves the cache untouched, so the old series is
-            # still the fallback below.
-            await _await_refresh(_series_tasks, uid)
-            fresh = _series_cache.get(uid)
-            if fresh is not None:
-                _, series = fresh
+        # Same stale-while-revalidate as /api/estimates: the cached
+        # series is served immediately however old it is; the
+        # background refresh above lands within seconds and the
+        # estimates catch-up re-pull picks the fresh series up.
         return {"series": series}
     gen = _series_gen.get(uid, 0)
     series = await _singleflight(f"series:{uid}", lambda: _compute_series(uid))
@@ -10425,6 +10511,7 @@ def admin_system_status(session: Optional[str] = Cookie(default=None)):
     workers = {
         "prewarm": pw,
         "quote_warm": _w("quote_warm"),
+        "est_warm": _w("est_warm"),
         "trends_warm": _w("trends_warm"),
         "rank_warm": _w("rank_warm"),
         "backup": bk,
