@@ -6,8 +6,8 @@ total_profit is valued off a TrueNAV estimate (nav_type == "estimate");
 official-only, and pending funds (which never use the estimate), leave
 it False. Frontend (tests/test_holdings_summary_display.js): the
 per-fund card's floating P&L row reuses the nav row's .fc-state estimate
-tag when nav_type == "estimate", and the total card shows it when
-profit_estimated. All DB writes go to a temp file (app.DB_PATH patched
+tag when nav_type == "estimate" (the summary card's tag was
+removed 2026-12-11; the backend field stays). All DB writes go to a temp file (app.DB_PATH patched
 in setUp); the real fund.db is never touched. Upstream helpers are
 stubbed in setUp (no network in tests).
 """

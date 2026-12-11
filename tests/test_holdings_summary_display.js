@@ -1,14 +1,14 @@
 // Holdings summary card display (2026-12-03):
 // - total card: reference layout (Tristan's original screenshot):
 //   two columns, two rows — line 1 left 总资产 + "N只 · X涨Y跌[Z平]",
-//   line 1 right 浮动盈亏 + %; line 2 left amount, line 2 right
-//   当日盈亏 + %. P&L % after the money (no parens, signed,
-//   fund-card format); bottom grid gone. Gaps are 8px so the two
+//   line 1 right 浮动盈亏 amount; line 2 left amount, line 2 right
+//   当日盈亏 amount. No % and no 估算 tag anywhere in the summary
+//   card (Tristan 2026-12-11); bottom grid gone. Gaps are 8px so the two
 //   columns fit the 342px inner width at 390px (12px gaps wrapped
 //   the side below on the real phone).
 // - per-category detail blocks inside the total card: one two-column
 //   block per category (name + count split in the label row, MV below;
-//   P&L + % right). Everything 12px except % at 11px (2026-12-03:
+//   P&L amounts right, no %). Everything 12px (2026-12-03:
 //   label drops the 总, sizes unified, rows vertically centered).
 // - category sections: no summary block at all (title + fund cards
 //   only); the per-category figures live in the total card's detail
@@ -67,8 +67,8 @@ const totalCss = html.match(/\.hold-sum-total \{[^}]*\}/);
 assert(totalCss && totalCss[0].includes("font-size: 12px"), ".hold-sum-total must be 12px, same as everything else");
 const sideBCss = html.match(/\.hold-sum-side \.hold-sum-row b \{[^}]*\}/);
 assert(sideBCss && sideBCss[0].includes("font-size: 12px"), ".hold-sum-side P&L money must be 12px");
-const pctCss = html.match(/\.hold-sum-side \.hold-sum-row b \.pct \{[^}]*\}/);
-assert(pctCss && pctCss[0].includes("font-size: 11px"), ".pct inside hold-sum P&L rows must be 11px, one step below money");
+assert(!/\.hold-sum-side \.hold-sum-row b \.pct/.test(html),
+  "summary card shows no %, its .pct CSS must be gone");
 
 // -- helpers ------------------------------------------------------------
 // same formatters as the page (copied verbatim from index.html)
@@ -99,8 +99,9 @@ const catB = { group_name: "激进", market_value: 50000, profit: 1000, profit_r
 const catsHtml = holdSumCatsHtml([catA, catB]);
 assert(catsHtml.startsWith('<div class="hold-sum-cats">'), "cats must be wrapped in .hold-sum-cats");
 assert(catsHtml.includes("稳健理财") && catsHtml.includes("¥90,337.61"), "cat block must show name + MV");
-assert(catsHtml.includes("浮动盈亏") && catsHtml.includes("-¥19,885.18") && catsHtml.includes("-18.04%"), "cat block must show profit + %");
-assert(catsHtml.includes("+¥44.40") && catsHtml.includes("+0.05%"), "cat block must show day profit + %");
+assert(catsHtml.includes("浮动盈亏") && catsHtml.includes("-¥19,885.18"), "cat block must show profit amount");
+assert(catsHtml.includes("+¥44.40"), "cat block must show day profit amount");
+assert(!catsHtml.includes("%"), "cat block must not show any % (2026-12-11)");
 assert(catsHtml.includes("4只") && catsHtml.includes("2涨") && catsHtml.includes("2跌"), "cat blocks must show the count split");
 assert(catsHtml.includes('<div class="hold-sum-label-row"><div class="hold-sum-label">稳健理财</div><div class="hold-sum-count">'), "cat count must sit in the label row");
 assert(catsHtml.includes("0涨") && catsHtml.includes("0跌") && catsHtml.includes("2平"),
@@ -128,7 +129,8 @@ const catNoNav = { group_name: "断档", market_value: null, profit: null, profi
 assert(holdSumCatsHtml([catNoNav]).includes("估值暂不可用"), "unvalued non-pending category must say 估值暂不可用");
 assert(!holdSumCatsHtml([catNoNav]).includes("净值缺失"), "unvalued non-pending category must not claim missing NAV");
 
-// -- 估算 tag on the per-fund card + total card (2026-12-04, rule A) ---
+// -- 估算 tag on the per-fund card only (2026-12-04 rule A; the
+// summary card's tag was removed 2026-12-11) ---
 // single card: 浮动盈亏 row reuses the nav row's .fc-state 估算 tag
 // (same class, no new style); official NAV shows no tag anywhere.
 const estFund = { fund_name: "基金一", fund_code: "000001", group_name: "指数", holding_days: 10, dividend_mode: "reinvest", market_value: 40000, profit: -10000, profit_rate: -20, day_profit: -100, total_shares: "1000", total_cost: 50000, nav: 40, nav_type: "estimate", nav_date: "2026-12-04", shares_pending: false };
@@ -141,13 +143,17 @@ assert(profitRow.includes('<span class="fc-state">估算</span>'),
 assert(profitRow.includes("-20.00%"), "estimate card 浮动盈亏 row must still show %");
 const offHtml = holdCardHtml({ ...estFund, nav_type: "official" });
 assert(!offHtml.includes("估算"), "official card must not carry the 估算 tag");
-// total card: tagged iff summary.profit_estimated; the tag reuses
-// .fc-state, scoped into the total card (plain .card, not .fund-card).
-assert(html.includes(`s.profit_estimated ? ' <span class="fc-state">估算</span>'`),
-  "total card must tag 浮动盈亏 when summary.profit_estimated");
-const sumFcStateCss = html.match(/\.hold-sum-side \.hold-sum-row b \.fc-state \{[^}]*\}/);
-assert(sumFcStateCss && sumFcStateCss[0].includes("font-size: 11px") && sumFcStateCss[0].includes("color: var(--text-muted)"),
-  "total card .fc-state must reuse the fund-card tag style (11px muted)");
+// summary card: no 估算 tag and no % on either total row
+// (Tristan 2026-12-11); backend fields stay, frontend just
+// does not render them.
+assert(html.includes('$("hold-sum-profit").innerHTML = fmtYuanSigned(s.total_profit);'),
+  "total 浮动盈亏 must render the amount only");
+assert(html.includes('$("hold-sum-day").innerHTML = fmtYuanSigned(s.total_day_profit);'),
+  "total 当日盈亏 must render the amount only");
+assert(!html.includes("s.profit_estimated"),
+  "summary card must not render the 估算 tag any more");
+assert(!/\.hold-sum-side \.hold-sum-row b \.fc-state/.test(html),
+  "summary-scoped .fc-state CSS must be gone with the tag");
 
 
 // -- 390px width budget -------------------------------------------------
@@ -170,28 +176,22 @@ const INNER = 342;
 // total card, two columns two rows (reference layout): left column is
 // the wider of the amount (12px) and the label row (label 12px + gap 8
 // + count 12px); right side is the longest P&L row (label 12px +
-// gap 8 + money 12px + % 11px); columns separated by gap 8.
+// gap 8 + money 12px); columns separated by gap 8.
 const labelRow = w("总资产", 12) + 8 + w("9只 · 3涨6跌", 12);
 const left = Math.max(w("¥153,974.71", 12), labelRow);
-const rightRowNoTag = w("浮动盈亏", 12) + 8 + w("-¥43,394.71", 12) + w(" ", 12) + w("-21.99%", 11);
-const rightRow = rightRowNoTag + 4 + w("估算", 11); // + 估算 tag when any fund is estimate-valued
+const rightRow = w("浮动盈亏", 12) + 8 + w("-¥43,394.71", 12);
 assert(left + 8 + rightRow <= INNER,
   `total row overflows at 390px: ${left + 8 + rightRow}`);
 assert(labelRow <= INNER, "label row overflows");
 // with a flat fund the count grows by one segment; still must fit
+// (no % / 估算 tag since 2026-12-11, so no wrap corner any more)
 const labelRowFlat = w("总资产", 12) + 8 + w("9只 · 3涨5跌1平", 12);
-assert(Math.max(w("¥153,974.71", 12), labelRowFlat) + 8 + rightRowNoTag <= INNER,
+assert(Math.max(w("¥153,974.71", 12), labelRowFlat) + 8 + rightRow <= INNER,
   "total row with a flat fund overflows at 390px");
-// 估算 tag + flat fund: 343.2 vs INNER 342 in this conservative
-// model, so the side wraps below (4 rows) instead of squeezing;
-// same graceful flex-wrap as the pre-existing flat corner, no
-// clipping — each column still fits alone.
-assert(Math.max(Math.max(w("¥153,974.71", 12), labelRowFlat), rightRow) <= INNER,
-  "total columns must fit alone when the 估算 tag wraps the side below");
 // category block: label row (name + count) / MV left, longest P&L row right
 const catLabelRow = w("稳健理财", 12) + 8 + w("4只 · 2涨2跌", 12);
 const catLeft = Math.max(catLabelRow, w("¥90,337.61", 12));
-const catRight = w("浮动盈亏", 12) + 8 + w("-¥19,885.18", 12) + w(" ", 12) + w("-18.04%", 11);
+const catRight = w("浮动盈亏", 12) + 8 + w("-¥19,885.18", 12);
 assert(catLabelRow <= INNER, "cat label row overflows");
 assert(catLeft + 8 + catRight <= INNER,
   `category block overflows at 390px: ${catLeft + 8 + catRight}`);
