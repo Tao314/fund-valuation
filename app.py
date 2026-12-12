@@ -9,6 +9,7 @@ All upstream calls go through the backend with global caches.
 import asyncio
 import gzip
 import hashlib
+import io
 import ipaddress
 import hmac
 import json
@@ -24,6 +25,7 @@ import sqlite3
 import threading
 import time
 import unicodedata
+import zipfile
 from email.message import EmailMessage
 from contextlib import asynccontextmanager, contextmanager
 from typing import Optional
@@ -48,7 +50,7 @@ for _k in ("NO_PROXY", "no_proxy"):
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = BASE_DIR / "fund.db"
 STATIC_DIR = BASE_DIR / "static"
-APP_VERSION = "v3.4.0"  # keep in sync with the footer in static/index.html
+APP_VERSION = "v3.5.0"  # keep in sync with the footer in static/index.html
 
 # --- Email verification codes (v1.4.0, feature-flagged in v1.4.0) ---
 # EMAIL_AUTH=1 enables email-code registration / reset / bind. Default OFF:
@@ -138,7 +140,8 @@ async def lifespan(_app):
              asyncio.create_task(_beta_loop()),
              asyncio.create_task(_prewarm_loop()),
              asyncio.create_task(_market_cn_refresh_loop()),
-             asyncio.create_task(_est_warm_loop())]
+             asyncio.create_task(_est_warm_loop()),
+             asyncio.create_task(_etf_flow_loop())]
     try:
         yield
     finally:
@@ -379,6 +382,29 @@ def init_db():
         "id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL, "
         "purpose TEXT NOT NULL, sent_at REAL NOT NULL)"
     )
+    # 宽基资金 etf-flow (decision layer, 2026-12-12): raw daily shares/NAV
+    # for the fixed 20-ETF basket, CSI300 closes, rebuilt daily aggregates
+    # (net flow / F5 / percentile / A′-D state), and the 5-min cumulative
+    # turnover baseline for the same-progress multiple. See the etf-flow
+    # section below for sources and schedule.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS etf_flow_daily("
+        "date TEXT NOT NULL, code TEXT NOT NULL, shares REAL, nav REAL, "
+        "name TEXT, PRIMARY KEY(date, code))")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS etf_flow_index("
+        "date TEXT PRIMARY KEY, hs300_close REAL NOT NULL)")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS etf_flow_agg("
+        "date TEXT PRIMARY KEY, coverage INTEGER NOT NULL, "
+        "complete INTEGER NOT NULL, net_flow REAL, top_code TEXT, "
+        "top_name TEXT, top_flow REAL, aum REAL, f5 REAL, f5_pct REAL, "
+        "hs300_5d REAL, hs300_20d REAL, state TEXT, tail_ratio REAL, "
+        "day_amount REAL, updated_at REAL NOT NULL)")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS etf_flow_minute("
+        "date TEXT NOT NULL, bucket TEXT NOT NULL, cum_amount REAL NOT NULL, "
+        "PRIMARY KEY(date, bucket))")
     # Login log table (added 2026-11-20, v1.2.0)
     conn.execute(
         "CREATE TABLE IF NOT EXISTS login_log("
@@ -2064,6 +2090,12 @@ _SOURCE_CATALOG = [
      "A股实时行情（新浪失败时兜底，仅A股）", "兜底"),
     ("fuyao_industry", "同花顺行业配置", "同花顺",
      "基金行业配置（东财 F10 行业失败时兜底，基金层面口径）", "兜底"),
+    ("sse_shares", "上交所ETF份额", "上海证券交易所",
+     "宽基资金：沪市 ETF 每日基金份额（官方规模披露）", "主源"),
+    ("szse_shares", "深交所ETF份额", "深圳证券交易所",
+     "宽基资金：深市 ETF 每日基金份额（官方规模披露 xlsx）", "主源"),
+    ("sina_kline", "新浪K线", "新浪",
+     "宽基资金：沪深300日线收盘 + ETF 5分钟成交（尾盘占比/同进度倍数）", "主源"),
 ]
 _SOURCE_KEYS = [c[0] for c in _SOURCE_CATALOG]
 # Data-type groups for the 数据接口 page (v1.4.7): each group shows its
@@ -2075,6 +2107,7 @@ _SOURCE_GROUPS = [
     ("分时曲线", ["em_trends", "yahoo_trends", "tencent"]),
     ("股票行情", ["sina", "em_ulist", "twse", "yahoo_quotes", "fuyao_snapshot"]),
     ("股票日线", ["em_kline", "em_kline_his", "fuyao_kline"]),
+    ("宽基资金", ["sse_shares", "szse_shares", "sina_kline"]),
     ("基金搜索", ["em_search"]),
     ("排行榜", ["em_rank", "em_sector_flow"]),
     ("行业板块", ["em_f10", "fuyao_industry"]),
@@ -2146,6 +2179,12 @@ def _classify_source(url: str) -> str:
         return "overseas_holdings"
     if "openapi.twse.com.tw" in u or "www.tpex.org.tw/openapi" in u:
         return "twse"
+    if "query.sse.com.cn" in u:
+        return "sse_shares"
+    if "szse.cn/api/report" in u:
+        return "szse_shares"
+    if "quotes.sina.cn" in u:
+        return "sina_kline"
     return "other"
 
 
@@ -2388,6 +2427,21 @@ def _validate_upstream_payload(url: str, resp, now: Optional[datetime] = None):
             if data.get("Code") != "1" or not isinstance(data.get("Data"), list):
                 return False, _EMPTY_PAYLOAD_ERR
             return True, None
+        if key == "sse_shares":
+            data = _resp_json(resp)
+            if data is _JSON_INVALID or not isinstance(data, dict):
+                return False, _BAD_JSON_ERR
+            if isinstance(data.get("result"), list):
+                return True, None  # empty list = that date not published yet
+            return False, _EMPTY_PAYLOAD_ERR
+        if key == "szse_shares":
+            if body[:2] == b"PK":  # xlsx zip
+                return True, None
+            return False, _BAD_JSON_ERR
+        if key == "sina_kline":
+            if "=(" in text and "(null)" not in text:
+                return True, None
+            return False, _EMPTY_PAYLOAD_ERR
         # em_jbgk / ipapi / other: the page may legitimately lack the
         # field being looked for; any non-empty body means it answered.
         return True, None
@@ -5634,6 +5688,522 @@ async def _est_warm_loop():
         interval = _EST_WARM_INTERVAL if _in_trading_window() else 300
         _wstat("est_warm", next_run=time.time() + interval)
         await asyncio.sleep(interval)
+
+
+# ------------------------------------------------- 宽基资金 etf-flow（决策层一期）
+# Broad-based ETF money flow for the market page evidence card: daily net
+# subscription of a fixed 20-ETF basket, F5 (5-day net flow / basket size
+# at window start) and its 250-day rolling percentile, CSI300 5d/20d legs,
+# and the A′/D state (model v0.6, backtested offline; definitions fixed).
+# Sources (no Eastmoney push2/push2his — rate-limited):
+#   shares  SSE query.sse.com.cn commonQuery (ETF规模, TOT_VOL in 万份)
+#           SZSE www.szse.cn ShowReport xlsx (基金规模日频, 份)
+#   NAV     Eastmoney lsjz (same source as fetch_nav)
+#   CSI300  Sina daily kline (quotes.sina.cn getKLineData scale=240)
+#   minutes Sina 5-min kline (scale=5, datalen=1023 ≈ 22 trading days,
+#           so the same-progress baseline backfills on first run)
+# Pipeline runs 08:30 / 18:30 / 21:00 Beijing (SZSE shares sometimes only
+# complete next morning), idempotent upserts, trailing-14-day gap fill.
+# A day under 20/20 coverage is stored incomplete and produces NO flow/F5
+# numbers (missing stays missing — never padded). History ships as
+# data/etf_flow_seed.json (2022-12-01..2026-12-11, tools/
+# make_etf_flow_seed.py) and imports on first pipeline run.
+ETF_FLOW_SH = ["510300", "510310", "510330", "510050", "510180", "510500",
+               "512500", "512100", "560010", "588000", "588080", "510100",
+               "515800", "560050"]
+ETF_FLOW_SZ = ["159919", "159845", "159629", "159915", "159977", "159901"]
+ETF_FLOW_CODES = ETF_FLOW_SH + ETF_FLOW_SZ
+ETF_FLOW_SEED_PATH = BASE_DIR / "data" / "etf_flow_seed.json"
+ETF_FLOW_SLOTS = ((8, 30), (18, 30), (21, 0))  # Beijing pipeline runs
+_ETF_FLOW_SP_CACHE = {"at": 0.0, "today": None, "cum": None}  # same-progress
+
+
+def _etf_flow_import_seed(conn) -> int:
+    """Import the bundled history seed (INSERT OR IGNORE: idempotent, a
+    hand-corrected or pipeline-fetched row is never overwritten)."""
+    if not ETF_FLOW_SEED_PATH.exists():
+        return 0
+    with open(ETF_FLOW_SEED_PATH, encoding="utf-8") as f:
+        seed = json.load(f)
+    dates, names = seed["dates"], seed.get("names") or {}
+    rows = []
+    for code in seed["codes"]:
+        shares, nav = seed["shares"][code], seed["nav"][code]
+        rows.extend((dates[i], code, shares[i], nav[i], names.get(code))
+                    for i in range(len(dates)))
+    before = conn.total_changes
+    conn.executemany(
+        "INSERT OR IGNORE INTO etf_flow_daily(date, code, shares, nav, name)"
+        " VALUES(?,?,?,?,?)", rows)
+    conn.executemany(
+        "INSERT OR IGNORE INTO etf_flow_index(date, hs300_close) VALUES(?,?)",
+        list(zip(seed["hs300_dates"], seed["hs300_close"])))
+    return conn.total_changes - before
+
+
+def _etf_flow_adj_delta(shares, shares_prev, nav, nav_prev):
+    """Share change with 份额折算 (split) correction: a split rescales the
+    share count and NAV inversely with zero money flow, so the raw delta
+    would fake a huge subscription/redemption. Detection mirrors the
+    offline backtest exactly (production F5 must equal backtested F5):
+    share ratio moves >15% while NAV ratio moves inversely (or >22%
+    against it) -> restate prev shares in today's units."""
+    sr = shares / shares_prev
+    nr = nav / nav_prev
+    inv = nav_prev / nav
+    if abs(sr - 1) > 0.15 and (abs(sr - inv) / inv < 0.08
+                               or (abs(nr - 1) > 0.22 and (sr - 1) * (nr - 1) < 0)):
+        return shares - shares_prev * inv
+    return shares - shares_prev
+
+
+def _etf_flow_state(f5_pct, hs300_5d, hs300_20d) -> str:
+    """A′ bottom signal / D top warning / none (model v0.6). A′ wins if
+    both somehow fire the same day."""
+    if f5_pct is None or f5_pct < 90:
+        return "none"
+    if hs300_5d is not None and hs300_5d <= -0.03:
+        return "a_prime"
+    if hs300_20d is not None and hs300_20d >= 0.08:
+        return "d_warn"
+    return "none"
+
+
+def _etf_flow_recompute(conn) -> int:
+    """Rebuild etf_flow_agg from raw daily/index/minute tables. Full
+    rebuild (~1000 days x 20 codes) is cheap and keeps F5/percentile
+    correct after any backfill. Returns the number of agg rows."""
+    raw = {}
+    for r in conn.execute(
+            "SELECT date, code, shares, nav, name FROM etf_flow_daily"):
+        raw.setdefault(r["date"], {})[r["code"]] = r
+    index = {r["date"]: r["hs300_close"] for r in conn.execute(
+        "SELECT date, hs300_close FROM etf_flow_index")}
+    minute = {}
+    for r in conn.execute(
+            "SELECT date, bucket, cum_amount FROM etf_flow_minute"):
+        minute.setdefault(r["date"], {})[r["bucket"]] = r["cum_amount"]
+    dates = sorted(raw)
+    flow, aum, top, coverage = {}, {}, {}, {}
+    for i, d in enumerate(dates):
+        day = raw[d]
+        have = [c for c in ETF_FLOW_CODES
+                if c in day and day[c]["shares"] is not None
+                and day[c]["nav"] is not None]
+        coverage[d] = len(have)
+        if len(have) < len(ETF_FLOW_CODES):
+            continue
+        aum[d] = sum(day[c]["shares"] * day[c]["nav"] for c in ETF_FLOW_CODES)
+        if i == 0:
+            continue
+        prev = raw[dates[i - 1]]
+        if coverage[dates[i - 1]] < len(ETF_FLOW_CODES):
+            continue
+        per_code = {}
+        for c in ETF_FLOW_CODES:
+            delta = _etf_flow_adj_delta(day[c]["shares"], prev[c]["shares"],
+                                        day[c]["nav"], prev[c]["nav"])
+            per_code[c] = delta * day[c]["nav"]
+        flow[d] = sum(per_code.values())
+        tc = max(per_code, key=lambda c: per_code[c])
+        top[d] = (tc, day[tc]["name"], per_code[tc])
+    f5 = {}
+    for i, d in enumerate(dates):
+        if i < 5:
+            continue
+        win = dates[i - 4:i + 1]
+        if all(w in flow for w in win) and dates[i - 5] in aum:
+            f5[d] = sum(flow[w] for w in win) / aum[dates[i - 5]]
+    f5_dates = [d for d in dates if d in f5]
+    rows = []
+    now = time.time()
+    for i, d in enumerate(dates):
+        complete = 1 if d in flow else 0
+        pct = None
+        if d in f5:
+            j = f5_dates.index(d)
+            if j >= 249:
+                window = [f5[x] for x in f5_dates[j - 249:j + 1]]
+                pct = 100.0 * sum(1 for v in window if v <= f5[d]) / 250
+        def _leg(n):
+            if i < n or d not in index or dates[i - n] not in index:
+                return None
+            return index[d] / index[dates[i - n]] - 1
+        hs5, hs20 = _leg(5), _leg(20)
+        mins = minute.get(d) or {}
+        day_amount = mins.get("15:00")
+        tail = None
+        if day_amount and "14:30" in mins:
+            tail = (day_amount - mins["14:30"]) / day_amount
+        tc, tname, tflow = top.get(d, (None, None, None))
+        rows.append((
+            d, coverage[d], complete,
+            flow.get(d), tc, tname, tflow, aum.get(d),
+            f5.get(d), pct, hs5, hs20,
+            _etf_flow_state(pct, hs5, hs20) if complete else None,
+            tail, day_amount, now))
+    conn.execute("DELETE FROM etf_flow_agg")
+    conn.executemany(
+        "INSERT INTO etf_flow_agg(date, coverage, complete, net_flow,"
+        " top_code, top_name, top_flow, aum, f5, f5_pct, hs300_5d,"
+        " hs300_20d, state, tail_ratio, day_amount, updated_at)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+    return len(rows)
+
+
+def _etf_flow_parse_sse(payload) -> dict:
+    """SSE commonQuery JSON -> {code: (shares, name)}; TOT_VOL is 万份.
+    An unpublished date returns an empty result list."""
+    out = {}
+    for row in (payload or {}).get("result") or []:
+        code = str(row.get("SEC_CODE") or "").strip()
+        if code in ETF_FLOW_SH:
+            try:
+                out[code] = (float(row["TOT_VOL"]) * 10000,
+                             str(row.get("SEC_NAME") or "").strip() or None)
+            except (TypeError, ValueError):
+                pass
+    return out
+
+
+def _etf_flow_parse_szse_xlsx(content: bytes) -> dict:
+    """SZSE ShowReport xlsx (inline strings) -> {date: {code: (shares,
+    name)}}. Stdlib zip/XML only — no openpyxl in production deps."""
+    import xml.etree.ElementTree as ET
+    ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    with zipfile.ZipFile(io.BytesIO(content)) as z:
+        root = ET.fromstring(z.read("xl/worksheets/sheet1.xml"))
+    out = {}
+    for row in root.iter(ns + "row"):
+        cells = []
+        for c in row.findall(ns + "c"):
+            t = c.find(ns + "is/" + ns + "t")
+            if t is None:
+                t = c.find(ns + "v")
+            cells.append((t.text or "").strip() if t is not None else "")
+        if len(cells) < 4:
+            continue
+        d, code, name, shares = cells[0], cells[1], cells[2], cells[3]
+        if code in ETF_FLOW_SZ and re.fullmatch(r"\d{4}-\d{2}-\d{2}", d):
+            try:
+                out.setdefault(d, {})[code] = (
+                    float(shares.replace(",", "")), name or None)
+            except ValueError:
+                pass
+    return out
+
+
+def _etf_flow_parse_sina_kline(text: str) -> list:
+    """Sina getKLineData JSONP -> list of bar dicts ([] on null/empty)."""
+    m = re.search(r"=\((\[.*\])\);?\s*$", (text or "").strip(), re.S)
+    if not m:
+        return []
+    try:
+        return json.loads(m.group(1))
+    except ValueError:
+        return []
+
+
+async def _etf_flow_fetch_sse(day: str) -> dict:
+    url = ("https://query.sse.com.cn/commonQuery.do?isPagination=true"
+           "&pageHelp.pageSize=10000&pageHelp.pageNo=1&pageHelp.beginPage=1"
+           "&pageHelp.cacheSize=1&pageHelp.endPage=1"
+           "&sqlId=COMMON_SSE_ZQPZ_ETFZL_XXPL_ETFGM_SEARCH_L"
+           f"&STAT_DATE={day}")
+    resp = await upstream_get(url, referer="https://www.sse.com.cn/",
+                              timeout=20)
+    return _etf_flow_parse_sse(resp.json())
+
+
+async def _etf_flow_fetch_szse(start: str, end: str) -> dict:
+    url = ("https://www.szse.cn/api/report/ShowReport?SHOWTYPE=xlsx"
+           "&CATALOGID=scsj_fund_jjgm&TABKEY=tab1"
+           f"&txtStart={start}&txtEnd={end}&jjlb=ETF&random=0.42")
+    resp = await upstream_get(
+        url, referer="https://www.szse.cn/market/fund/volume/etf/index.html",
+        timeout=30)
+    return _etf_flow_parse_szse_xlsx(resp.content)
+
+
+async def _etf_flow_fetch_nav(code: str) -> dict:
+    """{date: dwjz} for recent days via Eastmoney lsjz (fetch_nav's
+    source, wider page); fetch_nav (with fuyao fallback) as backstop
+    for the latest print."""
+    try:
+        resp = await upstream_get(
+            "https://api.fund.eastmoney.com/f10/lsjz"
+            f"?fundCode={code}&pageIndex=1&pageSize=15",
+            referer=f"https://fund.eastmoney.com/f10/jjjz_{code}.html")
+        items = resp.json()["Data"]["LSJZList"]
+        return {it["FSRQ"]: float(it["DWJZ"]) for it in items if it.get("DWJZ")}
+    except Exception:
+        nav = await fetch_nav(code)
+        out = {}
+        if nav.get("nav_date") and nav.get("dwjz"):
+            out[nav["nav_date"]] = float(nav["dwjz"])
+        if nav.get("prev_nav_date") and nav.get("prev_dwjz"):
+            out[nav["prev_nav_date"]] = float(nav["prev_dwjz"])
+        return out
+
+
+async def _etf_flow_fetch_hs300() -> dict:
+    url = ("https://quotes.sina.cn/cn/api/jsonp_v2.php/var%20_x=/"
+           "CN_MarketDataService.getKLineData?symbol=sh000300&scale=240"
+           "&ma=no&datalen=30")
+    resp = await upstream_get(url, referer="https://finance.sina.com.cn/",
+                              timeout=20)
+    return {b["day"][:10]: float(b["close"])
+            for b in _etf_flow_parse_sina_kline(resp.text)}
+
+
+async def _etf_flow_fetch_minutes(code: str) -> list:
+    """5-min bars [(date, 'HH:MM', amount)] for one ETF, ~22 trading
+    days deep (Sina datalen cap 1023)."""
+    sym = ("sh" if code in ETF_FLOW_SH else "sz") + code
+    url = ("https://quotes.sina.cn/cn/api/jsonp_v2.php/var%20_x=/"
+           f"CN_MarketDataService.getKLineData?symbol={sym}&scale=5"
+           "&ma=no&datalen=1023")
+    resp = await upstream_get(url, referer="https://finance.sina.com.cn/",
+                              timeout=20)
+    out = []
+    for b in _etf_flow_parse_sina_kline(resp.text):
+        day = str(b.get("day") or "")
+        if len(day) >= 16:
+            out.append((day[:10], day[11:16], float(b.get("amount") or 0)))
+    return out
+
+
+def _etf_flow_basket_cum(per_code: dict) -> dict:
+    """{code: [(date, bucket, amount)]} -> {date: {bucket: cum_amount}}
+    for days where every code has a near-full session (>=40 of 48
+    buckets); a code missing a bucket carries its last cumulative."""
+    by_day = {}
+    for code, bars in per_code.items():
+        days = {}
+        for d, bucket, amount in bars:
+            days.setdefault(d, {})[bucket] = amount
+        for d, buckets in days.items():
+            if len(buckets) >= 40:
+                by_day.setdefault(d, {})[code] = buckets
+    out = {}
+    for d, codes in by_day.items():
+        if len(codes) < len(ETF_FLOW_CODES):
+            continue
+        buckets = sorted({b for cb in codes.values() for b in cb})
+        cum = {c: 0.0 for c in codes}
+        curve = {}
+        for bucket in buckets:
+            for c, cb in codes.items():
+                cum[c] += cb.get(bucket, 0.0)
+            curve[bucket] = sum(cum.values())
+        out[d] = curve
+    return out
+
+
+def _etf_flow_upsert_daily(conn, day, code, shares=None, nav=None, name=None):
+    conn.execute(
+        "INSERT INTO etf_flow_daily(date, code, shares, nav, name)"
+        " VALUES(?,?,?,?,?)"
+        " ON CONFLICT(date, code) DO UPDATE SET"
+        " shares=COALESCE(excluded.shares, shares),"
+        " nav=COALESCE(excluded.nav, nav),"
+        " name=COALESCE(excluded.name, name)",
+        (day, code, shares, nav, name))
+
+
+async def _etf_flow_once(now: Optional[datetime] = None) -> dict:
+    """One pipeline run: seed if empty, gap-fill the trailing 14 days,
+    refresh minute baseline, rebuild aggregates. Errors per source are
+    logged and skipped — a partial day stays incomplete, never padded."""
+    now = now or datetime.now(CN_TZ)
+    today = now.date()
+    with db() as conn:
+        empty = conn.execute(
+            "SELECT COUNT(*) AS n FROM etf_flow_daily").fetchone()["n"] == 0
+        seeded = _etf_flow_import_seed(conn) if empty else 0
+        have = {(r["date"], r["code"]) for r in conn.execute(
+            "SELECT date, code FROM etf_flow_daily"
+            " WHERE shares IS NOT NULL AND nav IS NOT NULL")}
+    want = []
+    for back in range(14, -1, -1):
+        d = today - timedelta(days=back)
+        if _is_cn_trading_day(d):
+            want.append(d.isoformat())
+    missing = [d for d in want
+               if sum(1 for c in ETF_FLOW_CODES if (d, c) in have)
+               < len(ETF_FLOW_CODES)]
+    fetched = {"sse": 0, "szse": 0, "nav": 0}
+    if missing:
+        for d in missing:
+            try:
+                got = await _etf_flow_fetch_sse(d)
+                with db() as conn:
+                    for code, (shares, name) in got.items():
+                        _etf_flow_upsert_daily(conn, d, code,
+                                               shares=shares, name=name)
+                fetched["sse"] += len(got)
+            except Exception as e:
+                log_error("etf-flow", f"sse {d}: {e!r}")
+            await asyncio.sleep(0.3)
+        try:
+            got = await _etf_flow_fetch_szse(missing[0], missing[-1])
+            with db() as conn:
+                for d, codes in got.items():
+                    if d in missing:
+                        for code, (shares, name) in codes.items():
+                            _etf_flow_upsert_daily(conn, d, code,
+                                                   shares=shares, name=name)
+                            fetched["szse"] += 1
+        except Exception as e:
+            log_error("etf-flow", f"szse: {e!r}")
+        for code in ETF_FLOW_CODES:
+            if all((d, code) in have for d in missing):
+                continue
+            try:
+                navs = await _etf_flow_fetch_nav(code)
+                with db() as conn:
+                    for d, nav in navs.items():
+                        if d in missing:
+                            _etf_flow_upsert_daily(conn, d, code, nav=nav)
+                            fetched["nav"] += 1
+            except Exception as e:
+                log_error("etf-flow", f"nav {code}: {e!r}")
+            await asyncio.sleep(0.2)
+    try:
+        closes = await _etf_flow_fetch_hs300()
+        with db() as conn:
+            conn.executemany(
+                "INSERT INTO etf_flow_index(date, hs300_close) VALUES(?,?)"
+                " ON CONFLICT(date) DO UPDATE SET"
+                " hs300_close=excluded.hs300_close",
+                list(closes.items()))
+    except Exception as e:
+        log_error("etf-flow", f"hs300: {e!r}")
+    async def _minutes_or_none(code):
+        try:
+            return code, await _etf_flow_fetch_minutes(code)
+        except Exception as e:
+            log_error("etf-flow", f"minutes {code}: {e!r}")
+            return code, None
+    per_code = {c: bars for c, bars in await asyncio.gather(
+        *(_minutes_or_none(c) for c in ETF_FLOW_CODES)) if bars}
+    curves = _etf_flow_basket_cum(per_code) if len(per_code) == 20 else {}
+    with db() as conn:
+        for d, curve in curves.items():
+            conn.executemany(
+                "INSERT INTO etf_flow_minute(date, bucket, cum_amount)"
+                " VALUES(?,?,?) ON CONFLICT(date, bucket) DO UPDATE SET"
+                " cum_amount=excluded.cum_amount",
+                [(d, b, v) for b, v in curve.items()])
+        _etf_flow_recompute(conn)
+        latest = conn.execute(
+            "SELECT date, coverage, complete, state FROM etf_flow_agg"
+            " ORDER BY date DESC LIMIT 1").fetchone()
+    return {"seeded": seeded, "missing": missing, "fetched": fetched,
+            "minute_days": len(curves),
+            "latest": dict(latest) if latest else None}
+
+
+def _etf_flow_next_slot(now: datetime) -> datetime:
+    for h, m in ETF_FLOW_SLOTS:
+        slot = now.replace(hour=h, minute=m, second=0, microsecond=0)
+        if slot > now:
+            return slot
+    h, m = ETF_FLOW_SLOTS[0]
+    return (now + timedelta(days=1)).replace(
+        hour=h, minute=m, second=0, microsecond=0)
+
+
+async def _etf_flow_loop():
+    """宽基资金 pipeline: catch-up run shortly after startup (seed
+    import + gap fill + minute baseline backfill), then 08:30/18:30/
+    21:00 Beijing. Startup never blocks; errors logged and skipped."""
+    await asyncio.sleep(20 + random.uniform(0, 5))
+    while True:
+        try:
+            res = await _etf_flow_once()
+            latest = res["latest"] or {}
+            _wstat("etf_flow", last_run=time.time(),
+                   last_result=(f"{latest.get('date')} coverage "
+                                f"{latest.get('coverage')}/20 state "
+                                f"{latest.get('state')}"))
+        except Exception as e:
+            log_error("etf-flow", repr(e))
+            _wstat("etf_flow", last_run=time.time(),
+                   last_result=f"failed: {e!r}")
+            print(f"[etf-flow] failed: {e!r}", flush=True)
+        nxt = _etf_flow_next_slot(datetime.now(CN_TZ))
+        _wstat("etf_flow", next_run=nxt.timestamp())
+        await asyncio.sleep(max(30.0, (nxt - datetime.now(CN_TZ)).total_seconds()))
+
+
+def _etf_flow_baseline(conn, before_date: str) -> dict:
+    """{bucket: mean cum_amount} over the last 20 complete minute days
+    strictly before before_date, plus how many such days exist."""
+    days = [r["date"] for r in conn.execute(
+        "SELECT date FROM etf_flow_minute WHERE bucket='15:00'"
+        " AND date < ? ORDER BY date DESC LIMIT 20", (before_date,))]
+    if len(days) < 20:
+        return {"days": len(days), "curve": None}
+    sums, counts = {}, {}
+    marks = ",".join("?" * len(days))
+    for r in conn.execute(
+            f"SELECT bucket, cum_amount FROM etf_flow_minute"
+            f" WHERE date IN ({marks})", days):
+        sums[r["bucket"]] = sums.get(r["bucket"], 0.0) + r["cum_amount"]
+        counts[r["bucket"]] = counts.get(r["bucket"], 0) + 1
+    curve = {b: sums[b] / counts[b] for b in sums if counts[b] == 20}
+    return {"days": 20, "curve": curve}
+
+
+async def _etf_flow_same_progress(now: Optional[datetime] = None) -> dict:
+    """同进度成交倍数: today's cumulative basket turnover up to the last
+    completed 5-min bucket / mean of the prior 20 trading days at the
+    same bucket. Display-only volume gauge (thresholds unvalidated —
+    no trigger line, never feeds the state). Null + baseline_days
+    until 20 baseline days exist (Sina 5-min depth backfills them)."""
+    now = now or datetime.now(CN_TZ)
+    today = now.date().isoformat()
+    cum = None
+    if _is_cn_trading_day(now.date()) and (now.hour, now.minute) >= (9, 35):
+        cache = _ETF_FLOW_SP_CACHE
+        if cache["today"] == today and time.time() - cache["at"] < 60:
+            cum = cache["cum"]
+        else:
+            async def _minutes_or_none(code):
+                try:
+                    return code, await _etf_flow_fetch_minutes(code)
+                except Exception:
+                    return code, None
+            per_code = {c: bars for c, bars in await asyncio.gather(
+                *(_minutes_or_none(c) for c in ETF_FLOW_CODES)) if bars}
+            curves = _etf_flow_basket_cum(per_code) if len(per_code) == 20 else {}
+            cum = curves.get(today)
+            if cum:
+                cache.update(at=time.time(), today=today, cum=cum)
+    with db() as conn:
+        if not cum:
+            row = conn.execute(
+                "SELECT MAX(date) AS d FROM etf_flow_minute"
+                " WHERE bucket='15:00'").fetchone()
+            latest = row["d"] if row else None
+            if latest:
+                cum = {r["bucket"]: r["cum_amount"] for r in conn.execute(
+                    "SELECT bucket, cum_amount FROM etf_flow_minute"
+                    " WHERE date=?", (latest,))}
+                today = latest
+        base = _etf_flow_baseline(conn, today) if cum else {"days": 0,
+                                                            "curve": None}
+    if not cum or not base["curve"]:
+        return {"ratio": None, "bucket": None, "date": None,
+                "baseline_days": base["days"]}
+    bucket = max(cum)
+    mean = base["curve"].get(bucket)
+    if not mean:
+        return {"ratio": None, "bucket": None, "date": None,
+                "baseline_days": base["days"]}
+    return {"ratio": round(cum[bucket] / mean, 3), "bucket": bucket,
+            "date": today, "baseline_days": 20}
 
 
 async def _jittered(coro):
@@ -10512,6 +11082,7 @@ def admin_system_status(session: Optional[str] = Cookie(default=None)):
         "prewarm": pw,
         "quote_warm": _w("quote_warm"),
         "est_warm": _w("est_warm"),
+        "etf_flow": _w("etf_flow"),
         "trends_warm": _w("trends_warm"),
         "rank_warm": _w("rank_warm"),
         "backup": bk,
@@ -11110,6 +11681,63 @@ async def market_cn(session: Optional[str] = Cookie(default=None)):
     current_user_id(session)  # 401 when unauthenticated
     payload, stale = await _market_cn_payload()
     return {**payload, "stale": stale}
+
+
+@app.get("/api/market/etf-flow")
+async def market_etf_flow(session: Optional[str] = Cookie(default=None)):
+    """宽基资金 evidence-card payload (decision layer). Headline numbers
+    are the latest COMPLETE day (20/20 coverage); a newer partial day is
+    reported as pending_* with its coverage and never padded into the
+    headline. Amounts in yuan; f5/hs300 legs are fractions, f5_pct 0-100."""
+    current_user_id(session)  # 401 when unauthenticated
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT * FROM etf_flow_agg ORDER BY date DESC LIMIT 40").fetchall()
+        index = {r["date"]: r["hs300_close"] for r in conn.execute(
+            "SELECT date, hs300_close FROM etf_flow_index"
+            " ORDER BY date DESC LIMIT 40")}
+    complete = [r for r in rows if r["complete"]]
+    pending = rows[0] if rows and not rows[0]["complete"] else None
+    same_progress = await _etf_flow_same_progress()
+    base = {
+        "pending_date": pending["date"] if pending else None,
+        "pending_coverage": pending["coverage"] if pending else None,
+        "same_progress": same_progress,
+        "updated_at": now_iso(),
+    }
+    if not complete:
+        return {**base, "date": None,
+                "coverage": pending["coverage"] if pending else 0,
+                "complete": False, "net_flow": None, "top": None,
+                "flow_5d": None, "f5": None, "f5_pct": None,
+                "hs300_close": None, "hs300_5d": None, "hs300_20d": None,
+                "state": None, "tail_ratio": None, "day_amount": None,
+                "series30": []}
+    head = complete[0]
+    flow_5d = None
+    if len(rows) >= 5 and all(r["complete"] for r in rows[:5]) \
+            and rows[0]["date"] == head["date"]:
+        flow_5d = round(sum(r["net_flow"] for r in rows[:5]))
+    def _r(v, nd):
+        return round(v, nd) if v is not None else None
+    return {**base,
+            "date": head["date"], "coverage": head["coverage"],
+            "complete": True,
+            "net_flow": round(head["net_flow"]),
+            "top": {"code": head["top_code"], "name": head["top_name"],
+                    "net_flow": round(head["top_flow"])},
+            "flow_5d": flow_5d,
+            "f5": _r(head["f5"], 6), "f5_pct": _r(head["f5_pct"], 1),
+            "hs300_close": index.get(head["date"]),
+            "hs300_5d": _r(head["hs300_5d"], 6),
+            "hs300_20d": _r(head["hs300_20d"], 6),
+            "state": head["state"],
+            "tail_ratio": _r(head["tail_ratio"], 4),
+            "day_amount": round(head["day_amount"])
+            if head["day_amount"] is not None else None,
+            "series30": [{"date": r["date"],
+                          "net_flow": round(r["net_flow"])}
+                         for r in reversed(complete[:30])]}
 
 
 @app.get("/api/rank/sector-flow")

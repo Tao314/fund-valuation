@@ -169,7 +169,12 @@ assert(ch15.svg.includes('x1="67.14"'), "forecast line must be at X(9.5)=67.14")
 assert(ch15.labels.includes("right:32.86%"), "预测起点 label must sit on the line, got " + ch15.labels);
 
 // --- CN table: 15 rows, mixed only, actual + verdict, hit summary ---
-assert(html.includes("<h3>预测与验证（亿元）</h3>"), "table title is 预测与验证");
+assert(html.includes("<h4>预测与验证（亿元）</h4>"), "table subtitle is 预测与验证");
+assert(!html.includes("大A晴雨表情绪曲线待 60 天回填完成后加入"),
+  "barometer placeholder line removed");
+assert(html.indexOf('id="mk-cn-updated"') < html.indexOf("<h4>预测与验证（亿元）</h4>")
+  && html.indexOf("<h4>预测与验证（亿元）</h4>") < html.indexOf('id="view-detail"'),
+  "prediction/verification subsection sits at the VolumeTide card bottom");
 assert(html.includes("<th>日期</th><th>混合区间</th><th>实际成交量</th><th>准不准</th>"),
   "table header is date / mixed / actual / verdict");
 const verifyRows = [
