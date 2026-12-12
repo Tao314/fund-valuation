@@ -275,7 +275,6 @@ def _company_day(
     emotion_raw_weights = [_sample_precision(float(row["sampleCount"])) for row in emotion_rows]
     emotion_caps = [ths_emotion_cap if row["platform"] == "ths" else 1.0 for row in emotion_rows]
     emotion_weights = _capped_normalise(emotion_raw_weights, emotion_caps)
-    emotion_mass = sum(emotion_weights)
     if any(
         row["platform"] == "ths" and weight >= ths_emotion_cap - 1e-9
         for row, weight in zip(emotion_rows, emotion_weights)

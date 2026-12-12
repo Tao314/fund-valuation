@@ -28,12 +28,9 @@ SQLite（store.py），不再读写 data/*.json；社区原文文件归档不移
 
 from __future__ import annotations
 
-import json
-import math
-import statistics
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import date, datetime, timedelta, timezone
-from typing import Callable, Dict, Iterable, List, Mapping, Sequence, Tuple
+from datetime import date, datetime
+from typing import Dict, List, Mapping, Sequence, Tuple
 
 from . import common, fetchers
 from .lexicon import *  # noqa: F401,F403
@@ -41,17 +38,12 @@ from .common import *  # noqa: F401,F403
 from .fetchers import *  # noqa: F401,F403
 from .scoring import *  # noqa: F401,F403
 from .channel_fairness_model import (
-    CHANNELS as FAIR_CHANNELS,
     MODEL_VERSION as FAIRNESS_MODEL_VERSION,
-    aggregate_channel_fairness,
 )
 from .history_engine import (
-    ESTIMATED,
     MEASURED,
     build_history_meta,
     build_history_point,
-    normalized_weighted_average,
-    record_type_of,
     upsert_history,
 )
 from .sector_catalog import (
@@ -64,8 +56,6 @@ from .sector_heat import calibrate_sector_heats, stabilize_sector_heats
 from .trading_calendar import (
     calendar_mode,
     is_trading_day,
-    latest_trading_day,
-    previous_trading_days,
 )
 
 

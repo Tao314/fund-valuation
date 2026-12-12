@@ -28,16 +28,12 @@ NOW 是可变模块状态：原脚本每次进程启动取一次当前时间；�
 from __future__ import annotations
 
 import html
-import math
 import re
-import statistics
-from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone
-from typing import Callable, Dict, Iterable, List, Mapping, Sequence, Tuple
+from typing import Dict, List, Mapping, Sequence, Tuple
 
 from .lexicon import *  # noqa: F401,F403 (ported constants/lexicon)
 from .trading_calendar import (
-    calendar_mode,
     is_trading_day,
     latest_trading_day,
     previous_trading_days,
@@ -231,6 +227,31 @@ def author_daily_admit(
         return False
     counts[bucket] += 1
     return True
+
+
+def scoring_market_day(as_of: datetime | None = None) -> date:
+    """Return the A-share session that owns a scoring snapshot.
+
+    A weekend or exchange holiday update belongs to the latest completed
+    trading date.  On a trading day, an update before 15:10 is also assigned
+    to the previous completed session: otherwise a partial morning/afternoon
+    post count would receive the same 50% weight as a full trading day.
+    ``updatedAt`` still records the real collection time; this helper only
+    controls the scoring window and the history-point date.
+    """
+
+    as_of = as_of or NOW
+    local = as_of.replace(tzinfo=CN_TZ) if as_of.tzinfo is None else as_of.astimezone(CN_TZ)
+    if is_trading_day(local.date()) and (local.hour, local.minute) < (15, 10):
+        return latest_trading_day(local.date() - timedelta(days=1))
+    return latest_trading_day(local)
+
+
+def scoring_trading_days(as_of: datetime | None = None) -> List[date]:
+    """Return the three scoring sessions, newest first."""
+
+    as_of = as_of or NOW
+    return previous_trading_days(scoring_market_day(as_of), TRADING_WINDOW_SIZE)
 
 
 def third_scoring_day(as_of: datetime | None = None) -> date:

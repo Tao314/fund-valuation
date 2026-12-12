@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import re
 from datetime import timedelta, timezone
-from typing import Dict, List, Tuple
+from typing import List, Tuple
 
 CN_TZ = timezone(timedelta(hours=8))
 
@@ -39,6 +39,8 @@ ESTIMATED_SOURCE_DAY_LIMIT = 8
 COLLECTOR_PAGE_LIMIT = 3
 EASTMONEY_PAGE_SIZE = 100
 SINA_PAGE_SIZE = 50
+TAOGUBA_PAGE_SIZE = 20
+THS_CURSOR_PAGE_LIMIT = 1
 
 
 PLATFORM_NAMES = {

@@ -9521,10 +9521,6 @@ def _vt_window_stats(history, n_origins):
     }
 
 
-def _is_cn_trading_day(d) -> bool:
-    return d.weekday() < 5 and d not in CN_HOLIDAYS
-
-
 def _vt_next_trading_days(last_d, n=5):
     """Next n A-share trading days after last_d (weekday + CN_HOLIDAYS;
     unknown years degrade to weekday-only)."""
@@ -10221,10 +10217,10 @@ async def compute_fund_beta(code: str) -> Optional[dict]:
     for h in holdings:
         changes[h["code"]] = await _holding_daily_changes(h, mmap)
     pairs = []
-    for date, official in nav_rows:
+    for nav_date, official in nav_rows:
         num, quoted_w = 0.0, 0.0
         for h in holdings:
-            chg = changes.get(h["code"], {}).get(date)
+            chg = changes.get(h["code"], {}).get(nav_date)
             if chg is not None:
                 num += h["weight"] * chg
                 quoted_w += h["weight"]
@@ -10878,7 +10874,6 @@ async def _prewarm_loop():
     """Slow sequential backfill of ranking-fund data (v1.4.2). One fund
     at a time at PREWARM_PER_MIN (default 1/min) + jitter; pauses 30 min
     after 3 consecutive failures. Never blocks estimates/first paint."""
-    global _prewarm_paused_until, _prewarm_consec_fail
     if not PREWARM_ENABLED:
         print("[prewarm] disabled (PREWARM_ENABLED=0)", flush=True)
         return
@@ -11337,12 +11332,12 @@ def _adjusted_nav_series(hist):
     out = []
     prev_nav = None
     prev_adj = None
-    for date, nav, _chg, div in rows:
+    for row_date, nav, _chg, div in rows:
         if prev_nav is None or not prev_nav:
             adj = float(nav)
         else:
             adj = prev_adj * (float(nav) + float(div or 0)) / prev_nav
-        out.append((date, adj))
+        out.append((row_date, adj))
         prev_nav, prev_adj = float(nav), adj
     return out
 

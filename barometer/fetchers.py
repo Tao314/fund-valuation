@@ -29,22 +29,20 @@ SQLite 载入/回写，不再落文件。
 from __future__ import annotations
 
 import hashlib
-import html
 import json
-import math
 import re
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections import Counter, defaultdict
-from datetime import date, datetime, timedelta, timezone
-from typing import Callable, Dict, Iterable, List, Mapping, Sequence, Tuple
+from collections import defaultdict
+from datetime import datetime, timedelta
+from typing import Dict, List, Mapping, Tuple
 
 from . import common
 from .lexicon import *  # noqa: F401,F403
 from .common import *  # noqa: F401,F403
-from .sector_catalog import PARENT_SECTORS, SECTORS
+from .sector_catalog import SECTORS
 
 THS_API_BASE: str | None = None
 
