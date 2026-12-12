@@ -21,25 +21,27 @@ class TestEtfFlowCardPlacement(unittest.TestCase):
     def test_card_on_top_of_cn_subpage_with_tabs_moved(self):
         cn = HTML[HTML.index('id="market-cn"'):HTML.index('id="view-detail"')]
         cards = cn.split('<div class="card"')
-        # cards[1] = 宽基资金动向 (first), cards[2] = VolumeTide main card.
+        # cards[1] = 宽基资金动向 (first), cards[2] = 大A晴雨表,
+        # cards[3] = VolumeTide main card (2026-12-12 晴雨表集成).
         self.assertIn('id="etf-flow-card"', cards[1])
         self.assertIn("宽基资金动向", cards[1])
         self.assertEqual(cards[1].count('class="chip-row market-tabs"'), 1)
         self.assertLess(cards[1].index('class="chip-row market-tabs"'),
                         cards[1].index("宽基资金动向"))
         self.assertNotIn('class="chip-row market-tabs"', cards[2])
-        self.assertIn('id="mk-cn-latest"', cards[2])
+        self.assertIn('id="barometer-card"', cards[2])
+        self.assertIn('id="mk-cn-latest"', cards[3])
         # 预测与验证 merged into the VolumeTide card bottom: the CN
-        # subpage has exactly two cards and no barometer placeholder.
-        self.assertEqual(len(cards), 3)
-        self.assertIn("<h4>预测与验证（亿元）</h4>", cards[2])
-        self.assertLess(cards[2].index('id="mk-cn-updated"'),
-                        cards[2].index("<h4>预测与验证（亿元）</h4>"))
+        # subpage has exactly three cards （宽基/晴雨表/量潮）.
+        self.assertEqual(len(cards), 4)
+        self.assertIn("<h4>预测与验证（亿元）</h4>", cards[3])
+        self.assertLess(cards[3].index('id="mk-cn-updated"'),
+                        cards[3].index("<h4>预测与验证（亿元）</h4>"))
         self.assertNotIn("大A晴雨表情绪曲线待 60 天回填完成后加入", cn)
         self.assertEqual(HTML.count('class="chip-row market-tabs"'), 2)
 
     def test_load_wiring_and_method_note(self):
-        self.assertIn('if (which === "cn") { loadEtfFlow(); loadMarketCn(); }',
+        self.assertIn('if (which === "cn") { loadEtfFlow(); loadBarometer(); loadMarketCn(); }',
                       HTML)
         self.assertIn('api("/api/market/etf-flow")', HTML)
         self.assertIn("份额盘后公布；净申购 = 份额变动 × 单位净值", HTML)

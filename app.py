@@ -41,6 +41,11 @@ from fastapi import Cookie, FastAPI, File, Form, HTTPException, Request, Respons
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
+# 大A晴雨表原生集成（2026-12-12）：barometer 包采集+打分，读数存本库。
+from barometer import runner as _barometer_runner
+from barometer import store as _barometer_store
+from barometer.trading_calendar import is_trading_day as _barometer_is_trading_day
+
 # Some environments set NO_PROXY with IPv6 entries that crash httpx URL parsing;
 # normalize to a simple value (harmless where no proxy is configured).
 for _k in ("NO_PROXY", "no_proxy"):
@@ -141,7 +146,8 @@ async def lifespan(_app):
              asyncio.create_task(_prewarm_loop()),
              asyncio.create_task(_market_cn_refresh_loop()),
              asyncio.create_task(_est_warm_loop()),
-             asyncio.create_task(_etf_flow_loop())]
+             asyncio.create_task(_etf_flow_loop()),
+             asyncio.create_task(_barometer_loop())]
     try:
         yield
     finally:
@@ -523,6 +529,10 @@ def init_db():
         "CREATE TABLE IF NOT EXISTS feature_seen("
         "user_id INTEGER NOT NULL, feature_key TEXT NOT NULL, "
         "seen_at TEXT NOT NULL, PRIMARY KEY(user_id, feature_key))")
+    # 大A晴雨表（2026-12-12）：日度读数/72h源缓存/论坛映射/元数据，
+    # DDL 与 barometer.store 共用一份。
+    for _stmt in _barometer_store.DDL:
+        conn.execute(_stmt)
     conn.commit()
     conn.close()
 
@@ -6137,6 +6147,65 @@ async def _etf_flow_loop():
         await asyncio.sleep(max(30.0, (nxt - datetime.now(CN_TZ)).total_seconds()))
 
 
+
+def _barometer_has_date(day: str) -> bool:
+    with db() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM barometer_daily WHERE date=?", (day,)).fetchone()
+    return row is not None
+
+
+def _barometer_due(now: datetime, has_today: bool) -> bool:
+    """每交易日 16:30（北京时间）跑一次；启动时当日无数据且已过
+    16:30 补跑。非交易日不跑（barometer trading_calendar 口径）。"""
+    return (_barometer_is_trading_day(now.date())
+            and (now.hour, now.minute) >= (16, 30) and not has_today)
+
+
+def _barometer_next_slot(now: datetime) -> datetime:
+    day = now.date()
+    for _ in range(370):
+        slot = datetime(day.year, day.month, day.day, 16, 30, tzinfo=CN_TZ)
+        if slot > now and _barometer_is_trading_day(day):
+            return slot
+        day += timedelta(days=1)
+    return now + timedelta(days=1)
+
+
+async def _barometer_loop():
+    """大A晴雨表 pipeline: startup legacy-history import (old sj2:6000,
+    no-op once data exists) + catch-up run when due, then each trading
+    day 16:30 Beijing. Collection is sync urllib in a thread; startup
+    never blocks; errors logged and skipped (no partial daily write)."""
+    await asyncio.sleep(25 + random.uniform(0, 5))
+    try:
+        imported = await asyncio.to_thread(
+            _barometer_runner.import_legacy_only, DB_PATH)
+        if imported:
+            _wstat("barometer", last_run=time.time(),
+                   last_result=f"imported {imported} legacy points")
+    except Exception as e:
+        log_error("barometer", f"legacy import: {e!r}")
+    while True:
+        now = datetime.now(CN_TZ)
+        try:
+            if _barometer_due(now, _barometer_has_date(now.date().isoformat())):
+                res = await asyncio.to_thread(
+                    _barometer_runner.run_once, DB_PATH, now)
+                _wstat("barometer", last_run=time.time(),
+                       last_result=(f"{res['date']} composite "
+                                    f"{res['composite']} confidence "
+                                    f"{res['confidence']}"))
+        except Exception as e:
+            log_error("barometer", repr(e))
+            _wstat("barometer", last_run=time.time(),
+                   last_result=f"failed: {e!r}")
+            print(f"[barometer] failed: {e!r}", flush=True)
+        nxt = _barometer_next_slot(datetime.now(CN_TZ))
+        _wstat("barometer", next_run=nxt.timestamp())
+        await asyncio.sleep(max(30.0, (nxt - datetime.now(CN_TZ)).total_seconds()))
+
+
 def _etf_flow_baseline(conn, before_date: str) -> dict:
     """{bucket: mean cum_amount} over the last 20 complete minute days
     strictly before before_date, plus how many such days exist."""
@@ -11083,6 +11152,7 @@ def admin_system_status(session: Optional[str] = Cookie(default=None)):
         "quote_warm": _w("quote_warm"),
         "est_warm": _w("est_warm"),
         "etf_flow": _w("etf_flow"),
+        "barometer": _w("barometer"),
         "trends_warm": _w("trends_warm"),
         "rank_warm": _w("rank_warm"),
         "backup": bk,
@@ -11738,6 +11808,16 @@ async def market_etf_flow(session: Optional[str] = Cookie(default=None)):
             "series30": [{"date": r["date"],
                           "net_flow": round(r["net_flow"])}
                          for r in reversed(complete[:30])]}
+
+
+
+@app.get("/api/market/barometer")
+def market_barometer(session: Optional[str] = Cookie(default=None)):
+    """大A晴雨表（宝妈·小白·散户社区情绪）：latest + history + status。
+    无数据时 latest=null、history=[]、status=empty，形状不变。"""
+    current_user_id(session)  # 401 when unauthenticated
+    with db() as conn:
+        return _barometer_store.api_payload(conn, datetime.now(CN_TZ))
 
 
 @app.get("/api/rank/sector-flow")
