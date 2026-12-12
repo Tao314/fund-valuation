@@ -6155,9 +6155,22 @@ def _barometer_has_date(day: str) -> bool:
     return row is not None
 
 
-def _barometer_due(now: datetime, has_today: bool) -> bool:
+def _barometer_table_empty() -> bool:
+    with db() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM barometer_daily LIMIT 1").fetchone()
+    return row is None
+
+
+def _barometer_due(now: datetime, has_today: bool,
+                   table_empty: bool = False) -> bool:
     """每交易日 16:30（北京时间）跑一次；启动时当日无数据且已过
-    16:30 补跑。非交易日不跑（barometer trading_calendar 口径）。"""
+    16:30 补跑。非交易日不跑（barometer trading_calendar 口径）。
+    例外：barometer_daily 全空（新部署/历史迁移失败）时不分交易日
+    立即跑一轮，pipeline 按最近交易日打分，免得周末部署后卡片
+    一直「数据准备中」；表非空后维持原门控。"""
+    if table_empty:
+        return True
     return (_barometer_is_trading_day(now.date())
             and (now.hour, now.minute) >= (16, 30) and not has_today)
 
@@ -6174,9 +6187,11 @@ def _barometer_next_slot(now: datetime) -> datetime:
 
 async def _barometer_loop():
     """大A晴雨表 pipeline: startup legacy-history import (old sj2:6000,
-    no-op once data exists) + catch-up run when due, then each trading
-    day 16:30 Beijing. Collection is sync urllib in a thread; startup
-    never blocks; errors logged and skipped (no partial daily write)."""
+    no-op once data exists) + catch-up run when due (immediately on
+    first deploy while barometer_daily is empty, any weekday), then
+    each trading day 16:30 Beijing. Collection is sync urllib in a
+    thread; startup never blocks; errors logged and skipped (no
+    partial daily write)."""
     await asyncio.sleep(25 + random.uniform(0, 5))
     try:
         imported = await asyncio.to_thread(
@@ -6189,7 +6204,8 @@ async def _barometer_loop():
     while True:
         now = datetime.now(CN_TZ)
         try:
-            if _barometer_due(now, _barometer_has_date(now.date().isoformat())):
+            if _barometer_due(now, _barometer_has_date(now.date().isoformat()),
+                              _barometer_table_empty()):
                 res = await asyncio.to_thread(
                     _barometer_runner.run_once, DB_PATH, now)
                 _wstat("barometer", last_run=time.time(),

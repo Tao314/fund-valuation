@@ -13,7 +13,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from tests._common import app
-from barometer import runner, store
+from barometer import common, pipeline, runner, store
 
 CN_TZ = timezone(timedelta(hours=8))
 _TMPDIR = None
@@ -127,6 +127,17 @@ class TestSchedulingGate(unittest.TestCase):
         self.assertFalse(app._barometer_due(fri(17, 0), True))
         sat = datetime(2026, 12, 12, 17, 0, tzinfo=CN_TZ)
         self.assertFalse(app._barometer_due(sat, False))
+        # 表全空（新部署/迁移失败）：不分交易日立即跑，免周末一直准备中
+        self.assertTrue(app._barometer_due(sat, False, table_empty=True))
+        self.assertTrue(app._barometer_due(fri(9, 0), False, table_empty=True))
+        # 表非空维持原门控
+        self.assertFalse(app._barometer_due(sat, False, table_empty=False))
+
+    def test_table_empty_probe(self):
+        _reset()
+        self.assertTrue(app._barometer_table_empty())
+        _insert("2026-12-11", 62)
+        self.assertFalse(app._barometer_table_empty())
 
     def test_next_slot_skips_weekend(self):
         fri_evening = datetime(2026, 12, 11, 17, 0, tzinfo=CN_TZ)
@@ -254,6 +265,51 @@ class TestFrontendCard(unittest.TestCase):
         self.assertIn("80/35 为设计预期、未回测验证，背景参考", html)
         self.assertIn("loadEtfFlow(); loadBarometer(); loadMarketCn();", html)
         self.assertIn('["晴雨表", "barometer"]', html)
+
+
+class TestBuildSnapshotRegression(unittest.TestCase):
+    """build_snapshot 真跑到打分（只打桩 fetch 层，不真连四平台）。
+    回归：pipeline 曾写 common.common.NOW，一跑 AttributeError；
+    旧测试把 build_snapshot 整个打桩，没测出。"""
+
+    def test_build_snapshot_with_stubbed_fetch(self):
+        now = datetime(2026, 12, 11, 16, 35, tzinfo=CN_TZ)  # 周五盘后
+
+        def fake_fetch(spec):
+            posts = [
+                common.make_post(
+                    post_id=f"{spec['key']}-{i}",
+                    text="坚定看多马上上涨" if i % 2 else "担心下跌注意风险",
+                    published=now - timedelta(hours=2, minutes=i),
+                    comments=0, clicks=0, likes=0,
+                    source_key=str(spec["key"]),
+                    source_code=str(spec.get("code") or ""),
+                    source_name=str(spec["name"]),
+                    platform=str(spec["platform"]),
+                    author_key=f"author-{spec['key']}-{i}",
+                )
+                for i in range(6)
+            ]
+            return {
+                "key": spec["key"], "code": spec.get("code"),
+                "name": spec["name"], "platform": spec["platform"],
+                "url": "", "posts": posts,
+                "fetchedAt": now.isoformat(), "fresh": True,
+                **common.collection_metadata(
+                    raw_times=[p["published"] for p in posts],
+                    posts=posts, raw_rows=len(posts), page_count=1,
+                    cap_hit=False, chronological=True,
+                    fresh_fetched_now=True, fetched_at=now,
+                    third_day_reached=True),
+                "coverageStatus": "ok", "paginationMode": "page",
+                "rawRowsEstimated": False,
+            }
+
+        with patch.object(pipeline, "fetch_source", fake_fetch):
+            snap = pipeline.build_snapshot(now=now)
+        self.assertEqual(snap["marketDate"], "2026-12-11")
+        self.assertIn("composite", snap["scores"])
+        self.assertEqual(snap["diagnostics"]["platformCount"], 4)
 
 
 if __name__ == "__main__":

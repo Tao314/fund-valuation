@@ -443,7 +443,7 @@ def score_results_as_of(
 def build_snapshot(*, now: datetime | None = None, cached=None, history=None,
                    persist_cache=None, persist_mappings=None) -> Dict[str, object]:
     common.set_now(now or common.now_cn())
-    market_day = scoring_market_day(common.common.NOW)
+    market_day = scoring_market_day(common.NOW)
     specs, market_keys, sector_source_keys = build_source_specs()
     cached = cached or {}
     # 中断后 45 分钟内重试时直接续用刚刚成功的来源，只补失败项。
