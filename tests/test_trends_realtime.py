@@ -11,10 +11,12 @@ delayed Yahoo fallback. HTTP layer (upstream_get) is stubbed with
 recorded-shape payloads; parsing/ordering logic runs for real.
 """
 import asyncio
+import contextlib
+import io
 import json
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -118,11 +120,14 @@ class TestTrendsSourceOrder(unittest.TestCase):
                 f"{today} 09:31,10.1,10.2,10.3,10.0,100,1000,10.15"]}})
             return FakeResp(text=body, content=body.encode())
 
-        with patch.object(app, "upstream_get", fake_get):
+        with patch.object(app, "upstream_get", fake_get), \
+                patch.object(app, "_TENCENT_TRENDS_RETRY_BACKOFF", 0):
             out = asyncio.run(app.fetch_stock_trends("1.600519", today))
         self.assertEqual(len(out["points"]), 2)
+        # Tencent gets one retry before Eastmoney backup.
         self.assertIn("ifzq", calls[0])
-        self.assertIn("eastmoney", calls[1])
+        self.assertIn("ifzq", calls[1])
+        self.assertIn("eastmoney", calls[2])
 
     def test_us_keeps_eastmoney_then_yahoo(self):
         today = _today()
@@ -147,9 +152,13 @@ class TestTrendsSourceOrder(unittest.TestCase):
         self.assertEqual(out["pre_close"], 127.53)
         self.assertFalse(any("ifzq" in u for u in calls))
 
-    def test_trends_ttl_60_in_trading_window(self):
-        self.assertEqual(app.TRENDS_TTL, 60)
-        self.assertEqual(app._trends_ttl(cn(2026, 12, 15, 10, 0)), 60)
+    def test_trends_ttl_120_in_trading_window(self):
+        # 120s TTL + 60s active-only warm: warm refreshes before expiry
+        # without refetching every user's holdings into a Tencent burst.
+        self.assertEqual(app.TRENDS_TTL, 120)
+        self.assertEqual(app._trends_ttl(cn(2026, 12, 15, 10, 0)), 120)
+        self.assertLess(app._warm_interval(cn(2026, 12, 15, 10, 0)),
+                        app.TRENDS_TTL)
         self.assertEqual(app._trends_ttl(cn(2026, 12, 13, 10, 0)),
                          app.TRENDS_TTL_OFF)  # Sunday
 
@@ -180,6 +189,199 @@ class TestSinaQuoteChunking(unittest.TestCase):
                                  app.SINA_QUOTE_CHUNK)
         self.assertEqual(len(out), 450)
         self.assertAlmostEqual(out["sh600000"]["current"], 10.1)
+
+
+
+class _FakeHTTPError(Exception):
+    def __init__(self, status):
+        super().__init__(f"HTTP {status}")
+        self.response = type("R", (), {"status_code": status})()
+
+
+class TestTencentRateLimitRetry(unittest.TestCase):
+    def test_retry_once_then_success_with_log(self):
+        today = _today()
+        calls = []
+
+        async def fake_get(url, **kw):
+            calls.append(url)
+            if len(calls) == 1:
+                raise _FakeHTTPError(501)
+            body = _tencent_body("sh600519", today.replace("-", ""))
+            return FakeResp(text=body, content=body.encode())
+
+        out_io = io.StringIO()
+        with patch.object(app, "upstream_get", fake_get), \
+                patch.object(app, "_TENCENT_TRENDS_RETRY_BACKOFF", 0), \
+                contextlib.redirect_stdout(out_io):
+            out = asyncio.run(app._fetch_tencent_trends("1.600519", today))
+        self.assertEqual(len(out["points"]), 12)
+        self.assertEqual(len(calls), 2)
+        log = out_io.getvalue()
+        self.assertIn("tencent attempt 1/2 failed", log)
+        self.assertIn("_FakeHTTPError", log)
+        self.assertIn("status=501", log)
+
+    def test_retry_exhausted_returns_none(self):
+        calls = []
+
+        async def fake_get(url, **kw):
+            calls.append(url)
+            raise _FakeHTTPError(501)
+
+        out_io = io.StringIO()
+        with patch.object(app, "upstream_get", fake_get), \
+                patch.object(app, "_TENCENT_TRENDS_RETRY_BACKOFF", 0), \
+                contextlib.redirect_stdout(out_io):
+            out = asyncio.run(
+                app._fetch_tencent_trends("1.600519", _today()))
+        self.assertIsNone(out)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("attempt 2/2 failed", out_io.getvalue())
+
+    def test_circuit_open_not_retried(self):
+        calls = []
+
+        async def fake_get(url, **kw):
+            calls.append(url)
+            raise RuntimeError("upstream suppressed: tencent circuit open")
+
+        with patch.object(app, "upstream_get", fake_get), \
+                patch.object(app, "_TENCENT_TRENDS_RETRY_BACKOFF", 0), \
+                contextlib.redirect_stdout(io.StringIO()):
+            out = asyncio.run(
+                app._fetch_tencent_trends("1.600519", _today()))
+        self.assertIsNone(out)
+        self.assertEqual(len(calls), 1)
+
+    def test_tencent_concurrency_capped_at_four(self):
+        today = _today()
+        state = {"active": 0, "peak": 0}
+
+        async def fake_get(url, **kw):
+            code = url.split("code=", 1)[1]
+            state["active"] += 1
+            state["peak"] = max(state["peak"], state["active"])
+            await asyncio.sleep(0.05)
+            state["active"] -= 1
+            body = _tencent_body(code, today.replace("-", ""))
+            return FakeResp(text=body, content=body.encode())
+
+        async def run_all():
+            return await asyncio.gather(*[
+                app._fetch_tencent_trends(f"1.6005{i:02d}", today)
+                for i in range(12)])
+
+        with patch.object(app, "upstream_get", fake_get), \
+                contextlib.redirect_stdout(io.StringIO()):
+            outs = asyncio.run(run_all())
+        self.assertTrue(all(o and len(o["points"]) == 12 for o in outs))
+        self.assertLessEqual(state["peak"], 4)
+        self.assertEqual(app._tencent_trends_sem._value, 4)
+        self.assertEqual(app._trends_warm_sem._value, 4)
+
+    def test_tencent_breaker_threshold_and_short_window(self):
+        app._upstream_breaker.clear()
+        try:
+            for _ in range(11):
+                app._breaker_note("tencent", False)
+            self.assertFalse(app._breaker_open("tencent"))
+            app._breaker_note("tencent", False)
+            self.assertTrue(app._breaker_open("tencent"))
+            import time as _time
+            self.assertLessEqual(
+                app._upstream_breaker["tencent"]["open_until"]
+                - _time.time(), 15)
+        finally:
+            app._upstream_breaker.clear()
+
+    def test_concurrent_same_secid_singleflight(self):
+        today = _today()
+        calls = []
+
+        async def fake_get(url, **kw):
+            calls.append(url)
+            await asyncio.sleep(0.05)
+            body = _tencent_body("sh600519", today.replace("-", ""))
+            return FakeResp(text=body, content=body.encode())
+
+        async def run_both():
+            return await asyncio.gather(
+                app.fetch_stock_trends("1.600519", today),
+                app.fetch_stock_trends("1.600519", today))
+
+        app._trends_fail_until.clear()
+        with app.db() as conn:
+            conn.execute("DELETE FROM stock_trends_cache")
+        with patch.object(app, "upstream_get", fake_get), \
+                contextlib.redirect_stdout(io.StringIO()):
+            a, b = asyncio.run(run_both())
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(a, b)
+
+
+class TestTrendsWarmActiveOnly(unittest.TestCase):
+    def test_warm_only_active_users_funds(self):
+        now = datetime.now(timezone.utc)
+        with app.db() as conn:
+            conn.execute("DELETE FROM sessions")
+            conn.execute("DELETE FROM user_funds")
+            conn.execute("DELETE FROM users")
+            for uid in (1, 2):
+                conn.execute(
+                    "INSERT INTO users(id, username, password_hash,"
+                    " created_at) VALUES(?,?,?,?)",
+                    (uid, f"u{uid}", "x", "2026-01-01"))
+                conn.execute(
+                    "INSERT INTO user_funds(user_id, fund_code, fund_name,"
+                    " sort_order, created_at) VALUES(?,?,?,?,?)",
+                    (uid, f"00000{uid}", f"fund{uid}", 0, "2026-01-01"))
+            conn.execute(
+                "INSERT INTO sessions(token, user_id, created_at,"
+                " last_seen_at) VALUES('ta',1,'2026-01-01',?)",
+                (now.isoformat(),))
+            conn.execute(
+                "INSERT INTO sessions(token, user_id, created_at,"
+                " last_seen_at) VALUES('tb',2,'2026-01-01',?)",
+                ((now - timedelta(hours=2)).isoformat(),))
+
+        warmed = []
+
+        async def fake_holdings(code):
+            return {"holdings": [{
+                "code": "600519" if code == "000001" else "000001",
+                "weight": 10.0, "name": "x", "market": None}]}
+
+        async def fake_mmap(code):
+            return {}
+
+        async def fake_holding_trends(code, mmap, date_str, name, market):
+            warmed.append(code)
+            return {"pre_close": 1.0, "points": [[1, 1.0]]}
+
+        async def fake_stock_trends(secid, date_str):
+            return {"pre_close": 1.0, "points": [[1, 1.0]]}
+
+        try:
+            with patch.object(app, "_in_trading_window",
+                              lambda now=None: True), \
+                    patch.object(app, "fetch_holdings", fake_holdings), \
+                    patch.object(app, "fetch_stock_market_map", fake_mmap), \
+                    patch.object(app, "fetch_holding_trends",
+                                 fake_holding_trends), \
+                    patch.object(app, "fetch_stock_trends",
+                                 fake_stock_trends), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                out = asyncio.run(app._trends_warm_once())
+        finally:
+            with app.db() as conn:
+                conn.execute("DELETE FROM sessions")
+                conn.execute("DELETE FROM user_funds")
+                conn.execute("DELETE FROM users")
+        self.assertEqual(warmed, ["600519"])  # active user's holding only
+        self.assertEqual(out["funds"], 1)
+        self.assertEqual(out["active_users"], 1)
+        self.assertFalse(out["skipped"])
 
 
 if __name__ == "__main__":

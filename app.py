@@ -129,6 +129,14 @@ SECTOR_FLOW_TTL = 60        # seconds, Eastmoney sector fund-flow board cache (v
 _UPSTREAM_MAX_CONC = 20   # global cap on concurrent upstream HTTP calls
 _UPSTREAM_BREAKER_FAILS = 3  # consecutive failures before a source is suppressed
 _UPSTREAM_BREAKER_SECS = 60  # suppression window per source (seconds)
+# Tencent minute trends are the A/HK realtime primary and already have a
+# dedicated 4-wide semaphore + one retry (see _fetch_tencent_trends).
+# The generic 3-fail/60s breaker turned a brief WAF burst into a full
+# minute of guaranteed Yahoo fallback in production (2026-12-15), so
+# Tencent gets a higher trip threshold and a short suppression window:
+# a genuinely dead Tencent still backs off, but intermittent throttling
+# no longer self-amplifies into a 15-minute-delayed curve.
+_UPSTREAM_BREAKER_OVERRIDES = {"tencent": (12, 15)}
 _UPSTREAM_RETRY_BACKOFF = 0.5  # one retry (connect errors only), seconds
 _HOLDINGS_MEMO_TTL = 600     # in-memory holdings memo (DB cache behind it: 24h)
 _INDUSTRY_MEMO_TTL = 3600    # in-memory industry memo (DB cache behind it: 30d)
@@ -2553,8 +2561,10 @@ def _breaker_note(key: str, ok: bool) -> None:
         return
     br = _upstream_breaker.setdefault(key, {"fails": 0, "open_until": 0.0})
     br["fails"] += 1
-    if br["fails"] >= _UPSTREAM_BREAKER_FAILS:
-        br["open_until"] = time.time() + _UPSTREAM_BREAKER_SECS
+    fails_cap, secs = _UPSTREAM_BREAKER_OVERRIDES.get(
+        key, (_UPSTREAM_BREAKER_FAILS, _UPSTREAM_BREAKER_SECS))
+    if br["fails"] >= fails_cap:
+        br["open_until"] = time.time() + secs
 
 
 # ---------------------------------------------------------------- singleflight (perf tier 1)
@@ -4689,9 +4699,15 @@ def quotes_stale() -> bool:
 # computed from holdings' minute closes (replaces snapshot recording,
 # v1.2.0). Verified 2026-11-20: data.preClose present; rows are
 # "YYYY-MM-DD HH:MM,open,close,high,low,vol,amount,avg" in Beijing time.
-TRENDS_TTL = 60             # seconds, DB cache for today's session (trading
-                            # window; 300 until 2026-12-15 — stacked on
-                            # Yahoo's ~15min delay the curve lagged ~20min)
+TRENDS_TTL = 120            # seconds, DB cache for today's session (trading
+                            # window; 300 until 2026-12-15, briefly 60 —
+                            # 60s + a 240s all-users warm loop meant every
+                            # warm cycle refetched ~800 secids and Tencent
+                            # WAF-throttled the burst to ~20% success.
+                            # 120s pairs with a 60s active-users-only warm
+                            # cycle: active holdings stay cached, curve
+                            # data is at most ~2min old, Tencent load is
+                            # bounded by the dedicated semaphore below)
 TRENDS_TTL_OFF = 1800       # seconds, DB cache outside trading windows (v1.4.0)
 TRENDS_FAIL_BACKOFF = 120   # seconds, per-secid upstream failure backoff
                             # (900 in v1.4.0; with a realtime primary a
@@ -4728,13 +4744,18 @@ def _in_trading_window(now: Optional[datetime] = None) -> bool:
 
 
 def _trends_ttl(now: Optional[datetime] = None) -> int:
-    """Trends cache TTL: 60s in trading windows, 1800s outside."""
+    """Trends cache TTL: 120s in trading windows, 1800s outside."""
     return TRENDS_TTL if _in_trading_window(now) else TRENDS_TTL_OFF
 
 
 def _warm_interval(now: Optional[datetime] = None) -> int:
-    """Trends warm-loop sleep: 240s in trading windows, 900s outside."""
-    return 240 if _in_trading_window(now) else 900
+    """Trends warm-loop sleep: 60s in trading windows, 900s outside.
+
+    60s < TRENDS_TTL (120s) so an active user's holdings are refreshed
+    before their cache rows expire; the warm scope is active users only
+    (see _trends_warm_once), so the shorter cadence does not recreate
+    the all-users burst that got Tencent throttled."""
+    return 60 if _in_trading_window(now) else 900
 TRENDS_REF = "https://quote.eastmoney.com/"
 # Eastmoney trends2 hosts tried in order (v1.4.4): push2his primary,
 # push2delay alternate (same API/format incl. preClose, verified
@@ -4747,6 +4768,17 @@ TRENDS_HOSTS = [h.strip() for h in os.environ.get(
 # serial waves and the page took half a minute to draw curves. The
 # global upstream cap (_UPSTREAM_MAX_CONC=20) still bounds total HTTP.
 _trends_sem = asyncio.Semaphore(12)
+# Tencent minute API gets its own narrow gate: production 2026-12-15,
+# single calls succeeded but the 12-wide warm burst got WAF-throttled
+# to ~20% success (the rest fell back to 15min-delayed Yahoo). 4-wide
+# keeps a cold ~60-holding page at ~15 short waves instead of the old
+# half-minute, without presenting Tencent a 12-connection burst.
+_tencent_trends_sem = asyncio.Semaphore(4)
+_TENCENT_TRENDS_ATTEMPTS = 2      # one retry on transient failure
+_TENCENT_TRENDS_RETRY_BACKOFF = 0.6  # seconds (+ jitter), sem released
+# Warm-loop tasks additionally cap at 4 concurrent so background warming
+# can never occupy all _trends_sem slots ahead of a page request.
+_trends_warm_sem = asyncio.Semaphore(4)
 _trends_fail_until: dict = {}   # secid -> ts until which upstream calls are skipped
 _us_prefix_cache: dict = {}     # ticker -> working Eastmoney prefix (105/106/107)
 _secid_fail_at: dict = {}       # holding code -> last all-prefixes-failed ts
@@ -4961,25 +4993,19 @@ def _yahoo_symbol(secid: str) -> Optional[str]:
     return None
 
 
-async def _fetch_tencent_trends(secid: str, date_str: str) -> Optional[dict]:
-    """Minute closes from Tencent as an Eastmoney fallback (v1.4.0).
-    Tencent's minute query only serves the current session, so callers
-    must restrict this to date_str == today. Rows are "HHMM price vol amt"
-    with no date; A/HK times are Beijing time, US times are ET (converted
-    via ET_TZ, shifted back a day when they land in the future, i.e. the
-    previous US session). pre_close comes from qt[4] (verified 2026-11-23
-    against Sina prev_close for 600519/688137/301080). Payloads with
-    fewer than 10 points are rejected (Tencent US returns a single
-    placeholder row outside US hours). Host is bare ifzq.gtimg.cn:
-    web.ifzq.gtimg.cn returns a Tencent WAF 501 page from s-sj2
-    (verified 2026-12-15; bare host serves the identical payload)."""
-    tcode = _tencent_code(secid)
-    if not tcode:
-        return None
+async def _fetch_tencent_trends_once(secid: str, date_str: str,
+                                     tcode: str) -> Optional[dict]:
+    """One Tencent minute-trends attempt (no gate/retry — see wrapper).
+
+    Raises on transport/HTTP/payload failure so the wrapper can log and
+    retry; returns None only for legitimately-unusable answers (stale
+    session date, US placeholder row) where a retry cannot help."""
     resp = await upstream_get(
         f"https://ifzq.gtimg.cn/appstock/app/minute/query?code={tcode}",
         referer="https://gu.qq.com/", timeout=10)
     node = (resp.json().get("data") or {}).get(tcode) or {}
+    if not node:
+        raise RuntimeError("empty tencent trends payload")
     node_date = (node.get("data") or {}).get("date") or ""
     if node_date and node_date != date_str.replace("-", ""):
         return None    # stale session (weekend/holiday): rows carry no
@@ -5010,11 +5036,60 @@ async def _fetch_tencent_trends(secid: str, date_str: str) -> Optional[dict]:
                      .replace(tzinfo=CN_TZ).timestamp())
         points.append([ts, close])
     if len(points) < 10:
-        return None
+        if is_us:
+            return None  # Tencent US placeholder outside US hours
+        raise RuntimeError(
+            f"short tencent trends payload: {len(points)} points")
     points.sort()
     print(f"[trends] {secid} via tencent", flush=True)
     return {"pre_close": pre_close, "points": points}
 
+
+async def _fetch_tencent_trends(secid: str, date_str: str) -> Optional[dict]:
+    """Minute closes from Tencent (A/HK realtime primary since
+    2026-12-15; Eastmoney fallback before that, v1.4.0). Tencent's
+    minute query only serves the current session, so callers must
+    restrict this to date_str == today. Rows are "HHMM price vol amt"
+    with no date; A/HK times are Beijing time, US times are ET
+    (converted via ET_TZ, shifted back a day when they land in the
+    future, i.e. the previous US session). pre_close comes from qt[4]
+    (verified 2026-11-23 against Sina prev_close for
+    600519/688137/301080). Payloads with fewer than 10 points are
+    rejected (Tencent US returns a single placeholder row outside US
+    hours). Host is bare ifzq.gtimg.cn: web.ifzq.gtimg.cn returns a
+    Tencent WAF 501 page from s-sj2 (verified 2026-12-15; bare host
+    serves the identical payload).
+
+    Production 2026-12-15: single calls succeeded but the 12-wide
+    warm burst was WAF-throttled to ~20% success, silently (the
+    exception was swallowed by the caller), and the rest fell back to
+    15min-delayed Yahoo. So: a dedicated 4-wide semaphore, one retry
+    after a short jittered backoff (semaphore released while waiting),
+    and one log line per failed attempt with exception type + HTTP
+    status. Returns None after the final failure (caller falls back
+    to Eastmoney/Yahoo unchanged)."""
+    tcode = _tencent_code(secid)
+    if not tcode:
+        return None
+    for attempt in range(1, _TENCENT_TRENDS_ATTEMPTS + 1):
+        try:
+            async with _tencent_trends_sem:
+                return await _fetch_tencent_trends_once(
+                    secid, date_str, tcode)
+        except Exception as e:
+            status = getattr(getattr(e, "response", None),
+                             "status_code", None)
+            print(f"[trends] {secid} tencent attempt "
+                  f"{attempt}/{_TENCENT_TRENDS_ATTEMPTS} failed: "
+                  f"{type(e).__name__}"
+                  f"{f' status={status}' if status else ''}: {e}",
+                  flush=True)
+            if attempt >= _TENCENT_TRENDS_ATTEMPTS or \
+                    "circuit open" in str(e):
+                return None
+            backoff = _TENCENT_TRENDS_RETRY_BACKOFF
+            await asyncio.sleep(backoff + random.uniform(0, backoff / 2))
+    return None
 
 async def _fetch_yahoo_trends(secid: str, date_str: str) -> Optional[dict]:
     """Minute closes from the Yahoo Finance chart API as a
@@ -5068,7 +5143,7 @@ async def _fetch_yahoo_trends(secid: str, date_str: str) -> Optional[dict]:
     return {"pre_close": pre_close, "points": points}
 
 
-async def fetch_stock_trends(secid: str, date_str: str) -> Optional[dict]:
+async def _fetch_stock_trends_once(secid: str, date_str: str) -> Optional[dict]:
     """Minute closes for one stock: {"pre_close": float|None,
     "points": [[ts, close], ...]}. DB-cached per (secid, date); today's
     rows refresh after TRENDS_TTL, past dates never refetch. Returns None
@@ -5112,7 +5187,7 @@ async def fetch_stock_trends(secid: str, date_str: str) -> Optional[dict]:
         return json.loads(latest["payload"]) if latest else None
 
     # Per-secid failure backoff (v1.4.0): after all upstreams fail, skip
-    # upstream calls for TRENDS_FAIL_BACKOFF so the 240s warm loop doesn't
+    # upstream calls for TRENDS_FAIL_BACKOFF so the warm loop doesn't
     # hammer a throttled IP. Fresh same-date cache already returned above.
     if time.time() < _trends_fail_until.get(secid, 0):
         return _fallback()
@@ -5190,6 +5265,15 @@ async def fetch_stock_trends(secid: str, date_str: str) -> Optional[dict]:
         _trends_fail_until[secid] = time.time() + TRENDS_FAIL_BACKOFF
     return _fallback()
 
+
+
+async def fetch_stock_trends(secid: str, date_str: str) -> Optional[dict]:
+    """Singleflight wrapper: concurrent page + warm requests for the
+    same (secid, date) share one upstream fetch instead of doubling
+    Tencent load (2026-12-15 throttling fix)."""
+    return await _singleflight(
+        f"trends:{secid}:{date_str}",
+        lambda: _fetch_stock_trends_once(secid, date_str))
 
 async def fetch_holding_trends(code: str, market_map: Optional[dict], date_str: str,
                                name: Optional[str] = None,
@@ -6350,7 +6434,15 @@ def _prune_trends_cache():
 
 
 async def _trends_warm_once():
-    """One trends-warm cycle (extracted for benchmarking/testing)."""
+    """One trends-warm cycle (extracted for benchmarking/testing).
+
+    Scope is users active in the last 10 minutes (2026-12-15): warming
+    every user's ~302 funds / ~800 secids every cycle burst Tencent
+    into WAF throttling (~20% success, rest delayed Yahoo), and idle
+    users' curves are recomputed on demand anyway. Fresh installs
+    (no sessions yet) still warm everyone. Warm tasks run at most
+    4-wide (_trends_warm_sem) so background warming never queues
+    ahead of a page request for _trends_sem slots."""
     _prune_trends_cache()
     if not _in_trading_window():
         # Outside any session (weekend/holiday/night gap): minute
@@ -6358,10 +6450,21 @@ async def _trends_warm_once():
         # 900s off-window cadence still re-checks.
         _wstat("trends_warm", last_run=time.time(),
                last_result="outside trading window, skipped")
-        return {"funds": 0, "secids": 0, "skipped": True}
+        return {"funds": 0, "secids": 0, "skipped": True,
+                "active_users": 0}
+    active_uids, n_sessions = _active_uids()
     with db() as conn:
-        rows = conn.execute(
-            "SELECT DISTINCT fund_code, fund_name FROM user_funds").fetchall()
+        if n_sessions and active_uids:
+            marks = ",".join("?" * len(active_uids))
+            rows = conn.execute(
+                "SELECT DISTINCT fund_code, fund_name FROM user_funds "
+                f"WHERE user_id IN ({marks})", active_uids).fetchall()
+        elif n_sessions:
+            rows = []      # sessions exist, nobody active: warm nothing
+        else:
+            rows = conn.execute(
+                "SELECT DISTINCT fund_code, fund_name FROM user_funds"
+            ).fetchall()
     n = 0
     if rows:
         date_str = datetime.now(CN_TZ).strftime("%Y-%m-%d")
@@ -6375,42 +6478,51 @@ async def _trends_warm_once():
                     uniq.setdefault(h["code"], (mmap, h.get("name"), h.get("market")))
             if _is_feeder(r["fund_name"], hold["holdings"]):
                 feeder_codes.append(r["fund_code"])
+
+        async def _warm_holding(code, mmap, name, market):
+            async with _trends_warm_sem:
+                await asyncio.sleep(random.uniform(0, 0.3))
+                await fetch_holding_trends(code, mmap, date_str, name, market)
+
         await asyncio.gather(*[
-            _jittered(fetch_holding_trends(c, m, date_str, n, mk))
-            for c, (m, n, mk) in uniq.items()])
+            _warm_holding(c, m, nm, mk)
+            for c, (m, nm, mk) in uniq.items()])
         n = len(uniq)
         for fc in feeder_codes:
             idx = await resolve_fund_index(fc)
             if idx and idx.get("secid"):
-                async with _trends_sem:
+                async with _trends_warm_sem, _trends_sem:
                     await fetch_stock_trends(idx["secid"], date_str)
                 n += 1
         # Bond-fund curve sources: every bond-proxy ETF's minute trends.
         proxy_secids = {pr[0] for pr in BOND_PROXIES.values()} | {BOND_PROXY_DEFAULT[0]}
 
         async def _warm_proxy(secid):
-            async with _trends_sem:
+            async with _trends_warm_sem, _trends_sem:
                 await fetch_stock_trends(secid, date_str)
 
         await asyncio.gather(*[_warm_proxy(s) for s in sorted(proxy_secids)])
         n += len(proxy_secids)
         _wstat("trends_warm", last_run=time.time(),
-               last_result=f"refreshed {n} secids for {len(rows)} funds")
+               last_result=(f"refreshed {n} secids for {len(rows)} funds "
+                            f"({len(active_uids)} active users)"))
         print(f"[trends-warm] refreshed {n} secids "
-              f"for {len(rows)} funds", flush=True)
+              f"for {len(rows)} funds ({len(active_uids)} active users)",
+              flush=True)
     else:
         _wstat("trends_warm", last_run=time.time(),
-               last_result="no watchlist funds")
-    return {"funds": len(rows), "secids": n, "skipped": False}
-
+               last_result="no active users" if n_sessions
+               else "no watchlist funds")
+    return {"funds": len(rows), "secids": n, "skipped": False,
+            "active_users": len(active_uids)}
 
 async def _trends_warm_loop():
     """Keep stock_trends_cache hot: refresh minute trends for the union of
     holding codes across all users' watchlists (plus feeder funds'
     tracking-index secids), so the first /api/history/today call never
     waits on Eastmoney. Runs beside the quote warmer; startup is never
-    blocked; errors are logged and skipped. Cycle: 240s in trading
-    windows, 900s outside (v1.4.0)."""
+    blocked; errors are logged and skipped. Cycle: 60s in trading
+    windows (active users only, TRENDS_TTL is 120s), 900s outside."""
     await asyncio.sleep(10 + random.uniform(0, 10))
     while True:
         try:
