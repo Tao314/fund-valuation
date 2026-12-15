@@ -116,6 +116,9 @@ BACKUP_NAME_RE = re.compile(r"^fund-backup-\d{8}-\d{6}\.db(\.gz)?$")
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36"
 FUND_CODE_RE = re.compile(r"^\d{6}$")
 QUOTE_TTL = 45          # seconds, in-memory global cache
+SINA_QUOTE_CHUNK = 200  # max symbols per hq.sinajs request (2026-12-15:
+                        # one ~900-symbol URL truncates/throttles and
+                        # HK/US silently fall through to delayed Yahoo)
 NAV_TTL = 600           # seconds, DB cache
 HOLDINGS_TTL = 86400    # seconds, DB cache
 FUND_TYPE_TTL = 30 * 86400  # seconds, DB cache (fund type rarely changes)
@@ -2057,7 +2060,8 @@ _SOURCE_CATALOG = [
     ("em_pingzhong", "东财 pingzhongdata", "东方财富",
      "股票仓位（未披露补齐）、持仓市场映射", "主源"),
     ("em_trends", "东财分时 trends2", "东方财富",
-     "股票分钟分时（估值曲线）；push2his 主机、push2delay 备用主机", "主源"),
+     "股票分钟分时（估值曲线）；美/日/韩/台股主源，A/港股备用"
+     "（sj2 连不上 push2his、push2delay 502，2026-12-15 起降级）", "备用"),
     ("em_ulist", "东财批量行情 ulist", "东方财富",
      "日/韩股持仓批量行情（新浪不覆盖）", "主源"),
     ("twse", "台湾证交所/柜买 OpenAPI", "台湾证交所",
@@ -2081,9 +2085,9 @@ _SOURCE_CATALOG = [
     ("yahoo_nav", "Yahoo 净值", "Yahoo Finance",
      "香港互认基金净值（东财无此数据）", "主源"),
     ("yahoo_trends", "Yahoo 分时", "Yahoo Finance",
-     "股票 1 分钟分时（东财双主机被限流时接管曲线）", "兜底"),
+     "股票 1 分钟分时（最后兜底；A/港股延迟约 15 分钟）", "兜底"),
     ("tencent", "腾讯分时", "腾讯",
-     "股票分钟分时（东财限流时兜底，A/港股）", "兜底"),
+     "A/港股分钟分时实时主源（估值曲线，2026-12-15 起）", "主源"),
     ("ipapi", "IP 归属地", "ip-api.com",
      "登录 IP 省市（管理页用户列表）", "主源"),
     ("fuyao_nav", "同花顺净值", "同花顺",
@@ -4557,62 +4561,67 @@ async def _refresh_quotes(symbols: list[str]) -> dict:
         _quote_cache.update(at=now, quotes={**cached, **quotes})
         return {s: _quote_cache["quotes"][s] for s in symbols if s in _quote_cache["quotes"]}
     sina_failed = False
-    try:
-        resp = await upstream_get("https://hq.sinajs.cn/list=" + ",".join(sina_syms), referer="https://finance.sina.com.cn/")
-        text = resp.content.decode("gbk", errors="replace")
-        for line in text.splitlines():
-            m = re.match(r'var hq_str_(\w+)="(.*)";', line.strip())
-            if not m:
-                continue
-            sym, fields = m.group(1), m.group(2).split(",")
-            try:
-                if sym.startswith("gb_"):
-                    # US layout (verified 2026-11-19): 0=name,1=current,2=change%,3=Beijing datetime,26=prev close
-                    # Extended hours (verified 2026-11-20): 21=ext price,24=ext timestamp; see us_quote_with_ext
-                    quotes[sym] = us_quote_with_ext(fields)
-                elif sym.startswith("hk"):
-                    # HK layout (verified 2026-11-19): 0=EN name,1=CN name,2=open,3=prev close,
-                    # 4=high,5=low,6=current,7=change,8=change%,17=date,18=time
-                    prev, cur = float(fields[3]), float(fields[6])
-                    if cur <= 0 and prev > 0:
-                        cur = prev  # pre-open current=0 -> prev close (0 change)
-                    chg = (cur - prev) / prev * 100 if prev else 0.0
-                    # Stale-date check only (no HK holiday table — HK
-                    # trades on some CN holidays; see _cn_market_open).
-                    try:
-                        qd = datetime.strptime(fields[17], "%Y-%m-%d").date()
-                        if qd < _cn_quote_ref_day(now_cn):
-                            chg, cur = 0.0, prev
-                    except (ValueError, IndexError):
-                        pass
-                    quotes[sym] = {"name": fields[1], "prev_close": prev, "current": cur,
-                                   "change_pct": chg,
-                                   "quote_time": f"{fields[17]} {fields[18]}" if len(fields) > 18 else None}
-                else:
-                    # A-share layout: 0=name,1=open,2=prev close,3=current,30=date,31=time
-                    prev, cur = float(fields[2]), float(fields[3])
-                    if cur <= 0 and prev > 0:
-                        cur = prev  # pre-open current=0 -> prev close (0 change)
-                    chg = (cur - prev) / prev * 100 if prev else 0.0
-                    if now_cn.date() in CN_HOLIDAYS:
-                        # A-share holiday: same replay as US holidays —
-                        # Sina carries the last close with the previous
-                        # session's change. Carry the close, no move.
-                        chg, cur = 0.0, prev
-                    else:
+    # Chunked (SINA_QUOTE_CHUNK): a single ~900-symbol URL gets
+    # truncated/throttled upstream and the missing HK/US symbols
+    # silently degrade to delayed Yahoo quotes (2026-12-15).
+    for _ci in range(0, len(sina_syms), SINA_QUOTE_CHUNK):
+        chunk = sina_syms[_ci:_ci + SINA_QUOTE_CHUNK]
+        try:
+            resp = await upstream_get("https://hq.sinajs.cn/list=" + ",".join(chunk), referer="https://finance.sina.com.cn/")
+            text = resp.content.decode("gbk", errors="replace")
+            for line in text.splitlines():
+                m = re.match(r'var hq_str_(\w+)="(.*)";', line.strip())
+                if not m:
+                    continue
+                sym, fields = m.group(1), m.group(2).split(",")
+                try:
+                    if sym.startswith("gb_"):
+                        # US layout (verified 2026-11-19): 0=name,1=current,2=change%,3=Beijing datetime,26=prev close
+                        # Extended hours (verified 2026-11-20): 21=ext price,24=ext timestamp; see us_quote_with_ext
+                        quotes[sym] = us_quote_with_ext(fields)
+                    elif sym.startswith("hk"):
+                        # HK layout (verified 2026-11-19): 0=EN name,1=CN name,2=open,3=prev close,
+                        # 4=high,5=low,6=current,7=change,8=change%,17=date,18=time
+                        prev, cur = float(fields[3]), float(fields[6])
+                        if cur <= 0 and prev > 0:
+                            cur = prev  # pre-open current=0 -> prev close (0 change)
+                        chg = (cur - prev) / prev * 100 if prev else 0.0
+                        # Stale-date check only (no HK holiday table — HK
+                        # trades on some CN holidays; see _cn_market_open).
                         try:
-                            qd = datetime.strptime(fields[30], "%Y-%m-%d").date()
+                            qd = datetime.strptime(fields[17], "%Y-%m-%d").date()
                             if qd < _cn_quote_ref_day(now_cn):
                                 chg, cur = 0.0, prev
                         except (ValueError, IndexError):
                             pass
-                    quotes[sym] = {"name": fields[0], "prev_close": prev, "current": cur,
-                                   "change_pct": chg,
-                                   "quote_time": f"{fields[30]} {fields[31]}" if len(fields) > 31 else None}
-            except (ValueError, IndexError):
-                continue
-    except Exception:
-        sina_failed = True
+                        quotes[sym] = {"name": fields[1], "prev_close": prev, "current": cur,
+                                       "change_pct": chg,
+                                       "quote_time": f"{fields[17]} {fields[18]}" if len(fields) > 18 else None}
+                    else:
+                        # A-share layout: 0=name,1=open,2=prev close,3=current,30=date,31=time
+                        prev, cur = float(fields[2]), float(fields[3])
+                        if cur <= 0 and prev > 0:
+                            cur = prev  # pre-open current=0 -> prev close (0 change)
+                        chg = (cur - prev) / prev * 100 if prev else 0.0
+                        if now_cn.date() in CN_HOLIDAYS:
+                            # A-share holiday: same replay as US holidays —
+                            # Sina carries the last close with the previous
+                            # session's change. Carry the close, no move.
+                            chg, cur = 0.0, prev
+                        else:
+                            try:
+                                qd = datetime.strptime(fields[30], "%Y-%m-%d").date()
+                                if qd < _cn_quote_ref_day(now_cn):
+                                    chg, cur = 0.0, prev
+                            except (ValueError, IndexError):
+                                pass
+                        quotes[sym] = {"name": fields[0], "prev_close": prev, "current": cur,
+                                       "change_pct": chg,
+                                       "quote_time": f"{fields[30]} {fields[31]}" if len(fields) > 31 else None}
+                except (ValueError, IndexError):
+                    continue
+        except Exception:
+            sina_failed = True
     # A-share symbols Sina produced nothing for (hard failure, or empty
     # lines under throttling) fall back to fuyao snapshot (v1.4.8). HK/US
     # have no fuyao coverage and fall back to Yahoo chart quotes instead.
@@ -4680,9 +4689,14 @@ def quotes_stale() -> bool:
 # computed from holdings' minute closes (replaces snapshot recording,
 # v1.2.0). Verified 2026-11-20: data.preClose present; rows are
 # "YYYY-MM-DD HH:MM,open,close,high,low,vol,amount,avg" in Beijing time.
-TRENDS_TTL = 300            # seconds, DB cache for today's session (trading window)
+TRENDS_TTL = 60             # seconds, DB cache for today's session (trading
+                            # window; 300 until 2026-12-15 — stacked on
+                            # Yahoo's ~15min delay the curve lagged ~20min)
 TRENDS_TTL_OFF = 1800       # seconds, DB cache outside trading windows (v1.4.0)
-TRENDS_FAIL_BACKOFF = 900   # seconds, per-secid upstream failure backoff (v1.4.0)
+TRENDS_FAIL_BACKOFF = 120   # seconds, per-secid upstream failure backoff
+                            # (900 in v1.4.0; with a realtime primary a
+                            # 15min blind spot after one transient
+                            # failure recreates the delay being fixed)
 
 
 def _in_trading_window(now: Optional[datetime] = None) -> bool:
@@ -4714,7 +4728,7 @@ def _in_trading_window(now: Optional[datetime] = None) -> bool:
 
 
 def _trends_ttl(now: Optional[datetime] = None) -> int:
-    """Trends cache TTL: 300s in trading windows, 1800s outside (v1.4.0)."""
+    """Trends cache TTL: 60s in trading windows, 1800s outside."""
     return TRENDS_TTL if _in_trading_window(now) else TRENDS_TTL_OFF
 
 
@@ -4960,6 +4974,10 @@ async def _fetch_tencent_trends(secid: str, date_str: str) -> Optional[dict]:
         f"https://web.ifzq.gtimg.cn/appstock/app/minute/query?code={tcode}",
         referer="https://gu.qq.com/", timeout=10)
     node = (resp.json().get("data") or {}).get(tcode) or {}
+    node_date = (node.get("data") or {}).get("date") or ""
+    if node_date and node_date != date_str.replace("-", ""):
+        return None    # stale session (weekend/holiday): rows carry no
+                       # per-row date, serving them would misdate points
     rows = ((node.get("data") or {}).get("data")) or []
     qt = ((node.get("qt") or {}).get(tcode)) or []
     pre_close = _fnum(qt[4]) if len(qt) > 4 else None
@@ -4988,6 +5006,7 @@ async def _fetch_tencent_trends(secid: str, date_str: str) -> Optional[dict]:
     if len(points) < 10:
         return None
     points.sort()
+    print(f"[trends] {secid} via tencent", flush=True)
     return {"pre_close": pre_close, "points": points}
 
 
@@ -5060,7 +5079,15 @@ async def fetch_stock_trends(secid: str, date_str: str) -> Optional[dict]:
     then push2delay — Tencent US minute data has no usable series, so
     US curves need the alternate Eastmoney host as their fallback).
     v1.4.5: when both Eastmoney hosts fail (s-sj2 IP throttled on
-    both), Yahoo Finance 1m chart data is tried before Tencent."""
+    both), Yahoo Finance 1m chart data is tried before Tencent.
+    2026-12-15: Eastmoney trends2 is unreachable from s-sj2 (push2his
+    connect-fail, push2delay 502) and Yahoo A/HK minute data lags
+    ~15min, so for A/HK today Tencent ifzq minute data (realtime,
+    verified 2026-12-15: HK last point 11:33 at 11:32 Beijing,
+    pre_close in qt[4]; Sina getKLineData scale=1 is realtime for
+    A-shares but returns null for HK) is the primary, Eastmoney the
+    backup, Yahoo last. US/JP/KR/TW keep Eastmoney -> Yahoo ->
+    Tencent (Tencent US minute data is a single placeholder row)."""
     today_str = datetime.now(CN_TZ).strftime("%Y-%m-%d")
     with db() as conn:
         row = conn.execute(
@@ -5086,7 +5113,14 @@ async def fetch_stock_trends(secid: str, date_str: str) -> Optional[dict]:
 
     payload = None
     hard_fail = True   # stays True only if every Eastmoney host hard-fails
-    for host in TRENDS_HOSTS:
+    tencent_tried = False
+    if date_str == today_str and secid.split(".", 1)[0] in ("0", "1", "116"):
+        tencent_tried = True
+        try:
+            payload = await _fetch_tencent_trends(secid, date_str)
+        except Exception:
+            payload = None
+    for host in TRENDS_HOSTS if payload is None else ():
         try:
             resp = await upstream_get(
                 f"https://{host}.eastmoney.com/api/qt/stock/trends2/get"
@@ -5116,14 +5150,14 @@ async def fetch_stock_trends(secid: str, date_str: str) -> Optional[dict]:
             continue
 
     if payload is None and date_str == today_str:
-        # Eastmoney yielded nothing usable (throttled IP returns empty):
-        # try Yahoo first (v1.4.5 — Tencent has no usable US series),
-        # then Tencent (v1.4.0), before giving up.
+        # Primary/backup yielded nothing usable: Yahoo next (delayed
+        # ~15min for A/HK, but better than a stale cache), then
+        # Tencent if it was not already the primary.
         try:
             payload = await _fetch_yahoo_trends(secid, date_str)
         except Exception:
             payload = None
-        if payload is None:
+        if payload is None and not tencent_tried:
             try:
                 payload = await _fetch_tencent_trends(secid, date_str)
             except Exception:
