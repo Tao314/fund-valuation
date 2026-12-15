@@ -4742,7 +4742,11 @@ TRENDS_REF = "https://quote.eastmoney.com/"
 # for testing, e.g. TRENDS_HOSTS=push2delay.
 TRENDS_HOSTS = [h.strip() for h in os.environ.get(
     "TRENDS_HOSTS", "push2his,push2delay").split(",") if h.strip()]
-_trends_sem = asyncio.Semaphore(5)
+# 12, not 5 (2026-12-15): a Tencent minute call takes ~1.5s, so at
+# sem=5 a cold /api/history/today over ~60 unique holdings ran ~12
+# serial waves and the page took half a minute to draw curves. The
+# global upstream cap (_UPSTREAM_MAX_CONC=20) still bounds total HTTP.
+_trends_sem = asyncio.Semaphore(12)
 _trends_fail_until: dict = {}   # secid -> ts until which upstream calls are skipped
 _us_prefix_cache: dict = {}     # ticker -> working Eastmoney prefix (105/106/107)
 _secid_fail_at: dict = {}       # holding code -> last all-prefixes-failed ts
@@ -4966,12 +4970,14 @@ async def _fetch_tencent_trends(secid: str, date_str: str) -> Optional[dict]:
     previous US session). pre_close comes from qt[4] (verified 2026-11-23
     against Sina prev_close for 600519/688137/301080). Payloads with
     fewer than 10 points are rejected (Tencent US returns a single
-    placeholder row outside US hours)."""
+    placeholder row outside US hours). Host is bare ifzq.gtimg.cn:
+    web.ifzq.gtimg.cn returns a Tencent WAF 501 page from s-sj2
+    (verified 2026-12-15; bare host serves the identical payload)."""
     tcode = _tencent_code(secid)
     if not tcode:
         return None
     resp = await upstream_get(
-        f"https://web.ifzq.gtimg.cn/appstock/app/minute/query?code={tcode}",
+        f"https://ifzq.gtimg.cn/appstock/app/minute/query?code={tcode}",
         referer="https://gu.qq.com/", timeout=10)
     node = (resp.json().get("data") or {}).get(tcode) or {}
     node_date = (node.get("data") or {}).get("date") or ""
@@ -5031,7 +5037,7 @@ async def _fetch_yahoo_trends(secid: str, date_str: str) -> Optional[dict]:
             resp = await upstream_get(
                 f"https://{host}.finance.yahoo.com/v8/finance/chart/{symbol}"
                 "?interval=1m&range=1d&includePrePost=false",
-                timeout=15)
+                timeout=8)
             found = (resp.json().get("chart") or {}).get("result")
             if found:
                 result = found[0]
@@ -5126,7 +5132,7 @@ async def fetch_stock_trends(secid: str, date_str: str) -> Optional[dict]:
                 f"https://{host}.eastmoney.com/api/qt/stock/trends2/get"
                 f"?secid={secid}&fields1=f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,f13"
                 "&fields2=f51,f52,f53,f54,f55,f56,f57,f58&iscr=0&iscca=0",
-                referer=TRENDS_REF, timeout=15)
+                referer=TRENDS_REF, timeout=8)
             data = resp.json().get("data")
             if not data:
                 continue    # throttled/empty on this host: try the next

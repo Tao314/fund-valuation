@@ -51,7 +51,10 @@ def _tencent_body(code, date_compact, pre_close="1539.80"):
 class TestTencentTrendsParse(unittest.TestCase):
     def _fetch(self, secid, date_str, body):
         async def fake_get(url, **kw):
-            self.assertIn("web.ifzq.gtimg.cn", url)
+            # Bare host only: web.ifzq.gtimg.cn is WAF-blocked (501)
+            # from s-sj2 (2026-12-15), bare ifzq serves the same shape.
+            self.assertIn("https://ifzq.gtimg.cn/", url)
+            self.assertNotIn("web.ifzq", url)
             return FakeResp(text=body, content=body.encode())
         with patch.object(app, "upstream_get", fake_get):
             return asyncio.run(app._fetch_tencent_trends(secid, date_str))
@@ -181,3 +184,8 @@ class TestSinaQuoteChunking(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestTrendsConcurrency(unittest.TestCase):
+    def test_trends_semaphore_wide_enough_for_cold_curve(self):
+        self.assertGreaterEqual(app._trends_sem._value, 10)
