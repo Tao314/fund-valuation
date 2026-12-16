@@ -101,7 +101,7 @@ class TestLayeredTtl(unittest.TestCase):
     def test_ttl_layers(self):
         self.assertEqual(app._EST_TTL, 30)
         self.assertEqual(app._EST_STALE_MAX, 60)
-        self.assertEqual(app._SERIES_TTL, 60)
+        self.assertEqual(app._SERIES_TTL, 30)  # 60 until 2026-12-16 curve-lag fix
         self.assertEqual(app._SERIES_STALE_MAX, 120)
         self.assertEqual(app.QUOTE_TTL, 45)
         self.assertEqual(app._UPSTREAM_TIMEOUT_CAPS["sina"], 10)

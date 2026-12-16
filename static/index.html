@@ -2956,6 +2956,42 @@ async function loadHistory() {
       saveCachedHistory();
     }
   } catch { /* sparkline is optional; keep previous series, never break cards */ }
+  scheduleHistoryRefresh();
+}
+// Curve catch-up: the estimates poll is 60s, so a curve that is empty
+// (first minutes after the open) or whose last point is >75s old would
+// otherwise lag minutes behind the card numbers (2026-12-16: empty at
+// 09:49, curve only at 09:53). While any shown fund is trading and its
+// curve is empty/stale, re-pull history on a short timer (8s empty,
+// bounded tries so a legitimately dataless fund does not spin; 20s
+// stale) and repaint only the sparklines. Hidden page never re-pulls.
+let histRefreshTimer = null, histEmptyTries = 0;
+function scheduleHistoryRefresh() {
+  clearTimeout(histRefreshTimer);
+  const funds = (window.estimateData && window.estimateData.funds) || [];
+  const trading = funds.filter(f => !f.no_stock_holdings &&
+    fundMarketStatus(f).session === "trading");
+  if (!trading.length) { histEmptyTries = 0; return; }
+  const nowS = Date.now() / 1000;
+  const isEmpty = f => {
+    const pts = historySeries[f.fund_code];
+    return !Array.isArray(pts) || pts.length < 2;
+  };
+  const anyEmpty = trading.some(isEmpty);
+  const anyStale = trading.some(f => {
+    const pts = historySeries[f.fund_code];
+    return Array.isArray(pts) && pts.length >= 2 &&
+      nowS - pts[pts.length - 1][0] > 75;
+  });
+  if (!anyEmpty && !anyStale) { histEmptyTries = 0; return; }
+  if (anyEmpty && ++histEmptyTries > 30) return; // ~4min, then 60s poll
+  if (!anyEmpty) histEmptyTries = 0;
+  histRefreshTimer = setTimeout(() => {
+    if (document.visibilityState !== "visible") return;
+    loadHistory().then(() => {
+      if (window.estimateData) refreshSparklines(window.estimateData);
+    });
+  }, anyEmpty ? 8000 : 20000);
 }
 function fmtHM(ts) {
   const d = new Date(ts * 1000);
@@ -4861,7 +4897,7 @@ async function loadEstimates() {
     if ($("view-holdings").style.display !== "none") loadHoldings();
     syncRefreshCaps();
     setErr("");
-    histP.then(() => { if (window.estimateData === data) refreshSparklines(data); });
+    histP.then(() => { if (window.estimateData === data) { refreshSparklines(data); scheduleHistoryRefresh(); } });
     noteEstFreshness(data, viaCatchUp);
   } catch (e) { if (String(e.message).includes("登录")) showAuth(); else setErr(e.message); }
   finally { refreshing = false; rb.disabled = false; rb.classList.remove("spinning"); }

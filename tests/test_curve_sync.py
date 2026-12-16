@@ -45,7 +45,11 @@ class TestSeriesStaleThreshold(unittest.TestCase):
         # The wait path must only trigger past the normal refresh
         # cadence, never on every request.
         self.assertGreater(app._SERIES_STALE_MAX, app._SERIES_TTL)
-        self.assertEqual(app._SERIES_TTL, 60)
+        # 30s since 2026-12-16 (60s series TTL stacked with trends TTL
+        # and the page poll into a 2-4min curve lag); all-empty series
+        # revalidate after _SERIES_EMPTY_TTL instead.
+        self.assertEqual(app._SERIES_TTL, 30)
+        self.assertLess(app._SERIES_EMPTY_TTL, app._SERIES_TTL)
         # 120s, not minutes (perf tier 1: curve 60-120s): the sparkline's
         # last point is overridden with the card value, so only mid-curve
         # staleness is at stake.

@@ -152,13 +152,15 @@ class TestTrendsSourceOrder(unittest.TestCase):
         self.assertEqual(out["pre_close"], 127.53)
         self.assertFalse(any("ifzq" in u for u in calls))
 
-    def test_trends_ttl_120_in_trading_window(self):
-        # 120s TTL + 60s active-only warm: warm refreshes before expiry
-        # without refetching every user's holdings into a Tencent burst.
-        self.assertEqual(app.TRENDS_TTL, 120)
-        self.assertEqual(app._trends_ttl(cn(2026, 12, 15, 10, 0)), 120)
-        self.assertLess(app._warm_interval(cn(2026, 12, 15, 10, 0)),
-                        app.TRENDS_TTL)
+    def test_trends_ttl_60_in_trading_window(self):
+        # 60s TTL + 60s active-only warm: 120s TTL stacked with the
+        # series cache and page poll into a 2-4min curve lag
+        # (2026-12-16); active holdings (~60 secids) refetching each
+        # warm cycle through the 4-wide Tencent semaphore is bounded.
+        self.assertEqual(app.TRENDS_TTL, 60)
+        self.assertEqual(app._trends_ttl(cn(2026, 12, 15, 10, 0)), 60)
+        self.assertLessEqual(app._warm_interval(cn(2026, 12, 15, 10, 0)),
+                             app.TRENDS_TTL)
         self.assertEqual(app._trends_ttl(cn(2026, 12, 13, 10, 0)),
                          app.TRENDS_TTL_OFF)  # Sunday
 
@@ -391,3 +393,64 @@ if __name__ == "__main__":
 class TestTrendsConcurrency(unittest.TestCase):
     def test_trends_semaphore_wide_enough_for_cold_curve(self):
         self.assertGreaterEqual(app._trends_sem._value, 10)
+
+
+class TestEarlySessionCurve(unittest.TestCase):
+    """2026-12-16: curve empty at 09:49, appeared 09:53, then lagged
+    minutes. Causes: Tencent payloads with <10 points (first ~10min
+    of the session) were rejected, and an all-empty series sat in the
+    SWR cache for the full TTL while the page polled every 60s."""
+
+    def test_tencent_five_points_early_session_accepted(self):
+        rows = [f"093{i} {1535.0 + i:.2f} 1000 1000000.00"
+                for i in range(5)]
+        qt = ["1", "name", "sh600519", "1539.00", "1539.80"] + ["0"] * 26
+        body = json.dumps({"code": 0, "msg": "", "data": {"sh600519": {
+            "data": {"data": rows, "date": "20261216"},
+            "qt": {"sh600519": qt}}}})
+
+        async def fake_get(url, **kw):
+            return FakeResp(text=body, content=body.encode())
+
+        with patch.object(app, "upstream_get", fake_get):
+            out = asyncio.run(
+                app._fetch_tencent_trends("1.600519", "2026-12-16"))
+        self.assertIsNotNone(out)
+        self.assertEqual(len(out["points"]), 5)
+        self.assertEqual(out["pre_close"], 1539.80)
+
+    def test_empty_series_revalidates_fast(self):
+        import time as _time
+        started = []
+
+        async def fake_refresh(uid):
+            started.append(uid)
+
+        async def run_case(series, age):
+            started.clear()
+            app._series_cache.clear()
+            app._series_tasks.clear()
+            app._series_cache[1] = (_time.time() - age, series)
+            with patch.object(app, "current_user_id", lambda s: 1), \
+                    patch.object(app, "_refresh_series", fake_refresh):
+                await app.history_today(session="x")
+                await asyncio.sleep(0)
+            return bool(started)
+
+        # All-empty aged 6s: refresh (empty TTL 5s), not served stale
+        # for the full series TTL.
+        self.assertTrue(asyncio.run(run_case({"024481": []}, 6)))
+        # Non-empty aged 6s: still fresh under the 30s series TTL.
+        pts = [[1, 0.1], [2, 0.2]]
+        self.assertFalse(asyncio.run(run_case({"024481": pts}, 6)))
+        # Non-empty aged 31s: refresh.
+        self.assertTrue(asyncio.run(run_case({"024481": pts}, 31)))
+        app._series_cache.clear()
+        app._series_tasks.clear()
+
+    def test_frontend_curve_catchup_wired(self):
+        html = (Path(app.__file__).parent / "static" / "index.html") \
+            .read_text(encoding="utf-8")
+        self.assertIn("function scheduleHistoryRefresh()", html)
+        self.assertIn("anyEmpty ? 8000 : 20000", html)
+        self.assertIn("scheduleHistoryRefresh();", html)

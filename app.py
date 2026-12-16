@@ -4699,15 +4699,16 @@ def quotes_stale() -> bool:
 # computed from holdings' minute closes (replaces snapshot recording,
 # v1.2.0). Verified 2026-11-20: data.preClose present; rows are
 # "YYYY-MM-DD HH:MM,open,close,high,low,vol,amount,avg" in Beijing time.
-TRENDS_TTL = 120            # seconds, DB cache for today's session (trading
-                            # window; 300 until 2026-12-15, briefly 60 —
-                            # 60s + a 240s all-users warm loop meant every
-                            # warm cycle refetched ~800 secids and Tencent
-                            # WAF-throttled the burst to ~20% success.
-                            # 120s pairs with a 60s active-users-only warm
-                            # cycle: active holdings stay cached, curve
-                            # data is at most ~2min old, Tencent load is
-                            # bounded by the dedicated semaphore below)
+TRENDS_TTL = 60             # seconds, DB cache for today's session (trading
+                            # window; 300 until 2026-12-15, then 120 for a
+                            # day: 120s TTL + 60s series cache + 60s page
+                            # poll stacked into a 2-4min curve lag, and an
+                            # empty early-morning series took minutes to
+                            # appear. 60s pairs with the 60s active-users-
+                            # only warm cycle: each cycle refetches only
+                            # active holdings (~60 secids through the
+                            # 4-wide Tencent semaphore, ~15s), curve data
+                            # is at most ~1min old)
 TRENDS_TTL_OFF = 1800       # seconds, DB cache outside trading windows (v1.4.0)
 TRENDS_FAIL_BACKOFF = 120   # seconds, per-secid upstream failure backoff
                             # (900 in v1.4.0; with a realtime primary a
@@ -4744,15 +4745,16 @@ def _in_trading_window(now: Optional[datetime] = None) -> bool:
 
 
 def _trends_ttl(now: Optional[datetime] = None) -> int:
-    """Trends cache TTL: 120s in trading windows, 1800s outside."""
+    """Trends cache TTL: 60s in trading windows, 1800s outside."""
     return TRENDS_TTL if _in_trading_window(now) else TRENDS_TTL_OFF
 
 
 def _warm_interval(now: Optional[datetime] = None) -> int:
     """Trends warm-loop sleep: 60s in trading windows, 900s outside.
 
-    60s < TRENDS_TTL (120s) so an active user's holdings are refreshed
-    before their cache rows expire; the warm scope is active users only
+    The 60s cadence matches TRENDS_TTL so an active user's holdings are
+    refreshed about as their cache rows expire; the warm scope is
+    active users only
     (see _trends_warm_once), so the shorter cadence does not recreate
     the all-users burst that got Tencent throttled."""
     return 60 if _in_trading_window(now) else 900
@@ -5035,9 +5037,14 @@ async def _fetch_tencent_trends_once(secid: str, date_str: str,
                                        "%Y-%m-%d %H:%M")
                      .replace(tzinfo=CN_TZ).timestamp())
         points.append([ts, close])
-    if len(points) < 10:
-        if is_us:
-            return None  # Tencent US placeholder outside US hours
+    if len(points) < 10 and is_us:
+        return None  # Tencent US placeholder outside US hours
+    if len(points) < 2:
+        # A/HK: 2-9 points is a legit early session (09:31-09:39) or a
+        # sparse illiquid name -- node_date already proved it is today's
+        # session, so serve it; rejecting <10 kept the curve empty for
+        # the first ~10 minutes (2026-12-16). 0-1 points (convertible
+        # bonds have no Tencent minute data) still falls back.
         raise RuntimeError(
             f"short tencent trends payload: {len(points)} points")
     points.sort()
@@ -6522,7 +6529,7 @@ async def _trends_warm_loop():
     tracking-index secids), so the first /api/history/today call never
     waits on Eastmoney. Runs beside the quote warmer; startup is never
     blocked; errors are logged and skipped. Cycle: 60s in trading
-    windows (active users only, TRENDS_TTL is 120s), 900s outside."""
+    windows (active users only, TRENDS_TTL is 60s), 900s outside."""
     await asyncio.sleep(10 + random.uniform(0, 10))
     while True:
         try:
@@ -8491,7 +8498,13 @@ async def estimates(session: Optional[str] = Cookie(default=None)):
 _series_cache = {}   # uid -> (computed_at_epoch, series dict)
 _series_tasks = {}   # uid -> asyncio.Task running _refresh_series
 _series_gen = {}     # uid -> mutation counter; stale computes don't overwrite
-_SERIES_TTL = 60
+_SERIES_TTL = 30
+# An all-empty series (pre-open compute, or the first minutes after the
+# open before holdings trends land) must not sit in cache for the full
+# TTL: 2026-12-16 the curve only appeared minutes after the open
+# because the empty result was served stale while refreshes trickled.
+# Empty results revalidate after a few seconds instead.
+_SERIES_EMPTY_TTL = 5
 # Staleness bound kept from the pre-SWR policy (the tier-1 perf tests
 # pin it): past this age a series used to make the request wait for
 # the recompute, for fear of the curve visibly disagreeing with the
@@ -8821,7 +8834,10 @@ async def history_today(session: Optional[str] = Cookie(default=None)):
     if hit is not None:
         computed_at, series = hit
         age = time.time() - computed_at
-        if age > _SERIES_TTL and uid not in _series_tasks:
+        ttl = _SERIES_TTL if any(
+            isinstance(v, list) and len(v) >= 2 for v in series.values()
+        ) else _SERIES_EMPTY_TTL
+        if age > ttl and uid not in _series_tasks:
             _series_tasks[uid] = asyncio.create_task(_refresh_series(uid))
         # Same stale-while-revalidate as /api/estimates: the cached
         # series is served immediately however old it is; the
