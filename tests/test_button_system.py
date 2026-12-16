@@ -356,9 +356,11 @@ class TestButtonSystem(unittest.TestCase):
             ".admin-user-row .au-actions { display: inline-flex; gap: 6px; flex: none; vertical-align: middle; margin-left: 4px; align-items: center; }",
         ):
             self.assertIn(rule, st, rule)
-        # pure-text rows stay baseline: mixed-size text shares one
-        # baseline, which is what "aligned" means for text.
-        self.assertIn(".fund-card .fc-row { display: flex; justify-content: space-between; align-items: baseline;", st)
+        # Fund-card rows centre: the credibility pill is a boxed tag,
+        # baseline alignment pushed it 1px below the 20px row and off
+        # the label text centre (measured 2026-12-16); centring keeps
+        # pill and text on one centre line.
+        self.assertIn(".fund-card .fc-row { display: flex; justify-content: space-between; align-items: center;", st)
         self.assertIn(".log-row { display: flex; align-items: baseline; gap: 8px; padding: 8px 0;", st)
         # the three new rules are in the design spec (section 19)
         spec = (Path(__file__).resolve().parent.parent / "docs" / "design-system.md").read_text(encoding="utf-8")

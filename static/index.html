@@ -175,15 +175,14 @@
   .group-title .gt-stats .up, .group-title .gt-stats .down, .group-title .gt-stats .flat { font-weight: 500; font-size: 12px; }
   .fund-card { position: relative; background: var(--bg-card); border: 1px solid #D0D5DD; border-radius: 12px; box-shadow: 0 1px 3px rgba(52,64,80,0.06); padding: 12px; margin-bottom: 12px; transition: box-shadow 1s; overflow: hidden; }
   .fund-card.changed { box-shadow: inset 3px 0 0 var(--warning), 0 1px 3px rgba(52,64,80,0.06); }
-  /* transient update marker: absolute overlay so it never changes card height/layout */
-  .fund-card .fc-updated { position: absolute; right: 10px; bottom: 10px; z-index: 2; pointer-events: none; margin-right: 0; min-height: 0; padding: 2px 6px; font-size: 11px; }
   .fund-card .fc-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 32px; }
   .fund-card .fc-name { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .fund-card .fc-meta { font-size: 11px; line-height: 16px; height: 16px; color: var(--text-muted); margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .fund-card .fc-row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-top: 6px; font-size: 13px; line-height: 1.4; color: var(--text-secondary); flex-wrap: nowrap; height: 24px; }
+  /* row pitch 24px everywhere: meta(16)+8 = row(20)+4, Tristan 2026-12-16 */
+  .fund-card .fc-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 4px; font-size: 13px; line-height: 1.25; color: var(--text-secondary); flex-wrap: nowrap; height: 20px; }
   .fund-card .fc-row .fc-label { white-space: nowrap; font-size: 12px; font-weight: 400; color: var(--text-secondary); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .fund-card .fc-row .fc-note { color: var(--text-muted); }
-  .fund-card .fc-row .fc-cred { display: inline-block; font-size: 12px; font-weight: 500; line-height: 1.5; padding: 2px 8px; margin-left: 5px; border-radius: 6px; vertical-align: middle; white-space: nowrap; }
+  .fund-card .fc-row .fc-cred { display: inline-block; font-size: 12px; font-weight: 500; line-height: 1.25; padding: 2px 8px; margin-left: 5px; border-radius: 6px; vertical-align: middle; white-space: nowrap; transform: translateY(-0.5px); }
   /* credibility tiers avoid red/green/blue: high=amber, mid=pale amber-gray between high and low, low=gray; all borderless like .badge */
   .fund-card .fc-row .fc-cred-hi { background: var(--warning-bg); color: var(--warning); }
   .fund-card .fc-row .fc-cred-mid { background: color-mix(in srgb, var(--warning-bg) 45%, var(--bg-secondary)); color: color-mix(in srgb, var(--warning) 45%, var(--text-secondary)); }
@@ -191,7 +190,7 @@
   .fund-card .fc-row .fc-val { white-space: nowrap; font-variant-numeric: tabular-nums; margin-left: auto; flex: none; }
   .fund-card .fc-row .fc-val b { font-size: 16px; font-weight: 600; color: var(--text-primary); }
   .fund-card .fc-row .up, .fund-card .fc-row .down, .fund-card .fc-row .flat { font-size: 13px; font-weight: 500; }
-  .fund-card .fc-row-diff { border-top: 1px solid var(--border); padding-top: 6px; font-size: 12px; height: 28px; }
+  .fund-card .fc-row-diff { border-top: 1px solid var(--border); padding-top: 3px; font-size: 12px; height: 20px; }
   #fund-cards .fund-card .fc-meta { margin-top: 6px; }
   #fund-cards .fund-card .fc-meta + .fc-row { margin-top: 8px; }
   .fund-card .fc-row-nav .fc-val b { font-size: 13px; font-weight: 500; }
@@ -204,7 +203,7 @@
   .fund-card .fc-code-status { white-space: nowrap; }
   .fund-card .fc-state { font-size: 11px; color: var(--text-muted); font-weight: 400; margin-left: 4px; white-space: nowrap; }
   .fund-card .fc-diff { font-size: 11px; color: var(--text-muted); }
-  .fund-card .fc-spark { position: relative; margin-top: 6px; height: 92px; }
+  .fund-card .fc-spark { position: relative; margin-top: 4px; height: 92px; }
   .fund-card .fc-spark svg { display: block; width: 100%; height: 80px; }
   .fund-card { cursor: pointer; }
   /* holdings page (v3.0.0 Phase 2): reuses .card/.fund-card/.group-title */
@@ -4618,7 +4617,7 @@ function renderFunds(data) {
       <div class="fc-meta">${metaParts.join(" · ")}</div>
       ${rows}
       ${noNavNote}
-      ${f.no_stock_holdings ? "" : sparklineHtml(f, published, st.session === "preopen")}${ch ? '<span class="badge fc-updated">已更新</span>' : ""}
+      ${f.no_stock_holdings ? "" : sparklineHtml(f, published, st.session === "preopen")}
       </div>`;
     });
   });
@@ -4633,7 +4632,6 @@ function renderFunds(data) {
     fadeTimer = setTimeout(() => {
       document.querySelectorAll(".fund-card.changed").forEach(el => {
         el.classList.remove("changed");
-        const b = el.querySelector(".fc-updated"); if (b) b.remove();
       });
     }, 4000);
   }
