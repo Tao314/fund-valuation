@@ -158,7 +158,8 @@ async def lifespan(_app):
              asyncio.create_task(_market_cn_refresh_loop()),
              asyncio.create_task(_est_warm_loop()),
              asyncio.create_task(_etf_flow_loop()),
-             asyncio.create_task(_barometer_loop())]
+             asyncio.create_task(_barometer_loop()),
+             asyncio.create_task(_sector_theme_loop())]
     try:
         yield
     finally:
@@ -544,6 +545,9 @@ def init_db():
     # DDL 与 barometer.store 共用一份。
     for _stmt in _barometer_store.DDL:
         conn.execute(_stmt)
+    # 细主题板块（2026-12-16）：sector_theme/stock_theme/fund_theme/
+    # user_sector_watch + 种子与人工钉选同步（见细主题板块一节）。
+    _ensure_sector_tables(conn)
     conn.commit()
     conn.close()
 
@@ -2118,6 +2122,12 @@ _SOURCE_CATALOG = [
      "宽基资金：深市 ETF 每日基金份额（官方规模披露 xlsx）", "主源"),
     ("sina_kline", "新浪K线", "新浪",
      "宽基资金：沪深300日线收盘 + ETF 5分钟成交（尾盘占比/同进度倍数）", "主源"),
+    ("ths_bk", "同花顺板块指数", "同花顺",
+     "细主题板块指数实时+日线（bk today/last，涨跌与连涨天数）", "主源"),
+    ("ths_f10_concept", "同花顺F10概念", "同花顺",
+     "A股逐股概念标签（细主题股票映射回填，限速增量）", "主源"),
+    ("sina_sector", "新浪板块成分", "新浪",
+     "锂矿/CXO 节点成分股（细主题映射补充，同花顺无同名指数）", "主源"),
 ]
 _SOURCE_KEYS = [c[0] for c in _SOURCE_CATALOG]
 # Data-type groups for the 数据接口 page (v1.4.7): each group shows its
@@ -2132,7 +2142,8 @@ _SOURCE_GROUPS = [
     ("宽基资金", ["sse_shares", "szse_shares", "sina_kline"]),
     ("基金搜索", ["em_search"]),
     ("排行榜", ["em_rank", "em_sector_flow"]),
-    ("行业板块", ["em_f10", "fuyao_industry"]),
+    ("行业板块", ["em_f10", "fuyao_industry", "ths_bk",
+                  "ths_f10_concept", "sina_sector"]),
     ("其他", ["em_suggest", "em_jbgk", "ipapi"]),
 ]
 # Core data paths for the 数据流异常判定： live quotes + official NAV +
@@ -2207,6 +2218,12 @@ def _classify_source(url: str) -> str:
         return "szse_shares"
     if "quotes.sina.cn" in u:
         return "sina_kline"
+    if "d.10jqka.com.cn/v6/line/bk_" in u:
+        return "ths_bk"
+    if "basic.10jqka.com.cn" in u and "concept.html" in u:
+        return "ths_f10_concept"
+    if "vip.stock.finance.sina.com.cn" in u and "getHQNodeData" in u:
+        return "sina_sector"
     return "other"
 
 
@@ -2464,6 +2481,22 @@ def _validate_upstream_payload(url: str, resp, now: Optional[datetime] = None):
             if "=(" in text and "(null)" not in text:
                 return True, None
             return False, _EMPTY_PAYLOAD_ERR
+        if key == "ths_bk":
+            if "quotebridge_v6_line_bk_" in text and ('"name"' in text
+                                                     or '"data"' in text):
+                return True, None
+            return False, _EMPTY_PAYLOAD_ERR
+        if key == "ths_f10_concept":
+            if 'clid="' in text:
+                return True, None
+            return False, _EMPTY_PAYLOAD_ERR
+        if key == "sina_sector":
+            data = _resp_json(resp)
+            if data is _JSON_INVALID or not isinstance(data, list):
+                return False, _BAD_JSON_ERR
+            if data:
+                return True, None
+            return False, _EMPTY_PAYLOAD_ERR
         # em_jbgk / ipapi / other: the page may legitimately lack the
         # field being looked for; any non-empty body means it answered.
         return True, None
@@ -2543,7 +2576,7 @@ _UPSTREAM_TIMEOUT_CAPS = {
     "yahoo_quotes": 15, "tencent": 10,
     "fuyao_nav": 15, "fuyao_holdings": 15, "fuyao_asset": 15,
     "fuyao_kline": 15, "fuyao_snapshot": 15, "fuyao_industry": 15,
-    "ipapi": 5,
+    "ipapi": 5, "ths_bk": 10, "ths_f10_concept": 10, "sina_sector": 10,
 }
 
 
@@ -6978,6 +7011,39 @@ async def _compute_estimates(uid):
           for c in ind_codes], return_exceptions=True)
     industries = {c: (v if isinstance(v, str) else None)
                   for c, v in zip(ind_codes, ind_results)}
+    # 细主题归属（2026-12-16）：持仓股主主题（DB 映射，后台回填维护，
+    # 请求路径不抓 F10）-> 每基金前二主题 + 主题指数涨跌。无映射/占比
+    # 太低的基金 display 为空，下方回退现有粗行业，不空白。
+    with db() as conn:
+        _main_themes = _stock_main_themes(conn, ind_codes)
+    _fund_display = {}
+    _fund_weights = {}
+    for r, _nav, hold, _syms, _sp in per_fund:
+        _w = _fund_theme_weights(hold["holdings"], _main_themes)
+        _fund_weights[r["fund_code"]] = _w
+        _fund_display[r["fund_code"]] = _sector_display_themes(_w)
+    _need_bk = sorted({_SECTOR_THEME_BY_ID[tid][2]
+                       for disp in _fund_display.values() for tid, _ in disp})
+    _bk_results = await asyncio.gather(
+        *[_fetch_bk_index(bk) for bk in _need_bk], return_exceptions=True)
+    _bk_by_code = {bk: (v if isinstance(v, dict) else None)
+                   for bk, v in zip(_need_bk, _bk_results)}
+    # 顺手刷新这些基金的 fund_theme（前三主题），总览基金数保持新鲜。
+    try:
+        _now_ts = time.time()
+        with db() as conn:
+            for _fc, _w in _fund_weights.items():
+                if not _w:
+                    continue
+                conn.execute("DELETE FROM fund_theme WHERE fund_code=?", (_fc,))
+                for _rank, (_tid, _wt) in enumerate(_w[:3], 1):
+                    conn.execute(
+                        "INSERT OR REPLACE INTO fund_theme"
+                        "(fund_code, theme_id, weight_pct, rank, updated_at) "
+                        "VALUES(?,?,?,?,?)",
+                        (_fc, _tid, round(_wt, 2), _rank, _now_ts))
+    except Exception:
+        pass
     # Fund types (QDII detection for NAV publish timing; bond/money funds
     # have no stock holdings to estimate from). DB-cached 30d.
     type_results = await asyncio.gather(
@@ -7118,6 +7184,24 @@ async def _compute_estimates(uid):
         # keep the name/share (disclosed allocation), drop the move.
         if cn_closed and sector:
             sector = {**sector, "change_pct": None}
+        # 细主题优先于粗行业：双主题展示（前二），涨跌为主题指数当日
+        # 涨跌；休市/盘前指数非今日则只留名称+占比（与粗行业同口径）。
+        _disp = _fund_display.get(r["fund_code"]) or []
+        if _disp:
+            _themes = []
+            for _tid, _wt in _disp:
+                _meta = _SECTOR_THEME_BY_ID[_tid]
+                _idx = _bk_by_code.get(_meta[2])
+                _chg = (_idx["change_pct"] if _idx and _idx["is_today"]
+                        and not cn_closed else None)
+                _themes.append({"theme_id": _tid, "name": _meta[1],
+                                "share_pct": round(_wt, 1),
+                                "change_pct": _chg, "bk_code": _meta[2],
+                                "kind": _meta[3]})
+            sector = {"name": _themes[0]["name"],
+                      "share_pct": _themes[0]["share_pct"],
+                      "change_pct": _themes[0]["change_pct"],
+                      "themes": _themes, "source": "theme"}
         # Pre-open / US holiday / CN-closed day: drop the estimate
         # entirely — the feeder/bond overrides above are pre-open quotes
         # too (previous close, 0.00%), and the beta calibration below
@@ -11916,6 +12000,694 @@ async def _compute_sector_flow() -> dict:
     if not items:
         raise ValueError("empty sector flow")
     return {"items": items, "updated_at": now_iso()}
+
+
+# ------------------------------------------------- 细主题板块（2026-12-16）
+# 精选主题表（约 38 个）+ 股票→主题映射三路拼（新浪成分 / 同花顺 F10
+# 逐股概念 / 人工钉选，另以证监会行业补银行证券等行业类主题）+ 基金
+# 前十大持仓主主题权重归属 + 板块总览。指数走同花顺 bk 线
+# （d.10jqka.com.cn/v6/line/bk_{码}/01/today.js 实时 + last.js 日线）。
+# 每个 bk 码均经方案文档或 2026-12-16 实测 today.js 名称核对；拿不准
+# 的主题不收。锂矿/CXO 无同名同花顺指数：成分用新浪节点补映射，指数
+# 用替代口径并在 index_note 标注（锂矿=能源金属行业 bk_881267，
+# CXO=CRO概念 bk_885927）。方案见 sector-overview-plan-20261216.md。
+SECTOR_THEME_SEED = [
+    # id, name, bk_code（指数）, kind, aliases（F10 clid，含 bk 本身）,
+    # sina_node, csrc_names（证监会行业名）, index_note
+    ("pcb", "PCB", "885959", "concept", ["885959"], None, [], "PCB概念指数"),
+    ("cpo", "CPO", "886033", "concept", ["886033"], None, [], "共封装光学(CPO)指数"),
+    ("passive", "被动元件", "886112", "concept", ["886112"], None, [], "MLCC概念指数（被动元件替代口径）"),
+    ("semi", "半导体", "881121", "industry", ["885756"], None, [], "半导体行业指数；映射取F10芯片概念"),
+    ("advanced_pkg", "先进封装", "886009", "concept", ["886009"], None, [], "先进封装指数"),
+    ("ai_compute", "AI算力", "885957", "concept", ["885957"], None, [], "东数西算(算力)指数"),
+    ("ai_app", "AI应用", "886108", "concept", ["886108"], None, [], "AI应用指数"),
+    ("datacenter", "数据中心", "885887", "concept", ["885887"], None, [], "数据中心(AIDC)指数"),
+    ("telecom", "通信设备", "881129", "industry", ["885556"], None,
+     ["电信、广播电视和卫星传输服务"], "通信设备行业指数；映射取F10 5G概念"),
+    ("robot", "机器人", "885517", "concept", ["885517"], None, [], "机器人概念指数"),
+    ("military", "军工", "885700", "concept", ["885700"], None, [], "军工指数"),
+    ("nev", "新能源汽车", "885431", "concept", ["885431"], None, [], "新能源汽车指数"),
+    ("auto_parts", "汽车零部件", "881126", "industry", [], None,
+     ["汽车制造业"], "汽车零部件行业指数"),
+    ("battery", "电池", "881281", "industry", ["885710"], None, [],
+     "电池行业指数；映射取F10锂电池概念"),
+    ("solid_battery", "固态电池", "886032", "concept", ["886032"], None, [], "固态电池指数"),
+    ("storage", "储能", "885921", "concept", ["885921"], None, [], "储能指数"),
+    ("pv", "光伏", "881279", "industry", ["885531"], None, [],
+     "光伏设备行业指数；映射取F10光伏概念"),
+    ("lithium_mine", "锂矿", "881267", "industry", ["885922"], "gn_lk", [],
+     "能源金属行业指数（锂矿替代口径）；成分新浪锂矿节点+F10盐湖提锂"),
+    ("innovative_drug", "创新药", "886015", "concept", ["886015"], None, [], "创新药指数"),
+    ("cxo", "CXO", "885927", "concept", ["885927"], "gn_CXOgn", [],
+     "CRO概念指数（CXO替代口径）；成分新浪CXO节点+F10 CRO概念"),
+    ("medical_device", "医疗器械", "881144", "industry", ["885539"], None, [],
+     "医疗器械行业指数；映射取F10医疗器械概念"),
+    ("chem_drug", "化学制药", "881140", "industry", [], None,
+     ["医药制造业"], "化学制药行业指数"),
+    ("baijiu", "白酒", "881273", "industry", ["885525"], None, [],
+     "白酒行业指数；映射取F10白酒概念"),
+    ("food", "食品加工", "881134", "industry", [], None,
+     ["食品制造业", "农副食品加工业"], "食品加工制造行业指数"),
+    ("appliance", "家电", "881131", "industry", ["885543"], None, [],
+     "白色家电行业指数；映射取F10家用电器概念"),
+    ("bank", "银行", "881155", "industry", [], None, ["货币金融服务"], "银行行业指数"),
+    ("broker", "证券", "881157", "industry", [], None, ["资本市场服务"], "证券行业指数"),
+    ("insurance", "保险", "881156", "industry", [], None, ["保险业"], "保险行业指数"),
+    ("realestate", "房地产", "881153", "industry", [], None, ["房地产业"], "房地产行业指数"),
+    ("construction", "建筑装饰", "881116", "industry", [], None,
+     ["土木工程建筑业"], "建筑装饰行业指数"),
+    ("coal", "煤炭", "881105", "industry", ["885914"], None,
+     ["煤炭开采和洗选业"], "煤炭开采加工行业指数；映射取F10煤炭概念"),
+    ("power", "电力", "881145", "industry", ["885936"], None,
+     ["电力、热力生产和供应业"], "电力行业指数；映射取F10绿色电力概念"),
+    ("grid", "电网设备", "881278", "industry", [], None, [], "电网设备行业指数"),
+    ("precious", "贵金属", "881169", "industry", [], None, [], "贵金属行业指数"),
+    ("industrial_metal", "工业金属", "881168", "industry", [], None,
+     ["有色金属冶炼和压延加工业"], "工业金属行业指数"),
+    ("rare_earth", "稀土永磁", "885343", "concept", ["885343"], None, [], "稀土永磁指数"),
+    ("chemical", "化工", "881109", "industry", [], None,
+     ["化学原料和化学制品制造业"], "化学制品行业指数（化工替代口径）"),
+    ("hog", "猪肉", "885573", "concept", ["885573"], None, [], "猪肉指数"),
+    ("agriculture", "农业种植", "885812", "concept", ["885812"], None, [], "农业种植指数"),
+]
+_SECTOR_THEME_BY_ID = {t[0]: t for t in SECTOR_THEME_SEED}
+_SECTOR_ALIAS_TO_THEME = {}
+for _t in SECTOR_THEME_SEED:
+    for _clid in _t[4]:
+        _SECTOR_ALIAS_TO_THEME[_clid] = _t[0]
+_SECTOR_CSRC_TO_THEME = {}
+for _t in SECTOR_THEME_SEED:
+    for _ind in _t[6]:
+        _SECTOR_CSRC_TO_THEME[_ind] = _t[0]
+# 人工修正表（优先级最高）：F10 首位概念与主业不符的已知误归，人工
+# 钉主主题。024481 验证口径（方案文档）：三环集团主业 MLCC/被动元件，
+# F10 首位 CPO 不计；南亚新材（覆铜板）/德福科技（铜箔）/大族数控
+# （PCB 设备）F10 首位分别为 CPO/CPO/先进封装，按主业钉 PCB。
+SECTOR_MANUAL_PINS = {
+    "300408": "passive",   # 三环集团：MLCC/陶瓷插芯，不计 CPO
+    "688519": "pcb",       # 南亚新材：覆铜板
+    "301511": "pcb",       # 德福科技：电解铜箔
+    "301200": "pcb",       # 大族数控：PCB 钻孔设备
+}
+# 主主题来源优先级：人工钉选 > 新浪成分（锂矿/CXO 专属）> F10 概念
+# rank > 证监会行业。同一股票只计一个主主题，防多概念重复计数。
+_SECTOR_SOURCE_PRIORITY = {"manual": 0, "sina": 1, "ths_f10": 2, "industry": 3}
+_SECTOR_DISPLAY_MIN_TOP = 5.0    # 第一主题占比低于此值回退粗行业
+_SECTOR_DISPLAY_MIN_SECOND = 5.0  # 第二主题达到此值才双显
+_SECTOR_F10_TTL = 30 * 86400     # F10 映射缓存 30 天刷新
+_SECTOR_F10_FAIL_TTL = 86400     # F10 抓取失败 1 天后重试
+_SECTOR_SINA_TTL = 6 * 3600      # 新浪成分 6 小时刷新
+_bk_today_cache: dict = {}   # bk -> (fetched_at, {date, current, name} | None)
+_bk_last_cache: dict = {}    # bk -> (cn_date_str, [(date, close), ...])
+_sector_sina_synced_at = 0.0
+_sector_fund_theme_recomputed_at = 0.0
+
+
+def _ensure_sector_tables(conn):
+    """细主题四表 + F10 回填标记表（同一 SQLite，启动幂等同步种子）。
+    stock_theme 主键含 source：同一股票同一主题可同时有新浪/F10 两行，
+    主主题按来源优先级取；stock_theme_fetch 记录逐股 F10 抓取状态，
+    无精选概念的股票也不会被反复抓。"""
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS sector_theme("
+        "id TEXT PRIMARY KEY, name TEXT NOT NULL, bk_code TEXT NOT NULL, "
+        "kind TEXT NOT NULL, sort_weight INTEGER NOT NULL DEFAULT 0, "
+        "enabled INTEGER NOT NULL DEFAULT 1, alias_codes TEXT, "
+        "sina_node TEXT, csrc_names TEXT, index_note TEXT)")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS stock_theme("
+        "code TEXT NOT NULL, theme_id TEXT NOT NULL, rank INTEGER NOT NULL, "
+        "source TEXT NOT NULL, fetched_at REAL NOT NULL, "
+        "PRIMARY KEY(code, theme_id, source))")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_stock_theme_code ON stock_theme(code)")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS fund_theme("
+        "fund_code TEXT NOT NULL, theme_id TEXT NOT NULL, "
+        "weight_pct REAL NOT NULL, rank INTEGER NOT NULL, "
+        "updated_at REAL NOT NULL, PRIMARY KEY(fund_code, theme_id))")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS user_sector_watch("
+        "user_id INTEGER NOT NULL, theme_id TEXT NOT NULL, "
+        "created_at TEXT NOT NULL, PRIMARY KEY(user_id, theme_id))")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS stock_theme_fetch("
+        "code TEXT PRIMARY KEY, fetched_at REAL NOT NULL, status TEXT NOT NULL)")
+    for i, (tid, name, bk, kind, aliases, sina_node, csrc, note) in \
+            enumerate(SECTOR_THEME_SEED):
+        conn.execute(
+            "INSERT INTO sector_theme(id, name, bk_code, kind, sort_weight, "
+            "enabled, alias_codes, sina_node, csrc_names, index_note) "
+            "VALUES(?,?,?,?,?,1,?,?,?,?) "
+            "ON CONFLICT(id) DO UPDATE SET name=excluded.name, "
+            "bk_code=excluded.bk_code, kind=excluded.kind, "
+            "sort_weight=excluded.sort_weight, enabled=1, "
+            "alias_codes=excluded.alias_codes, sina_node=excluded.sina_node, "
+            "csrc_names=excluded.csrc_names, index_note=excluded.index_note",
+            (tid, name, bk, kind, i * 10, json.dumps(aliases), sina_node,
+             json.dumps(csrc, ensure_ascii=False), note))
+    seed_ids = [t[0] for t in SECTOR_THEME_SEED]
+    marks = ",".join("?" * len(seed_ids))
+    conn.execute(
+        f"UPDATE sector_theme SET enabled=0 WHERE id NOT IN ({marks})",
+        seed_ids)
+    # 人工钉选以代码种子为准：先清旧 manual 行再重写，改种子即生效。
+    conn.execute("DELETE FROM stock_theme WHERE source='manual'")
+    now = time.time()
+    for code, tid in SECTOR_MANUAL_PINS.items():
+        conn.execute(
+            "INSERT OR REPLACE INTO stock_theme"
+            "(code, theme_id, rank, source, fetched_at) VALUES(?,?,0,'manual',?)",
+            (code, tid, now))
+
+
+def _parse_ths_f10_concepts(text: str) -> list:
+    """同花顺 F10 concept.html -> [(clid, name, rank)]，rank 从 1 起按
+    页面顺序（F10 排序）。clid 即 bk 码（实测三环集团首行
+    clid=886033 共封装光学(CPO)）。"""
+    out = []
+    for m in re.finditer(r'clid="(\d+)">\s*([^<]+)', text or ""):
+        out.append((m.group(1), m.group(2).strip(), len(out) + 1))
+    return out
+
+
+def _parse_sina_sector_codes(text: str) -> list:
+    """新浪节点成分 json_v2 -> [6 位代码]。非 JSON/非列表返回 []。"""
+    try:
+        data = json.loads(text)
+    except Exception:
+        return []
+    if not isinstance(data, list):
+        return []
+    return [str(x.get("code")) for x in data
+            if isinstance(x, dict) and re.fullmatch(r"\d{6}", str(x.get("code") or ""))]
+
+
+def _parse_bk_jsonp(text: str):
+    m = re.search(r"\{.*\}", text or "", re.S)
+    if not m:
+        return None
+    try:
+        return json.loads(m.group(0))
+    except Exception:
+        return None
+
+
+def _parse_bk_today(text: str, bk: str):
+    """today.js -> {date: YYYYMMDD, current: float, name} 或 None。
+    字段实测：1=日期，7=开，8=高，9=低，11=现价，name=板块名。"""
+    data = _parse_bk_jsonp(text)
+    node = (data or {}).get(f"bk_{bk}") if isinstance(data, dict) else None
+    if not isinstance(node, dict):
+        return None
+    try:
+        current = float(node.get("11"))
+    except (TypeError, ValueError):
+        return None
+    date = str(node.get("1") or "")
+    if not re.fullmatch(r"\d{8}", date) or current <= 0:
+        return None
+    return {"date": date, "current": current, "name": node.get("name") or ""}
+
+
+def _parse_bk_last(text: str) -> list:
+    """last.js -> [(YYYYMMDD, close)] 升序。data 字段分号分隔每根日线：
+    日期,开,高,低,收,量,额,..."""
+    data = _parse_bk_jsonp(text)
+    raw = (data or {}).get("data") if isinstance(data, dict) else None
+    out = []
+    for row in (raw or "").split(";"):
+        parts = row.split(",")
+        if len(parts) >= 5 and re.fullmatch(r"\d{8}", parts[0]):
+            try:
+                close = float(parts[4])
+            except ValueError:
+                continue
+            if close > 0:
+                out.append((parts[0], close))
+    return out
+
+
+def _bk_streak(closes: list) -> int:
+    """连涨/连跌天数：收盘序列末端连续同向天数，正=连涨、负=连跌、
+    末日平盘或数据不足=0。"""
+    if len(closes) < 2:
+        return 0
+    diffs = [closes[i] - closes[i - 1] for i in range(1, len(closes))]
+    last = diffs[-1]
+    if last == 0:
+        return 0
+    sign = 1 if last > 0 else -1
+    n = 0
+    for d in reversed(diffs):
+        if d == 0 or (d > 0) != (sign > 0):
+            break
+        n += 1
+    return sign * n
+
+
+def _bk_index_payload(today, last_rows, today_cn: str):
+    """由 today.js + last.js 合成 {date, change_pct, streak, is_today}。
+    盘中（today 日期=今日且 last 尚未含今日）现价拼到日线尾，连涨按
+    当日方向预估；休市/盘前 today 为上一交易日，涨跌为该日涨跌，
+    is_today=False（卡片据此隐藏涨跌，总览带 as_of 展示）。"""
+    rows = list(last_rows or [])
+    if today and rows and today["date"] == rows[-1][0]:
+        rows[-1] = (rows[-1][0], today["current"])
+    elif today and (not rows or today["date"] > rows[-1][0]):
+        rows.append((today["date"], today["current"]))
+    if len(rows) < 2:
+        return None
+    closes = [c for _, c in rows]
+    change = (closes[-1] / closes[-2] - 1) * 100 if closes[-2] else None
+    return {"date": rows[-1][0], "change_pct": round(change, 2)
+            if change is not None else None,
+            "streak": _bk_streak(closes),
+            "is_today": bool(today and today["date"] == today_cn
+                             and rows[-1][0] == today_cn)}
+
+
+async def _fetch_bk_index(bk: str):
+    """bk 指数实时涨跌+连涨：today.js 60s 缓存，last.js 当日缓存。
+    任一失败返回 None（调用方降级为无涨跌，不空白主题名）。"""
+    now = time.time()
+    today_cn = datetime.now(CN_TZ).strftime("%Y%m%d")
+    async def _today():
+        hit = _bk_today_cache.get(bk)
+        if hit and now - hit[0] < 60:
+            return hit[1]
+        today = None
+        try:
+            resp = await upstream_get(
+                f"https://d.10jqka.com.cn/v6/line/bk_{bk}/01/today.js",
+                referer="https://q.10jqka.com.cn/", timeout=10)
+            today = _parse_bk_today(resp.text, bk)
+        except Exception:
+            today = None
+        _bk_today_cache[bk] = (now, today)
+        return today
+
+    async def _last():
+        hit = _bk_last_cache.get(bk)
+        if hit and hit[0] == today_cn and hit[1]:
+            return hit[1]
+        last_rows = []
+        try:
+            resp = await upstream_get(
+                f"https://d.10jqka.com.cn/v6/line/bk_{bk}/01/last.js",
+                referer="https://q.10jqka.com.cn/", timeout=10)
+            last_rows = _parse_bk_last(resp.text)
+        except Exception:
+            last_rows = []
+        if last_rows:
+            _bk_last_cache[bk] = (today_cn, last_rows)
+            return last_rows
+        return hit[1] if hit else []  # 当日拉取失败用昨日缓存日线兜底
+
+    today, last_rows = await asyncio.gather(_today(), _last())
+    return _bk_index_payload(today, last_rows, today_cn)
+
+
+def _stock_main_themes(conn, codes=None) -> dict:
+    """{股票代码: 主主题 id}。codes=None 取全表。"""
+    if codes is not None:
+        codes = [c for c in codes if c]
+        if not codes:
+            return {}
+        marks = ",".join("?" * len(codes))
+        rows = conn.execute(
+            f"SELECT code, theme_id, rank, source FROM stock_theme "
+            f"WHERE code IN ({marks})", codes).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT code, theme_id, rank, source FROM stock_theme").fetchall()
+    best = {}
+    for r in rows:
+        if r["theme_id"] not in _SECTOR_THEME_BY_ID:
+            continue
+        key = (_SECTOR_SOURCE_PRIORITY.get(r["source"], 9), r["rank"])
+        cur = best.get(r["code"])
+        if cur is None or key < cur[0]:
+            best[r["code"]] = (key, r["theme_id"])
+    return {code: tid for code, (_, tid) in best.items()}
+
+
+def _fund_theme_weights(holdings: list, main_map: dict) -> list:
+    """前十大持仓按主主题汇总权重 -> [(theme_id, weight_pct)] 降序。
+    权重为占净值 %（前十口径）；无映射的持仓不计。"""
+    totals: dict = {}
+    for h in holdings or []:
+        tid = main_map.get(h.get("code"))
+        w = h.get("weight") or 0
+        if tid and w:
+            totals[tid] = totals.get(tid, 0.0) + w
+    order = {t[0]: i for i, t in enumerate(SECTOR_THEME_SEED)}
+    return sorted(totals.items(),
+                  key=lambda kv: (-kv[1], order.get(kv[0], 999)))
+
+
+def _sector_display_themes(weights: list) -> list:
+    """卡片展示主题（双主题口径，Tristan 2026-12-16 拍板）：第一主题
+    占比 <5% 不贴标签（回退粗行业）；第二主题 >=5% 时双显。方案原
+    阈值「差距 <2pp 才双显」会让 024481（CPO 30.0 / PCB 27.1，差距
+    2.9pp）只显 CPO，与拍板的双主题展示冲突，故双显不看差距。"""
+    if not weights or weights[0][1] < _SECTOR_DISPLAY_MIN_TOP:
+        return []
+    out = [weights[0]]
+    if len(weights) > 1 and weights[1][1] >= _SECTOR_DISPLAY_MIN_SECOND:
+        out.append(weights[1])
+    return out
+
+
+def _holdings_from_json(raw) -> list:
+    try:
+        data = json.loads(raw or "[]")
+    except Exception:
+        return []
+    return [h for h in data if isinstance(h, dict) and h.get("code")]
+
+
+def _recompute_fund_themes(conn=None) -> int:
+    """全库 fund_theme 重算（前三主题）：holdings_cache 全部基金按主
+    主题权重归属。纯本地计算；返回有归属的基金数。"""
+    global _sector_fund_theme_recomputed_at
+    own = conn is None
+    if own:
+        conn = sqlite3.connect(DB_PATH)
+        conn.row_factory = sqlite3.Row
+    try:
+        main_map = _stock_main_themes(conn)
+        rows = conn.execute(
+            "SELECT fund_code, holdings_json FROM holdings_cache").fetchall()
+        now = time.time()
+        conn.execute("DELETE FROM fund_theme")
+        n = 0
+        for r in rows:
+            weights = _fund_theme_weights(
+                _holdings_from_json(r["holdings_json"]), main_map)
+            if not weights:
+                continue
+            n += 1
+            for rank, (tid, w) in enumerate(weights[:3], 1):
+                conn.execute(
+                    "INSERT OR REPLACE INTO fund_theme"
+                    "(fund_code, theme_id, weight_pct, rank, updated_at) "
+                    "VALUES(?,?,?,?,?)", (r["fund_code"], tid, round(w, 2),
+                                          rank, now))
+        if own:
+            conn.commit()
+        _sector_fund_theme_recomputed_at = now
+        return n
+    finally:
+        if own:
+            conn.close()
+
+
+def _sync_industry_theme_map(conn) -> int:
+    """证监会行业 -> 行业类主题（银行/证券/保险/煤炭等 F10 概念覆盖
+    不到的主题）：以 stock_industry 现有缓存为源全量重建 industry 行。"""
+    conn.execute("DELETE FROM stock_theme WHERE source='industry'")
+    now = time.time()
+    n = 0
+    for r in conn.execute(
+            "SELECT code, industry FROM stock_industry "
+            "WHERE industry IS NOT NULL AND industry <> ''"):
+        tid = _SECTOR_CSRC_TO_THEME.get(r["industry"])
+        if tid:
+            conn.execute(
+                "INSERT OR REPLACE INTO stock_theme"
+                "(code, theme_id, rank, source, fetched_at) "
+                "VALUES(?,?,1,'industry',?)", (r["code"], tid, now))
+            n += 1
+    return n
+
+
+async def _sync_sina_theme_map() -> int:
+    """新浪节点成分 -> stock_theme(sina)：仅锂矿 gn_lk / CXO gn_CXOgn
+    两个同花顺无同名指数的主题。分页拉全（封顶主题标注见 index_note）；
+    拉取失败保留旧映射。"""
+    total = 0
+    for tid, _name, _bk, _kind, _al, node, _csrc, _note in SECTOR_THEME_SEED:
+        if not node:
+            continue
+        codes = []
+        try:
+            for page in range(1, 6):
+                resp = await upstream_get(
+                    "https://vip.stock.finance.sina.com.cn/quotes_service/"
+                    "api/json_v2.php/Market_Center.getHQNodeData"
+                    f"?page={page}&num=100&sort=symbol&asc=1&node={node}",
+                    referer="https://finance.sina.com.cn/", timeout=10)
+                batch = _parse_sina_sector_codes(resp.text)
+                codes.extend(batch)
+                if len(batch) < 100:
+                    break
+        except Exception:
+            codes = []
+        if not codes:
+            continue
+        now = time.time()
+        with db() as conn:
+            conn.execute(
+                "DELETE FROM stock_theme WHERE source='sina' AND theme_id=?",
+                (tid,))
+            for code in dict.fromkeys(codes):
+                conn.execute(
+                    "INSERT OR REPLACE INTO stock_theme"
+                    "(code, theme_id, rank, source, fetched_at) "
+                    "VALUES(?,?,1,'sina',?)", (code, tid, now))
+                total += 1
+    return total
+
+
+async def _fetch_stock_concepts(code: str) -> list:
+    """同花顺 F10 逐股概念 -> [(theme_id, rank)]（与精选表 clid 交集）。
+    限速与东财 F10 共用信号量+间隔（礼貌抓取）；失败抛异常由调用方
+    记标记，不重试轰炸。"""
+    async with _f10_sem:
+        await _f10_throttle()
+        resp = await upstream_get(
+            f"https://basic.10jqka.com.cn/{code}/concept.html",
+            referer="https://basic.10jqka.com.cn/", timeout=10)
+    text = resp.content.decode("gbk", "ignore") if resp.content else resp.text
+    concepts = _parse_ths_f10_concepts(text)
+    if not concepts:
+        raise ValueError(f"ths f10 concept empty: {code}")
+    out = []
+    seen = set()
+    for clid, _name, rank in concepts:
+        tid = _SECTOR_ALIAS_TO_THEME.get(clid)
+        if tid and tid not in seen:
+            seen.add(tid)
+            out.append((tid, rank))
+    return out
+
+
+def _sector_backfill_candidates(conn, limit: int):
+    """待 F10 回填的持仓股代码（优先自选基金持仓，按被自选基金持有
+    次数降序），及剩余待回填总数。已抓且未过期（成功 30 天/失败
+    1 天）的跳过。"""
+    watch_counts: dict = {}
+    for r in conn.execute(
+            "SELECT h.holdings_json FROM holdings_cache h "
+            "JOIN user_funds u ON u.fund_code = h.fund_code"):
+        for h in _holdings_from_json(r["holdings_json"]):
+            code = h.get("code") or ""
+            if re.fullmatch(r"\d{6}", code):
+                watch_counts[code] = watch_counts.get(code, 0) + 1
+    all_codes = set(watch_counts)
+    for r in conn.execute("SELECT holdings_json FROM holdings_cache"):
+        for h in _holdings_from_json(r["holdings_json"]):
+            code = h.get("code") or ""
+            if re.fullmatch(r"\d{6}", code):
+                all_codes.add(code)
+    now = time.time()
+    fetched = {r["code"]: (r["fetched_at"], r["status"]) for r in conn.execute(
+        "SELECT code, fetched_at, status FROM stock_theme_fetch")}
+    pending = []
+    for code in all_codes:
+        hit = fetched.get(code)
+        if hit:
+            age = now - hit[0]
+            if hit[1] == "ok" and age < _SECTOR_F10_TTL:
+                continue
+            if hit[1] != "ok" and age < _SECTOR_F10_FAIL_TTL:
+                continue
+        pending.append(code)
+    pending.sort(key=lambda c: (-watch_counts.get(c, 0), c))
+    return pending[:limit], len(pending)
+
+
+async def _sector_backfill_once(limit: int = 300) -> dict:
+    """一轮回填：新浪成分（6h 节流）+ 行业映射 + F10 逐股一批 +
+    fund_theme 全量重算。后台循环调用，不阻塞启动与请求。"""
+    global _sector_sina_synced_at
+    stats = {"sina": 0, "industry": 0, "f10_ok": 0, "f10_fail": 0,
+             "remaining": 0, "funds": 0}
+    if time.time() - _sector_sina_synced_at >= _SECTOR_SINA_TTL:
+        try:
+            stats["sina"] = await _sync_sina_theme_map()
+            _sector_sina_synced_at = time.time()
+        except Exception as e:
+            log_error("sector-themes", f"sina sync: {e!r}")
+    with db() as conn:
+        stats["industry"] = _sync_industry_theme_map(conn)
+        batch, remaining = _sector_backfill_candidates(conn, limit)
+    stats["remaining"] = remaining
+
+    async def _one(code):
+        try:
+            themes = await _fetch_stock_concepts(code)
+        except Exception:
+            return code, None
+        return code, themes
+
+    if batch:
+        results = await asyncio.gather(*[_one(c) for c in batch])
+        now = time.time()
+        with db() as conn:
+            for code, themes in results:
+                if themes is None:
+                    stats["f10_fail"] += 1
+                    conn.execute(
+                        "INSERT OR REPLACE INTO stock_theme_fetch"
+                        "(code, fetched_at, status) VALUES(?,?,'fail')",
+                        (code, now))
+                    continue
+                stats["f10_ok"] += 1
+                conn.execute(
+                    "DELETE FROM stock_theme WHERE code=? AND source='ths_f10'",
+                    (code,))
+                for tid, rank in themes:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO stock_theme"
+                        "(code, theme_id, rank, source, fetched_at) "
+                        "VALUES(?,?,?,'ths_f10',?)", (code, tid, rank, now))
+                conn.execute(
+                    "INSERT OR REPLACE INTO stock_theme_fetch"
+                    "(code, fetched_at, status) VALUES(?,?,'ok')", (code, now))
+        stats["remaining"] = max(0, remaining - stats["f10_ok"])
+    with db() as conn:
+        stats["funds"] = _recompute_fund_themes(conn)
+    return stats
+
+
+async def _sector_theme_loop():
+    """细主题映射回填后台循环：启动后 30s 首轮（自选持仓优先），
+    还有待回填时每分钟一批，补齐后 6 小时一轮增量/过期刷新。"""
+    if os.environ.get("SECTOR_THEMES_ENABLED", "1").strip() == "0":
+        _wstat("sector_themes", last_result="disabled")
+        return
+    await asyncio.sleep(30 + random.uniform(0, 5))
+    while True:
+        try:
+            stats = await _sector_backfill_once()
+            _wstat("sector_themes", last_run=time.time(),
+                   last_result=(f"f10_ok={stats['f10_ok']} "
+                                f"f10_fail={stats['f10_fail']} "
+                                f"remaining={stats['remaining']} "
+                                f"funds={stats['funds']}"))
+            delay = 60 if stats["remaining"] > 0 else 6 * 3600
+        except Exception as e:
+            log_error("sector-themes", repr(e))
+            _wstat("sector_themes", last_run=time.time(),
+                   last_result=f"failed: {e!r}")
+            print(f"[sector-themes] failed: {e!r}", flush=True)
+            delay = 600
+        _wstat("sector_themes", next_run=time.time() + delay)
+        await asyncio.sleep(delay)
+
+
+class SectorWatchBody(BaseModel):
+    theme_id: str
+
+
+@app.get("/api/market/sector-overview")
+async def market_sector_overview(sort: str = "change",
+                                 session: Optional[str] = Cookie(default=None)):
+    """板块总览：精选主题 + 指数涨跌/连涨天数 + 基金数（本站已收录
+    持仓基金按第一主题归属计数）+ 自选标记。自选置顶，其余按
+    sort=change|streak 降序。"""
+    uid = current_user_id(session)  # 401 when unauthenticated
+    if sort not in ("change", "streak"):
+        raise HTTPException(400, "sort 不支持")
+    with db() as conn:
+        themes = conn.execute(
+            "SELECT * FROM sector_theme WHERE enabled=1 "
+            "ORDER BY sort_weight").fetchall()
+        counts = {r["theme_id"]: r["n"] for r in conn.execute(
+            "SELECT theme_id, COUNT(*) AS n FROM fund_theme "
+            "WHERE rank=1 GROUP BY theme_id")}
+        watched = {r["theme_id"] for r in conn.execute(
+            "SELECT theme_id FROM user_sector_watch WHERE user_id=?", (uid,))}
+        stale = conn.execute(
+            "SELECT MAX(updated_at) AS t FROM fund_theme").fetchone()["t"]
+    if (not counts or not stale or time.time() - stale > 86400) and \
+            time.time() - _sector_fund_theme_recomputed_at > 60:
+        # 首部署/归属过期：本地重算一次（秒级），不在请求里抓上游。
+        try:
+            with db() as conn:
+                _recompute_fund_themes(conn)
+                counts = {r["theme_id"]: r["n"] for r in conn.execute(
+                    "SELECT theme_id, COUNT(*) AS n FROM fund_theme "
+                    "WHERE rank=1 GROUP BY theme_id")}
+        except Exception as e:
+            log_error("sector-themes", f"overview recompute: {e!r}")
+    indexes = await asyncio.gather(
+        *[_fetch_bk_index(t["bk_code"]) for t in themes],
+        return_exceptions=True)
+    items = []
+    as_of = None
+    for t, idx in zip(themes, indexes):
+        idx = idx if isinstance(idx, dict) else None
+        if idx and (as_of is None or idx["date"] > as_of):
+            as_of = idx["date"]
+        items.append({
+            "theme_id": t["id"], "name": t["name"], "kind": t["kind"],
+            "bk_code": t["bk_code"], "index_note": t["index_note"],
+            "change_pct": idx["change_pct"] if idx else None,
+            "streak": idx["streak"] if idx else None,
+            "fund_count": counts.get(t["id"], 0),
+            "watched": t["id"] in watched,
+        })
+    key_field = "change_pct" if sort == "change" else "streak"
+    items.sort(key=lambda x: (not x["watched"],
+                              x[key_field] is None,
+                              -(x[key_field] or 0),
+                              -x["fund_count"]))
+    return {"items": items, "total": len(items), "sort": sort,
+            "as_of": (f"{as_of[:4]}-{as_of[4:6]}-{as_of[6:]}" if as_of else None),
+            "updated_at": now_iso(),
+            "fund_count_note": "基金数为本站已收录持仓基金归属计数"
+                               "（同一基金只计第一主题，前十持仓口径）"}
+
+
+@app.post("/api/market/sector-watch")
+def market_sector_watch_add(body: SectorWatchBody,
+                            session: Optional[str] = Cookie(default=None)):
+    uid = current_user_id(session)  # 401 when unauthenticated
+    with db() as conn:
+        row = conn.execute(
+            "SELECT id FROM sector_theme WHERE id=? AND enabled=1",
+            (body.theme_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "主题不存在")
+        conn.execute(
+            "INSERT OR IGNORE INTO user_sector_watch"
+            "(user_id, theme_id, created_at) VALUES(?,?,?)",
+            (uid, body.theme_id, now_iso()))
+    return {"ok": True, "theme_id": body.theme_id, "watched": True}
+
+
+@app.delete("/api/market/sector-watch")
+def market_sector_watch_remove(theme_id: str,
+                               session: Optional[str] = Cookie(default=None)):
+    uid = current_user_id(session)  # 401 when unauthenticated
+    with db() as conn:
+        conn.execute(
+            "DELETE FROM user_sector_watch WHERE user_id=? AND theme_id=?",
+            (uid, theme_id))
+    return {"ok": True, "theme_id": theme_id, "watched": False}
 
 
 @app.get("/api/market/us")

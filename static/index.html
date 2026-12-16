@@ -414,6 +414,18 @@
   .bm-meta-row { display: flex; gap: 16px; flex-wrap: wrap; margin-top: 12px; font-size: 12px; color: var(--text-secondary); }
   .bm-meta-row b { color: var(--text-primary); font-weight: 600; }
   .bm-chart { height: 96px; margin-top: 8px; position: relative; }
+  /* 板块总览卡（细主题，2026-12-16）：行式列表，红涨绿跌走 --up/--down
+     （#C9362B/#07845B），排序胶囊与自选按钮复用 .chip/.btn-tertiary。 */
+  .so-sort { display: flex; gap: 6px; margin-bottom: 8px; }
+  .so-row { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
+  .so-row:last-child { border-bottom: 0; }
+  .so-main { flex: 1; min-width: 0; }
+  .so-name { font-weight: 600; color: var(--text-primary); }
+  .so-sub { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
+  .so-chg { flex: none; width: 72px; text-align: right; font-variant-numeric: tabular-nums; }
+  .so-streak { flex: none; width: 64px; text-align: right; font-size: 12px; font-variant-numeric: tabular-nums; }
+  .so-watch { flex: none; }
+  .so-watch.watched { color: var(--primary-text); background: var(--primary-bg); }
   .bm-chart svg { width: 100%; height: 100%; display: block; }
   .mk-legend { display: flex; gap: 16px; font-size: 12px; color: var(--text-secondary); margin-bottom: 6px; align-items: center; flex-wrap: wrap; }
   .mk-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
@@ -702,6 +714,16 @@
           <div id="barometer-body"><div class="muted ef-empty">加载中…</div></div>
           <div class="err" id="barometer-err"></div>
           <div class="muted ef-note">口径：宝妈·小白·散户社区情绪，东财股吧/新浪/同花顺/淘股吧四渠道各占25%，近三交易日50/30/20合成，缺失渠道保留中性席位；80/35 为设计预期、未回测验证，背景参考。</div>
+        </div>
+        <div class="card" id="sector-overview-card">
+          <div class="ef-head"><h3>板块总览</h3><span class="ef-meta" id="sector-overview-meta"></span></div>
+          <div class="so-sort" id="sector-overview-sort">
+            <button class="chip active" data-sector-sort="change">涨跌幅</button>
+            <button class="chip" data-sector-sort="streak">连涨天数</button>
+          </div>
+          <div id="sector-overview-body"><div class="muted ef-empty">加载中…</div></div>
+          <div class="err" id="sector-overview-err"></div>
+          <div class="muted ef-note" id="sector-overview-note">口径：基金数为本站已收录持仓基金归属计数（同一基金只计第一主题，前十持仓口径）；涨跌为主题指数涨跌，连涨天数盘中按当日涨跌预估、盘后以日线为准；自选置顶。</div>
         </div>
         <div class="card">
           <div class="mk-stats">
@@ -1531,7 +1553,7 @@ function showMarketTab(which) {
   $("market-us").style.display = which === "us" ? "" : "none";
   $("market-cn").style.display = which === "cn" ? "" : "none";
   document.querySelectorAll(".market-tabs .chip").forEach(b => b.classList.toggle("active", b.dataset.marketTab === which));
-  if (which === "cn") { loadEtfFlow(); loadBarometer(); loadMarketCn(); }
+  if (which === "cn") { loadEtfFlow(); loadBarometer(); loadSectorOverview(); loadMarketCn(); }
 }
 document.querySelectorAll(".market-tabs .chip").forEach(b => { b.onclick = () => showMarketTab(b.dataset.marketTab); });
 async function loadMarket() {
@@ -1869,6 +1891,70 @@ async function loadBarometer() {
     barometerLoading = false;
   }
 }
+let sectorOverviewMem = null, sectorOverviewLoading = false, sectorOverviewSort = "change";
+function soStreakHtml(v) {
+  if (v == null) return '<span class="flat">--</span>';
+  if (v > 0) return `<span class="up">连涨 ${v} 天</span>`;
+  if (v < 0) return `<span class="down">连跌 ${-v} 天</span>`;
+  return '<span class="flat">平盘</span>';
+}
+function renderSectorOverview(d) {
+  const body = $("sector-overview-body"), meta = $("sector-overview-meta"), err = $("sector-overview-err");
+  err.textContent = "";
+  const items = (d && d.items) || [];
+  if (!items.length) {
+    meta.textContent = "";
+    body.innerHTML = '<div class="muted ef-empty">数据准备中</div>';
+    return;
+  }
+  meta.textContent = d.as_of ? "截至 " + d.as_of.slice(5) : "";
+  if (d.fund_count_note) $("sector-overview-note").textContent = "口径：" + d.fund_count_note + "；涨跌为主题指数涨跌，连涨天数盘中按当日涨跌预估、盘后以日线为准；自选置顶。";
+  body.innerHTML = items.map(x =>
+    `<div class="so-row"><div class="so-main"><span class="so-name">${esc(x.name)}</span>`
+    + `<div class="so-sub">${x.fund_count} 只基金</div></div>`
+    + `<div class="so-chg">${x.change_pct != null ? fmtPct(x.change_pct) : '<span class="flat">--</span>'}</div>`
+    + `<div class="so-streak">${soStreakHtml(x.streak)}</div>`
+    + `<button class="btn-tertiary so-watch${x.watched ? " watched" : ""}" type="button" data-sector-watch="${esc(x.theme_id)}" data-watched="${x.watched ? "1" : ""}">${x.watched ? "已自选" : "加自选"}</button></div>`).join("");
+  body.querySelectorAll("[data-sector-watch]").forEach(b => {
+    b.onclick = async () => {
+      const themeId = b.dataset.sectorWatch, watched = !!b.dataset.watched;
+      b.disabled = true;
+      try {
+        if (watched) await api("/api/market/sector-watch?theme_id=" + encodeURIComponent(themeId), { method: "DELETE" });
+        else await api("/api/market/sector-watch", { method: "POST", body: JSON.stringify({ theme_id: themeId }) });
+        sectorOverviewMem = null;
+        await loadSectorOverview();
+      } catch (e) {
+        $("sector-overview-err").textContent = e.message;
+        b.disabled = false;
+      }
+    };
+  });
+}
+async function loadSectorOverview() {
+  if (sectorOverviewMem && sectorOverviewMem.sort === sectorOverviewSort) { renderSectorOverview(sectorOverviewMem); return; }
+  if (sectorOverviewLoading) return;
+  sectorOverviewLoading = true;
+  $("sector-overview-err").textContent = "";
+  try {
+    const data = await api("/api/market/sector-overview?sort=" + sectorOverviewSort);
+    sectorOverviewMem = data;
+    renderSectorOverview(data);
+  } catch (e) {
+    $("sector-overview-body").innerHTML = '<div class="muted ef-empty">板块总览数据加载失败</div>';
+    $("sector-overview-err").textContent = e.message;
+  } finally {
+    sectorOverviewLoading = false;
+  }
+}
+document.querySelectorAll("#sector-overview-sort .chip").forEach(b => {
+  b.onclick = () => {
+    sectorOverviewSort = b.dataset.sectorSort;
+    document.querySelectorAll("#sector-overview-sort .chip").forEach(x => x.classList.toggle("active", x === b));
+    sectorOverviewMem = null;
+    loadSectorOverview();
+  };
+});
 /* ---- modal + toast (design system v1.0, replaces native confirm/alert/prompt) ---- */
 function showToast(msg, ms) {
   const root = $("fv-toast-root"); if (!root) return;
@@ -2001,7 +2087,7 @@ function renderModuleOverview() {
       : !pw.enabled ? "已关闭"
       : pw.current ? "进行中 · 正在补 " + pw.current
       : "队列已空 · 完成 " + (counts.done || 0) + " / 待补 " + (counts.pending || 0) + " / 失败 " + (counts.failed || 0) });
-  [["排行榜预热检查", "rank_warm"], ["行情预热", "quote_warm"], ["估值预热", "est_warm"], ["分时预热", "trends_warm"], ["宽基资金", "etf_flow"], ["晴雨表", "barometer"]]
+  [["排行榜预热检查", "rank_warm"], ["行情预热", "quote_warm"], ["估值预热", "est_warm"], ["分时预热", "trends_warm"], ["宽基资金", "etf_flow"], ["晴雨表", "barometer"], ["板块主题", "sector_themes"]]
     .forEach(([label, key]) => rows.push(moduleWorkerRow(label, (d.workers || {})[key])));
   const beta = (d.workers || {}).beta || {};
   const betaFail = /fail/i.test(beta.last_result || "");
@@ -4552,7 +4638,8 @@ function renderFunds(data) {
       const noNavNote = (!f.is_mrf && f.dwjz == null)
         ? `<div class="fc-row"><span class="fc-label fc-note">估值暂不可用</span></div>` : "";
       const metaParts = [];
-      if (f.sector) metaParts.push(`板块 ${esc(f.sector.name)} ${f.sector.share_pct}%${f.sector.change_pct != null ? " " + fmtPct(f.sector.change_pct) : ""}`);
+      if (f.sector && f.sector.themes && f.sector.themes.length) metaParts.push("板块 " + f.sector.themes.map(t => `${esc(t.name)} ${Number(t.share_pct).toFixed(1)}%${t.change_pct != null ? " " + fmtPct(t.change_pct) : ""}`).join(" · "));
+      else if (f.sector) metaParts.push(`板块 ${esc(f.sector.name)} ${f.sector.share_pct}%${f.sector.change_pct != null ? " " + fmtPct(f.sector.change_pct) : ""}`);
       if (ov != null) metaParts.push(ov);
       metaParts.push(`${esc(f.report_label ?? "-")} ${f.report_date ?? ""}`.trim());
       if (f.holdings_source === "overseas") metaParts.push("海外持仓兜底");

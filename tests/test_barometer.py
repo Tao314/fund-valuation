@@ -263,7 +263,7 @@ class TestFrontendCard(unittest.TestCase):
         self.assertLess(html.index('id="barometer-card"'),
                         html.index('id="mk-cn-latest"'))
         self.assertIn("80/35 为设计预期、未回测验证，背景参考", html)
-        self.assertIn("loadEtfFlow(); loadBarometer(); loadMarketCn();", html)
+        self.assertIn("loadEtfFlow(); loadBarometer(); loadSectorOverview(); loadMarketCn();", html)
         self.assertIn('["晴雨表", "barometer"]', html)
 
 
