@@ -26,6 +26,14 @@ class FundCardTypographyTest(unittest.TestCase):
         # 3 estimate branches + ext (pre/post-market) row
         self.assertEqual(HTML.count('class="fc-row fc-row-est"'), 4)
 
+    def test_bond_estimate_label_short(self):
+        # （按十年国债ETF国泰估算） wrapped the value onto its own line;
+        # the card shows the short proxy kind: （国债ETF估算）.
+        self.assertIn("bondProxyShort(f.bond_proxy_name)", HTML)
+        self.assertNotIn("（按", HTML)
+        self.assertNotIn("无股票持仓估值", HTML)
+        self.assertNotIn("净值源暂不可用", HTML)
+
 
 if __name__ == "__main__":
     unittest.main()

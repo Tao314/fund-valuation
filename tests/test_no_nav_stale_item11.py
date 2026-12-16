@@ -276,7 +276,7 @@ class ServedPageItem11Tests(unittest.TestCase):
     def test_mrf_note_untouched(self):
         html = self._html()
         self.assertIn("const rows = (f.is_mrf && f.dwjz == null)", html)
-        self.assertIn("互认基金 · 净值源暂不可用", html)
+        self.assertIn("互认基金 · 净值不可用", html)
 
 
 if __name__ == "__main__":

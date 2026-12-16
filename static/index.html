@@ -1446,12 +1446,19 @@ function navLabelFor(f, now) {
   return `净值（${f.nav_date}）`;
 }
 // Note shown instead of the estimate for funds with no stock holdings.
+function bondProxyShort(name) {
+  // Card label only: 十年国债ETF国泰 -> 国债ETF (full name wraps the row).
+  const m = String(name || "").match(/(国债|可转债|短融|信用债|城投债|地方债)ETF/);
+  if (m) return m[1] + "ETF";
+  const i = String(name || "").indexOf("ETF");
+  return i >= 0 ? String(name).slice(0, i + 3) : "国债ETF";
+}
 function noStockNote(f) {
   const t = f.fund_type || "";
-  if (f.is_mrf) return f.dwjz == null ? "互认基金 · 净值源暂不可用" : "互认基金 · 无持仓估值";
-  if (t.includes("债券")) return "债券基金 · 无股票持仓估值";
+  if (f.is_mrf) return f.dwjz == null ? "互认基金 · 净值不可用" : "互认基金 · 无持仓估值";
+  if (t.includes("债券")) return "债券基金 · 无持仓估值";
   if (t.includes("货币")) return "货币基金 · 无估值";
-  return "无股票持仓估值";
+  return "无持仓估值";
 }
 function updateFundStatuses() {
   if (!currentFunds.length) return;
@@ -4591,7 +4598,7 @@ function renderFunds(data) {
       const navLabel = navLabelFor(f);
       const credCls = f.credibility === "高" ? " fc-cred-hi" : f.credibility === "中" ? " fc-cred-mid" : " fc-cred-lo";
       const credTag = f.credibility ? `<span class="fc-cred${credCls}">可信度·${f.credibility}</span>` : "";
-      const estLabel = `自算估值${f.bond_est ? `<span class="fc-note">（按${esc(f.bond_proxy_name || "十年国债ETF")}估算）</span>` : ""}${credTag}`;
+      const estLabel = `自算估值${f.bond_est ? `<span class="fc-note">（${esc(bondProxyShort(f.bond_proxy_name))}估算）</span>` : ""}${credTag}`;
       const rows = (f.is_mrf && f.dwjz == null)
         // MRF fund without a reachable NAV source: note only, no fake data.
         ? `<div class="fc-row"><span class="fc-label fc-note">${noStockNote(f)}</span></div>`
