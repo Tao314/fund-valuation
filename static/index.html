@@ -177,8 +177,6 @@
   .fund-card.changed { box-shadow: inset 3px 0 0 var(--warning), 0 1px 3px rgba(52,64,80,0.06); }
   .fund-card .fc-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
   .fund-card .fc-name { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; line-height: 1.35; word-break: normal; overflow-wrap: break-word; }
-  .fund-card .fc-chg { font-size: 20px; font-weight: 700; white-space: nowrap; flex-shrink: 0; }
-  .fund-card .fc-chg .up, .fund-card .fc-chg .down, .fund-card .fc-chg .flat { font-weight: 700; }
   .fund-card .fc-meta { font-size: 11px; color: var(--text-muted); margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .fund-card .fc-row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-top: 6px; font-size: 13px; line-height: 1.4; color: var(--text-secondary); flex-wrap: wrap; }
   .fund-card .fc-row .fc-label { white-space: nowrap; font-size: 12px; font-weight: 400; color: var(--text-secondary); }
@@ -193,7 +191,8 @@
   .fund-card .fc-row-diff { border-top: 1px solid var(--border); padding-top: 6px; font-size: 12px; }
   #fund-cards .fund-card .fc-meta { margin-top: 6px; }
   #fund-cards .fund-card .fc-meta + .fc-row { margin-top: 10px; }
-  #fund-cards .fund-card .fc-meta + .fc-row .fc-val b { font-weight: 700; }
+  .fund-card .fc-row-nav .fc-val b { font-size: 13px; font-weight: 500; }
+  .fund-card .fc-row-est .fc-val .up, .fund-card .fc-row-est .fc-val .down, .fund-card .fc-row-est .fc-val .flat { font-size: 16px; font-weight: 600; }
   .fund-card .fc-row-diff .fc-diff { font-size: 12px; font-weight: 500; color: #344054; }
   .fund-card .fc-status { font-size: 11px; color: var(--text-muted); font-weight: 400; margin-left: 6px; white-space: nowrap; }
   .fund-card .fc-remove { font-size: 13px; font-weight: 500; color: var(--text-secondary); background: transparent; border: none; padding: 0 12px; margin-left: 4px; cursor: pointer; white-space: nowrap; flex-shrink: 0; min-height: 32px; height: 32px; border-radius: 8px; }
@@ -531,9 +530,9 @@
      390px and wrap cleanly below that instead of overflowing the card
      (2026-12-01: username + settings sliders button moved to the header row) */
   @media (max-width: 429px) { .tab-btn { padding: 0 7px; } }
-  @media (max-width: 359px) { header { padding: 12px 8px; } .fund-card { padding: 12px; } .fund-card .fc-chg { font-size: 16px; } .fund-card .fc-row { font-size: 12px; } .fund-card .fc-row .fc-val b { font-size: 14px; } .tab-btn { padding: 0 6px; } }
+  @media (max-width: 359px) { header { padding: 12px 8px; } .fund-card { padding: 12px; } .fund-card .fc-row { font-size: 12px; } .fund-card .fc-row .fc-val b { font-size: 14px; } .fund-card .fc-row-nav .fc-val b { font-size: 12px; } .fund-card .fc-row-est .fc-val .up, .fund-card .fc-row-est .fc-val .down, .fund-card .fc-row-est .fc-val .flat { font-size: 14px; } .tab-btn { padding: 0 6px; } }
   @media (min-width: 360px) and (max-width: 389px) { .fund-card { padding: 12px; } .tab-btn { font-size: 12px; padding: 0 6px; } }
-  @media (min-width: 390px) and (max-width: 429px) { .fund-card { padding: 12px; } .fund-card .fc-chg { font-size: 20px; } .fund-card .fc-row { font-size: 13px; } }
+  @media (min-width: 390px) and (max-width: 429px) { .fund-card { padding: 12px; } .fund-card .fc-row { font-size: 13px; } }
 
   /* design system v1.0 modal + toast (replaces native confirm/alert/prompt) */
   .fv-modal-overlay { position: fixed; inset: 0; background: rgba(16,24,40,.45); z-index: 80; display: flex; align-items: center; justify-content: center; padding: 16px; }
@@ -2997,7 +2996,7 @@ function extNav(f, published, live) {
 // backend has no ext estimate (no US holdings / US regular session / no data).
 function extRow(f, published, live) {
   if (f.est_change_pct_ext == null) return "";
-  return `<div class="fc-row"><span class="fc-label">${extLabel()}</span><span class="fc-val"><b>${extNav(f, published, live)}</b> ${fmtPct(f.est_change_pct_ext)}</span></div>`;
+  return `<div class="fc-row fc-row-est"><span class="fc-label">${extLabel()}</span><span class="fc-val"><b>${extNav(f, published, live)}</b> ${fmtPct(f.est_change_pct_ext)}</span></div>`;
 }
 // Detail-page extended-hours row (item 9): same label + anchor as the
 // card's extRow, dt-top styling (full-width row under the three stats).
@@ -4550,7 +4549,7 @@ function renderFunds(data) {
   let html = "";
   visibleGroups.forEach(g => {
     // Precompute per-fund status/published/big-change so the group header can
-    // show count + up/down of the same big change each card displays.
+    // show count + up/down of each fund's headline change.
     const metas = g.items.map(f => {
       const st = fundMarketStatus(f);
       // Published once the NAV date reaches the expected date (>= also covers
@@ -4598,30 +4597,30 @@ function renderFunds(data) {
         ? `<div class="fc-row"><span class="fc-label fc-note">${noStockNote(f)}</span></div>`
         : f.no_stock_holdings
         // Bond/money funds: NAV rows only, no estimate, no curve.
-        ? `<div class="fc-row"><span class="fc-label">${navLabel}</span><span class="fc-val"><b>${f.dwjz ?? "-"}</b>${published ? ` ${fmtPct(f.jzzzl)}<span class="fc-pub">已确认</span>` : ""}</span></div>
+        ? `<div class="fc-row fc-row-nav"><span class="fc-label">${navLabel}</span><span class="fc-val"><b>${f.dwjz ?? "-"}</b>${published ? ` ${fmtPct(f.jzzzl)}<span class="fc-pub">已确认</span>` : ""}</span></div>
         <div class="fc-row"><span class="fc-label fc-note">${noStockNote(f)}</span></div>`
         : f.cn_preopen
         // Pre-open (CN trading morning, no US holdings): the backend sends
         // no estimate — yesterday's NAV only, never a beta-shifted 0.00%.
-        ? `<div class="fc-row"><span class="fc-label">${navLabel}</span><span class="fc-val"><b>${f.dwjz ?? "-"}</b>${published ? ` ${fmtPct(f.jzzzl)}<span class="fc-pub">已确认</span>` : ""}</span></div>
+        ? `<div class="fc-row fc-row-nav"><span class="fc-label">${navLabel}</span><span class="fc-val"><b>${f.dwjz ?? "-"}</b>${published ? ` ${fmtPct(f.jzzzl)}<span class="fc-pub">已确认</span>` : ""}</span></div>
         <div class="fc-row"><span class="fc-label fc-note">未开盘·暂无估值</span></div>`
         : f.cn_closed
         // CN non-trading day (weekend / holiday), no US holdings: the
         // backend sends no estimate — Friday's quotes are a replay, not
         // a fresh move. Yesterday's NAV only.
-        ? `<div class="fc-row"><span class="fc-label">${navLabel}</span><span class="fc-val"><b>${f.dwjz ?? "-"}</b>${published ? ` ${fmtPct(f.jzzzl)}<span class="fc-pub">已确认</span>` : ""}</span></div>
+        ? `<div class="fc-row fc-row-nav"><span class="fc-label">${navLabel}</span><span class="fc-val"><b>${f.dwjz ?? "-"}</b>${published ? ` ${fmtPct(f.jzzzl)}<span class="fc-pub">已确认</span>` : ""}</span></div>
         <div class="fc-row"><span class="fc-label fc-note">休市·暂无估值</span></div>`
         : (published && !live)
-        ? `<div class="fc-row"><span class="fc-label">${navLabel}</span><span class="fc-val"><b>${f.dwjz ?? "-"}</b> ${fmtPct(f.jzzzl)}<span class="fc-pub">已确认</span></span></div>
-        <div class="fc-row"><span class="fc-label">${estLabel}</span><span class="fc-val"><b>${estNavFromPrev(f)}</b> ${fmtPct(f.est_change_pct)}<span class="fc-state">预估</span></span></div>
+        ? `<div class="fc-row fc-row-nav"><span class="fc-label">${navLabel}</span><span class="fc-val"><b>${f.dwjz ?? "-"}</b> ${fmtPct(f.jzzzl)}<span class="fc-pub">已确认</span></span></div>
+        <div class="fc-row fc-row-est"><span class="fc-label">${estLabel}</span><span class="fc-val"><b>${estNavFromPrev(f)}</b> ${fmtPct(f.est_change_pct)}<span class="fc-state">预估</span></span></div>
         ${extRow(f, published, live)}
         ${(() => { const t = todayStr(); const showDiff = f.jzzzl != null && (f.nav_date === t || f.nav_date === prevTradingDay(t)); return showDiff ? `<div class="fc-row fc-row-diff"><span class="fc-label">估值偏差</span><span class="fc-val fc-diff">${fmtDiff(estDiff(f))}</span></div>` : ""; })()}`
         : published
-        ? `<div class="fc-row"><span class="fc-label">${navLabel}</span><span class="fc-val"><b>${f.dwjz ?? "-"}</b> ${fmtPct(f.jzzzl)}<span class="fc-pub">已确认</span></span></div>
-        <div class="fc-row"><span class="fc-label">${estLabel}</span><span class="fc-val"><b>${estNavLive(f, published, st)}</b> ${fmtPct(f.est_change_pct)}<span class="fc-state" data-code="${f.fund_code}">${st.state}</span></span></div>
+        ? `<div class="fc-row fc-row-nav"><span class="fc-label">${navLabel}</span><span class="fc-val"><b>${f.dwjz ?? "-"}</b> ${fmtPct(f.jzzzl)}<span class="fc-pub">已确认</span></span></div>
+        <div class="fc-row fc-row-est"><span class="fc-label">${estLabel}</span><span class="fc-val"><b>${estNavLive(f, published, st)}</b> ${fmtPct(f.est_change_pct)}<span class="fc-state" data-code="${f.fund_code}">${st.state}</span></span></div>
         ${extRow(f, published, live)}`
-        : `<div class="fc-row"><span class="fc-label">${navLabel}</span><span class="fc-val"><b>${f.dwjz ?? "-"}</b>${f.jzzzl != null ? ` ${fmtPct(f.jzzzl)}<span class="fc-pub">已确认</span>` : ""}</span></div>
-        <div class="fc-row"><span class="fc-label">${estLabel}</span><span class="fc-val"><b>${f.est_nav ?? "-"}</b> ${fmtPct(f.est_change_pct)}<span class="fc-state" data-code="${f.fund_code}">${st.state}</span></span></div>
+        : `<div class="fc-row fc-row-nav"><span class="fc-label">${navLabel}</span><span class="fc-val"><b>${f.dwjz ?? "-"}</b>${f.jzzzl != null ? ` ${fmtPct(f.jzzzl)}<span class="fc-pub">已确认</span>` : ""}</span></div>
+        <div class="fc-row fc-row-est"><span class="fc-label">${estLabel}</span><span class="fc-val"><b>${f.est_nav ?? "-"}</b> ${fmtPct(f.est_change_pct)}<span class="fc-state" data-code="${f.fund_code}">${st.state}</span></span></div>
         ${extRow(f, published, live)}`;
       // No NAV at all (all sources failed, no cache) on a non-MRF fund:
       // the NAV/estimate rows above only show "-", so add one weak-hint
@@ -4641,7 +4640,6 @@ function renderFunds(data) {
       html += `<div class="fund-card${ch ? " changed" : ""}" onclick="openDetail('${f.fund_code}')">
       <div class="fc-head">
         <div class="fc-name">${esc(f.fund_name)}<span class="fc-code-status"><span class="fc-code">${f.fund_code}</span><span class="fc-status" data-code="${f.fund_code}">${st.label}</span></span></div>
-        ${published || big == null ? "" : `<div class="fc-chg">${fmtPct(big)}</div>`}
         <button class="fc-remove btn-tertiary" type="button" onclick="event.stopPropagation(); removeFund(${f.id}, '${f.fund_code}')">移除</button>
       </div>
       <div class="fc-meta">${ch ? '<span class="badge">已更新</span>' : ""}${metaParts.join(" · ")}</div>
