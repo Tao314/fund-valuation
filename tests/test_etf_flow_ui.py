@@ -147,7 +147,7 @@ class TestEtfFlowRender(unittest.TestCase):
             assert(body().includes("<span>12-11</span>"), body());
 
             render({ ...base, pending_date: "2026-12-12", pending_coverage: 5 });
-            assert(body().includes("今日数据更新中（覆盖 5/20）"), body());
+            assert(body().includes("12-12 数据更新中（覆盖 5/20）"), body());
             assert.strictEqual(els["etf-flow-meta"].textContent, "12-11 · 20/20");
 
             render({ ...base, same_progress: { ratio: null, bucket: null,

@@ -110,11 +110,16 @@ class FundCardTypographyTest(unittest.TestCase):
                          .split(".fc-val")[0])
         # The published-NAV row carries no 已确认 tag anymore: a
         # published NAV is official by definition and the date label
-        # (今日净值/昨日净值) already carries the state; there was no
+        # (当日净值（日期）) already carries the state; there was no
         # 待确认/未公布 variant to preserve. Rows are fixed-height
         # (24px), so removing the inline tag cannot change card height.
         self.assertNotIn("fc-pub", HTML)
         self.assertNotIn(">已确认</span>", HTML)
+        # NAV label is neutral 当日净值（日期）: the date may be
+        # yesterday or earlier (QDII T-1), so 今日/昨日 would mismatch.
+        self.assertIn("当日净值（${f.nav_date}）", HTML)
+        self.assertNotIn("今日净值（", HTML)
+        self.assertNotIn("昨日净值（", HTML)
 
 
 if __name__ == "__main__":

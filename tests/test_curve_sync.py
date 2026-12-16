@@ -174,7 +174,7 @@ class TestLoadEstimatesDecoupling(unittest.TestCase):
         html = (REPO_ROOT / "static" / "index.html").read_text()
         self.assertIn("refreshSparklines", html)
         self.assertIn("_stale_cache", html)
-        self.assertIn("昨日缓存", html)
+        self.assertIn("上一交易日缓存", html)
         start = html.index("function renderCachedEstimates()")
         end = html.index("function showDash(", start)
         body = html[start:end]

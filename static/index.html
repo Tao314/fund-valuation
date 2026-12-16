@@ -632,7 +632,7 @@
         </div>
         <div class="err" id="bind-err"></div>
       </div>
-      <div class="stale-cache-banner" id="stale-cache-banner" style="display:none">昨日缓存 · 更新中 — 显示为上一交易日数据，今日估值算出后自动替换</div>
+      <div class="stale-cache-banner" id="stale-cache-banner" style="display:none">上一交易日缓存 · 更新中 — 显示为上一交易日数据，当日估值算出后自动替换</div>
       <div class="card">
         <div class="cat-bar"><div class="cat-pills" id="cat-pills"></div><button class="cat-edit-btn icon-btn" id="cat-edit-btn" title="编辑分类" aria-label="编辑分类"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><circle cx="9" cy="6" r="2" fill="#F3F4F6"/><line x1="4" y1="12" x2="20" y2="12"/><circle cx="15" cy="12" r="2" fill="#F3F4F6"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="7" cy="18" r="2" fill="#F3F4F6"/></svg></button></div>
         <div id="fund-cards"></div>
@@ -728,7 +728,7 @@
           <div class="mk-stats">
             <div class="mk-stat"><div class="mk-label">最新成交额</div><div class="mk-num" id="mk-cn-latest">--</div><div class="mk-sub" id="mk-cn-latest-sub"></div></div>
             <div class="mk-stat"><div class="mk-label">20 日均值</div><div class="mk-num" id="mk-cn-ma20">--</div><div class="mk-sub" id="mk-cn-ma20-sub"></div></div>
-            <div class="mk-stat"><div class="mk-label">混合明日区间</div><div class="mk-num" id="mk-cn-mix">--</div><div class="mk-sub" id="mk-cn-mix-sub"></div></div>
+            <div class="mk-stat"><div class="mk-label">混合下一交易日区间</div><div class="mk-num" id="mk-cn-mix">--</div><div class="mk-sub" id="mk-cn-mix-sub"></div></div>
           </div>
           <div class="mk-legend"><span><span class="mk-dot" style="background:#2563EB"></span>方法A</span><span><span class="mk-dot" style="background:#D97706"></span>方法B</span><span><span class="mk-dot" style="background:#7C3AED"></span>混合</span><span><span class="mk-dot" style="background:#64748B"></span>历史实际</span><span><span class="mk-dot" style="background:#98A2B3"></span>20日均值</span></div>
           <div class="mk-chart" id="mk-cn-chart"></div>
@@ -803,7 +803,7 @@
           <button class="chip" data-cat="fof">FOF</button>
         </div>
         <div class="chip-row" id="rank-periods">
-          <button class="chip" data-period="daily">昨日</button>
+          <button class="chip" data-period="daily">近1日</button>
           <button class="chip" data-period="1w">近1周</button>
           <button class="chip" data-period="1m">近1月</button>
           <button class="chip" data-period="3m">近3月</button>
@@ -1443,15 +1443,15 @@ function sessionDay(now) {
 function expectedNavDate(f, now) {
   return (f.is_qdii || f.is_mrf) ? prevTradingDay(sessionDay(now)) : sessionDay(now);
 }
-// NAV row label, by calendar date: only a NAV dated today is 今日净值;
-// yesterday's (last trading day's) NAV is 昨日净值; older ones show their
-// own date. No 已确认 tag: a published NAV is official for its date by
+// NAV row label: neutral 当日净值 with the actual date in parens (the
+// date may be yesterday or earlier, e.g. QDII T-1, so 今日/昨日 would
+// mismatch); older NAVs show plain 净值 with their date. No 已确认 tag: a published NAV is official for its date by
 // definition, and the date label carries the state.
 function navLabelFor(f, now) {
   if (!f.nav_date) return "净值";
   const today = todayStr(now);
-  if (f.nav_date === today) return `今日净值（${f.nav_date}）`;
-  if (f.nav_date === prevTradingDay(today)) return `昨日净值（${f.nav_date}）`;
+  if (f.nav_date === today) return `当日净值（${f.nav_date}）`;
+  if (f.nav_date === prevTradingDay(today)) return `当日净值（${f.nav_date}）`;
   return `净值（${f.nav_date}）`;
 }
 // Note shown instead of the estimate for funds with no stock holdings.
@@ -1694,12 +1694,12 @@ async function loadMarketCn() {
 }
 function renderMarketCn(d) {
   $("mk-cn-latest").innerHTML = fmtYiHtml(d.latest);
-  $("mk-cn-latest-sub").innerHTML = "较昨日 " + (d.change_pct != null ? fmtPct(d.change_pct) : "--") + "<br>" + d.as_of;
+  $("mk-cn-latest-sub").innerHTML = "较上一交易日 " + (d.change_pct != null ? fmtPct(d.change_pct) : "--") + "<br>" + d.as_of;
   $("mk-cn-ma20").innerHTML = fmtYiHtml(d.ma20_last);
   $("mk-cn-ma20-sub").innerHTML = "近 20 日平均<br>" + d.as_of;
   const nPast = d.dates.length;
   $("mk-cn-mix").innerHTML = (d.bands.M.lo[nPast] / 10000).toFixed(2) + "–" + (d.bands.M.hi[nPast] / 10000).toFixed(2) + '<span class="mk-unit">万亿</span>';
-  $("mk-cn-mix-sub").innerHTML = "明日预测区间<br>" + d.future_dates[0];
+  $("mk-cn-mix-sub").innerHTML = "下一交易日预测区间<br>" + d.future_dates[0];
   const ch = marketCnChart(d);
   $("mk-cn-chart").innerHTML = ch.svg + ch.labels;
   $("mk-cn-x-start").textContent = ch.start;
@@ -1774,7 +1774,7 @@ function renderEtfFlow(d) {
   meta.textContent = `${String(d.date).slice(5)} · ${d.coverage}/20`;
   const top = d.top || {};
   const pending = d.pending_date
-    ? `<div class="ef-pending">今日数据更新中（覆盖 ${d.pending_coverage}/20）</div>` : "";
+    ? `<div class="ef-pending">${esc(String(d.pending_date).slice(5))} 数据更新中（覆盖 ${d.pending_coverage}/20）</div>` : "";
   const pct = d.f5_pct;
   const pctPos = pct == null ? 0 : Math.max(0, Math.min(100, pct));
   const sp = d.same_progress || {};
@@ -1790,7 +1790,7 @@ function renderEtfFlow(d) {
   const tail = d.tail_ratio == null ? "<b>--</b>"
     : `<b>${(d.tail_ratio * 100).toFixed(1)}%</b>`;
   body.innerHTML = etfFlowStateHtml(d)
-    + `<div class="ef-main"><div><div class="ef-label">今日净申购</div>`
+    + `<div class="ef-main"><div><div class="ef-label">当日净申购</div>`
     + `<div class="ef-amount ${efFlowClass(d.net_flow)}">${efYi(d.net_flow)}</div>${pending}</div>`
     + `<div class="ef-top">最大贡献<br><b>${esc(top.name || top.code || "--")}</b> `
     + `<span class="${efFlowClass(top.net_flow)}">${efYi(top.net_flow)}</span></div></div>`
@@ -1861,7 +1861,7 @@ function renderBarometer(d) {
     return;
   }
   meta.textContent = String(latest.date || "").slice(5)
-    + (d.status === "pending" ? " · 今日更新中" : "");
+    + (d.status === "pending" ? " · 当日更新中" : "");
   const ch = latest.channels || {};
   const chRows = [["东财股吧", ch.eastmoney], ["新浪", ch.sina],
                   ["同花顺", ch.ths], ["淘股吧", ch.tgb]].map(([name, v]) => {
@@ -2463,7 +2463,7 @@ const BOARD_EXPLAINS = {
   returns: "数据来自东方财富全市场基金排行，按所选周期涨幅从高到低取前 30（选了分类就只在该分类内排），每 12 小时更新。用法：找近期强势的方向和品种；注意涨幅榜是事后排名，涨得多的未必能继续涨，适合用来发现候选、再结合波动率和收益波动比筛选。",
   us: "池子是全部 QDII 基金（约 216 只），逐只取最新披露的前十大持仓，把其中美股持仓的权重加总就是美股占比（占基金净值），从高到低取前 30，每 7 天更新。用法：想配美股敞口时按占比选；只算前十大持仓，实际美股仓位可能更高。",
   vol: "池子是所选分类涨幅榜 7 个周期前 30 合并去重（约 100–150 只），用每只基金的历史净值算日涨跌幅的标准差、年化（×√250）得到波动率，从低到高取前 30，每日更新；每个窗口有最低样本门槛（近1年至少 120 天）。用法：在涨得好的基金里挑拿得住的；债券型天然低、股票型天然高，同分类内比较才有意义；近1月窗口噪音大，长期性格看近1年。收益率按复权净值计算（含分红再投）；标“未含分红”的行是历史净值取不到时用单位净值算的，未含分红。",
-  flow: "行业板块（申万/东财行业口径，约 100 个板块）按今日主力净流入（超大单+大单主动性净额）从高到低取前 50，每 60 秒更新。用法：看钱在往哪些板块流、从哪些板块出；流入不等于会涨，单日读数要连着看几天。数据来自东方财富板块资金流。",
+  flow: "行业板块（申万/东财行业口径，约 100 个板块）按当日主力净流入（超大单+大单主动性净额）从高到低取前 50，每 60 秒更新。用法：看钱在往哪些板块流、从哪些板块出；流入不等于会涨，单日读数要连着看几天。数据来自东方财富板块资金流。",
   ratio: "与波动率榜同一池子：区间涨幅 ÷ 同期年化波动率，从高到低取前 30，每日更新。衡量每承担一份波动换来多少收益（类似夏普比率，越高越好）。用法：找涨得又好又稳的基金；注意只看过去、不代表未来，窗口越短越容易被单段行情带偏。收益率按复权净值计算（含分红再投）；标“未含分红”的行未含分红。",
 };
 const rankMem = {};  // in-memory cache per board+period for this session
@@ -2524,7 +2524,7 @@ async function rankAdd(code, btn) {
   }
 }
 const RANK_NOTES = {
-  flow: "行业板块按今日主力净流入从高到低取前 50（亿元）",
+  flow: "行业板块按当日主力净流入从高到低取前 50（亿元）",
   returns: "东方财富全市场基金（约 2 万只），按所选周期涨幅从高到低取前 30",
   us: "QDII 基金中，按最新披露前十大持仓的美股权重占基金净值比例从高到低取前 30；前十大覆盖率低于 5% 的不入榜",
 };
@@ -2562,7 +2562,7 @@ function renderRank(data) {
     }).join("");
   } else if (rankBoard === "flow") {
     html = items.map(it => `<div class="flow-row"><div class="rk-num${it.rank <= 3 ? " top" : ""}">${it.rank}</div>`
-      + `<div class="rk-main"><div class="rk-name">${esc(it.name)}</div><div class="rk-sub">今日涨跌 ${fmtDiff(it.change_pct)}</div></div>`
+      + `<div class="rk-main"><div class="rk-name">${esc(it.name)}</div><div class="rk-sub">当日涨跌 ${fmtDiff(it.change_pct)}</div></div>`
       + `<div class="rk-val">${it.main_net != null ? (it.main_net > 0 ? "+" : "") + it.main_net.toFixed(2) + "亿" : "-"}<small>主力净流入</small></div></div>`).join("");
   } else if (rankBoard === "us") {
     html = items.map(it => {
@@ -2682,7 +2682,7 @@ function renderCachedEstimates() {
     // still paint — before 09:30, and after 09:30 too (the old
     // mins >= 570 gate left the first login of the day staring at an
     // empty list while the cold compute ran). After 09:30 it paints
-    // flagged stale, under a prominent 昨日缓存·更新中 banner, until
+    // flagged stale, under a prominent 上一交易日缓存·更新中 banner, until
     // the fresh request replaces it — never mistaken for today's
     // numbers (v1.4.9 fix — 09:27 pre-open showed yesterday's
     // +8.28%). Anything older never paints.
@@ -4559,7 +4559,7 @@ function renderFunds(data) {
       //   the backend est_nav already re-anchors on prev NAV in that
       //   window (_anchored_est_navs); the ext row keeps its anchor too.
       // navLabelFor compares against the calendar day (v1.4.9): yesterday's
-      // NAV is 昨日净值 even before 09:30, when lastTradingDay() is still
+      // NAV is the prior trading day even before 09:30, when lastTradingDay() is still
       // yesterday. Backend est_nav is anchored per branch (published day's
       // session estimate on prev NAV when published&&!live or US pre-market,
       // today's estimate on the latest NAV otherwise).
@@ -4611,7 +4611,7 @@ function renderFunds(data) {
       if (f.holdings_source === "overseas") metaParts.push("海外持仓兜底");
       if (f.degraded_reason) metaParts.push(esc(f.degraded_reason));
       if (f.stale && !f.no_stock_holdings) metaParts.push("数据可能过期");
-      if (data._stale_cache) metaParts.push("昨日缓存");
+      if (data._stale_cache) metaParts.push("上一交易日缓存");
       html += `<div class="fund-card${ch ? " changed" : ""}" onclick="openDetail('${f.fund_code}')">
       <div class="fc-head">
         <div class="fc-name">${esc(f.fund_name)}<span class="fc-code-status"><span class="fc-code">${f.fund_code}</span><span class="fc-status" data-code="${f.fund_code}">${st.label}</span></span></div>

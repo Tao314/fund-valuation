@@ -222,18 +222,18 @@ const mixW = 8 * 7.15 + 7.15 + 2 * 12;
 assert(mixW <= statInner, "mix interval ~" + mixW.toFixed(1) + "px must fit " + statInner.toFixed(1) + "px at 390px");
 assert(6 * 12 <= statInner, "longest label 混合明日区间 (72px) must fit one line");
 const subW = 3 * 12 + 3.3 + 7 * 6.6;
-assert(subW <= statInner, "longest sub line 较昨日 -18.25% ~" + subW.toFixed(1) + "px must fit");
+assert(subW <= statInner, "longest sub line 较上一交易日 -18.25% ~" + subW.toFixed(1) + "px must fit");
 assert(/#market-cn \.mk-num \{[^}]*font-size:\s*13px/.test(html), "CN card numbers are 13px");
 assert(/#market-cn \.mk-num \{[^}]*white-space:\s*nowrap/.test(html), "CN card numbers never wrap");
 assert(/#market-cn \.mk-stats \{[^}]*gap:\s*8px/.test(html), "CN card row gap is 8px");
 assert(html.includes(".mk-unit"), "unit span exists for smaller unit");
 const subL = els["mk-cn-latest-sub"].innerHTML;
-assert(subL.includes("较昨日") && subL.includes("<br>") && subL.includes("2026-12-01"),
-  "latest sub must be 较昨日…<br>YYYY-MM-DD, got " + subL);
+assert(subL.includes("较上一交易日") && subL.includes("<br>") && subL.includes("2026-12-01"),
+  "latest sub must be 较上一交易日…<br>YYYY-MM-DD, got " + subL);
 assert(els["mk-cn-ma20-sub"].innerHTML === "近 20 日平均<br>2026-12-01",
   "ma20 sub must be 近 20 日平均<br>2026-12-01, got " + els["mk-cn-ma20-sub"].innerHTML);
-assert(els["mk-cn-mix-sub"].innerHTML === "明日预测区间<br>2026-12-02",
-  "mix sub must be 明日预测区间<br>2026-12-02, got " + els["mk-cn-mix-sub"].innerHTML);
+assert(els["mk-cn-mix-sub"].innerHTML === "下一交易日预测区间<br>2026-12-02",
+  "mix sub must be 下一交易日预测区间<br>2026-12-02, got " + els["mk-cn-mix-sub"].innerHTML);
 assert(!els["mk-cn-ma20-sub"].innerHTML.includes("20 日均值 ·")
   && !els["mk-cn-mix-sub"].innerHTML.includes("混合区间 ·"),
   "subs must not repeat the title");

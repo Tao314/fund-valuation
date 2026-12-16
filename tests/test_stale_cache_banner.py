@@ -3,7 +3,7 @@
 Regression: renderCachedEstimates refused to paint yesterday's payload
 after 09:30 (mins >= 570), so the first login of the day stared at an
 empty list while the cold compute ran. Now it paints yesterday's
-numbers behind a prominent 昨日缓存·更新中 banner, with no curve,
+numbers behind a prominent 上一交易日缓存·更新中 banner, with no curve,
 until the fresh payload replaces it.
 
 Static contract of the served page, no backend change: the served page
@@ -47,7 +47,7 @@ class TestStaleCacheBanner(unittest.TestCase):
     def test_banner_element_and_copy(self):
         html = _served_html()
         self.assertIn('id="stale-cache-banner"', html)
-        self.assertIn("昨日缓存", html)
+        self.assertIn("上一交易日缓存", html)
         self.assertIn("更新中", html)
         # Amber warning banner, matching the site's warning colour
         # (notice-time / market-status warn dot) — not the red error
@@ -75,4 +75,4 @@ class TestStaleCacheBanner(unittest.TestCase):
 
     def test_per_card_stale_label_kept(self):
         html = _served_html()
-        self.assertIn('metaParts.push("昨日缓存")', html)
+        self.assertIn('metaParts.push("上一交易日缓存")', html)
