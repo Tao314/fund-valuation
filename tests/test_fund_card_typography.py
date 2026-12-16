@@ -50,14 +50,38 @@ class FundCardTypographyTest(unittest.TestCase):
         # Refresh used to change card height: rows wrapped when the pct
         # widened, the credibility badge stretched its row, the spark
         # box appeared only once the series landed, and a flickering
-        # ext row added/removed a whole line. All pinned now.
-        self.assertIn("flex-wrap: nowrap; min-height: 28px; }", HTML)
-        self.assertIn(".fund-card .fc-spark { position: relative; margin-top: 8px; height: 94px; }", HTML)
+        # ext row added/removed a whole line. Rows are fixed-height
+        # (24px = tallest content, the mid credibility badge at
+        # padding 2px) and the spark box is fixed at 92px (80 svg +
+        # 12 time labels). Headless-Chromium measured 2026-12-16:
+        # regular/changed/cred variants/empty-curve/holiday all
+        # 240px, vs 254px with the earlier min-height pinning and
+        # 248px natural height before it.
+        self.assertIn("flex-wrap: nowrap; height: 24px; }", HTML)
+        self.assertIn(".fund-card .fc-spark { position: relative; margin-top: 6px; height: 92px; }", HTML)
         self.assertIn("line-height: 16px; height: 16px;", HTML)  # meta line
         self.assertIn("white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }",
                       HTML)  # fund name single line
         self.assertIn("_extRowCache[f.fund_code]", HTML)
         self.assertIn('emptyCurveLabel(f, preopen)}</span></div>`;', HTML)
+
+    def test_updated_badge_not_between_meta_and_row(self):
+        # The changed badge used to sit between .fc-meta and the first
+        # .fc-row, breaking the "#fund-cards .fc-meta + .fc-row"
+        # adjacent selector: margin-top fell 10px -> 6px and the card
+        # was 4px shorter while the red bar showed (measured 250 vs
+        # 254px), then grew back when the badge was removed. The
+        # badge now appends at the card end; the bar itself is an
+        # inset box-shadow and never affected layout.
+        self.assertIn(
+            '.fund-card.changed { box-shadow: inset 3px 0 0 var(--warning)',
+            HTML)
+        self.assertNotIn(
+            '</div>${ch ? \'<span class="badge fc-updated">', HTML)
+        self.assertIn(
+            'sparklineHtml(f, published, st.session === "preopen")}'
+            '${ch ? \'<span class="badge fc-updated">已更新</span>\' : ""}',
+            HTML)
 
 
 if __name__ == "__main__":

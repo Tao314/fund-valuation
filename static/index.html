@@ -180,19 +180,19 @@
   .fund-card .fc-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 32px; }
   .fund-card .fc-name { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .fund-card .fc-meta { font-size: 11px; line-height: 16px; height: 16px; color: var(--text-muted); margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .fund-card .fc-row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-top: 6px; font-size: 13px; line-height: 1.4; color: var(--text-secondary); flex-wrap: nowrap; min-height: 28px; }
+  .fund-card .fc-row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-top: 6px; font-size: 13px; line-height: 1.4; color: var(--text-secondary); flex-wrap: nowrap; height: 24px; }
   .fund-card .fc-row .fc-label { white-space: nowrap; font-size: 12px; font-weight: 400; color: var(--text-secondary); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .fund-card .fc-row .fc-note { color: var(--text-muted); }
-  .fund-card .fc-row .fc-cred { display: inline-block; font-size: 12px; font-weight: 500; line-height: 1.5; padding: 4px 8px; margin-left: 5px; border-radius: 6px; vertical-align: middle; white-space: nowrap; }
+  .fund-card .fc-row .fc-cred { display: inline-block; font-size: 12px; font-weight: 500; line-height: 1.5; padding: 2px 8px; margin-left: 5px; border-radius: 6px; vertical-align: middle; white-space: nowrap; }
   .fund-card .fc-row .fc-cred-hi { background: var(--success-bg); color: var(--success); }
   .fund-card .fc-row .fc-cred-mid { background: var(--warning-bg); color: var(--warning); border: 1px solid var(--warning-border); }
   .fund-card .fc-row .fc-cred-lo { background: var(--bg-secondary); color: var(--text-muted); }
   .fund-card .fc-row .fc-val { white-space: nowrap; font-variant-numeric: tabular-nums; margin-left: auto; flex: none; }
   .fund-card .fc-row .fc-val b { font-size: 16px; font-weight: 600; color: var(--text-primary); }
   .fund-card .fc-row .up, .fund-card .fc-row .down, .fund-card .fc-row .flat { font-size: 13px; font-weight: 500; }
-  .fund-card .fc-row-diff { border-top: 1px solid var(--border); padding-top: 6px; font-size: 12px; }
+  .fund-card .fc-row-diff { border-top: 1px solid var(--border); padding-top: 6px; font-size: 12px; height: 28px; }
   #fund-cards .fund-card .fc-meta { margin-top: 6px; }
-  #fund-cards .fund-card .fc-meta + .fc-row { margin-top: 10px; }
+  #fund-cards .fund-card .fc-meta + .fc-row { margin-top: 8px; }
   .fund-card .fc-row-nav .fc-val b { font-size: 13px; font-weight: 500; }
   .fund-card .fc-row-est .fc-val .up, .fund-card .fc-row-est .fc-val .down, .fund-card .fc-row-est .fc-val .flat { font-size: 16px; font-weight: 600; }
   .fund-card .fc-row-diff .fc-diff { font-size: 12px; font-weight: 500; color: #344054; }
@@ -204,7 +204,7 @@
   .fund-card .fc-state { font-size: 11px; color: var(--text-muted); font-weight: 400; margin-left: 4px; white-space: nowrap; }
   .fund-card .fc-pub { display: inline-block; font-size: 12px; color: var(--primary); background: var(--primary-bg); font-weight: 600; line-height: 1.5; padding: 2px 6px; border-radius: 8px; margin-left: 4px; white-space: nowrap; }
   .fund-card .fc-diff { font-size: 11px; color: var(--text-muted); }
-  .fund-card .fc-spark { position: relative; margin-top: 8px; height: 94px; }
+  .fund-card .fc-spark { position: relative; margin-top: 6px; height: 92px; }
   .fund-card .fc-spark svg { display: block; width: 100%; height: 80px; }
   .fund-card { cursor: pointer; }
   /* holdings page (v3.0.0 Phase 2): reuses .card/.fund-card/.group-title */
@@ -311,7 +311,7 @@
   .fund-card .fc-spark .sp-tip-dot, .dt-chart .sp-tip-dot { position: absolute; display: none; width: 7px; height: 7px; border-radius: 50%; background: var(--text-primary); border: 2px solid #fff; box-shadow: 0 0 0 1px var(--text-disabled); transform: translate(-50%, -50%); pointer-events: none; z-index: 5; }
   .dt-chart .sp-zero { position: absolute; left: 2px; top: 73px; font-size: 11px; color: var(--text-muted); pointer-events: none; }
   .fund-card .fc-spark .sp-loading { position: absolute; left: 50%; top: 22px; transform: translate(-50%, -50%); font-size: 11px; color: var(--text-muted); pointer-events: none; }
-  .fund-card .fc-spark .sp-times { position: relative; height: 12px; font-size: 10px; color: var(--text-muted); margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .fund-card .fc-spark .sp-times { position: relative; height: 12px; font-size: 10px; color: var(--text-muted); margin-top: 0; font-variant-numeric: tabular-nums; }
   .fund-card .fc-spark .sp-times span { position: absolute; top: 0; transform: translateX(-50%); white-space: nowrap; }
   .fund-card .fc-spark .sp-times .sp-t-first { left: 0; transform: none; }
   .fund-card .fc-spark .sp-times .sp-t-last { right: 0; left: auto; transform: none; }
@@ -3180,7 +3180,7 @@ function sparklineHtml(f, published, preopen) {
   // US holiday / CN non-trading day: no session today — show that
   // instead of a curve (the backend also suppresses today's series
   // for these funds).
-  if (f.us_holiday || f.cn_closed) return `<div class="fc-spark" data-code="${f.fund_code}" style="height:94px"><span class="sp-loading" style="top:40px">今日休市</span></div>`;
+  if (f.us_holiday || f.cn_closed) return `<div class="fc-spark" data-code="${f.fund_code}"><span class="sp-loading" style="top:40px">今日休市</span></div>`;
   const raw = historySeries[f.fund_code];
   const hasPts = Array.isArray(raw) && raw.length >= 2;
   const segs = sparkSegments(f);
@@ -4610,10 +4610,10 @@ function renderFunds(data) {
         <div class="fc-name">${esc(f.fund_name)}<span class="fc-code-status"><span class="fc-code">${f.fund_code}</span><span class="fc-status" data-code="${f.fund_code}">${st.label}</span></span></div>
         <button class="fc-remove btn-tertiary" type="button" onclick="event.stopPropagation(); removeFund(${f.id}, '${f.fund_code}')">移除</button>
       </div>
-      <div class="fc-meta">${metaParts.join(" · ")}</div>${ch ? '<span class="badge fc-updated">已更新</span>' : ""}
+      <div class="fc-meta">${metaParts.join(" · ")}</div>
       ${rows}
       ${noNavNote}
-      ${f.no_stock_holdings ? "" : sparklineHtml(f, published, st.session === "preopen")}
+      ${f.no_stock_holdings ? "" : sparklineHtml(f, published, st.session === "preopen")}${ch ? '<span class="badge fc-updated">已更新</span>' : ""}
       </div>`;
     });
   });
