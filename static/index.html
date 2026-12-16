@@ -179,22 +179,22 @@
   .fund-card .fc-name { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .fund-card .fc-meta { font-size: 11px; line-height: 16px; height: 16px; color: var(--text-muted); margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   /* row pitch 24px everywhere: meta(16)+8 = row(20)+4, Tristan 2026-12-16 */
-  .fund-card .fc-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 4px; font-size: 13px; line-height: 1.25; color: var(--text-secondary); flex-wrap: nowrap; height: 20px; }
-  .fund-card .fc-row .fc-label { white-space: nowrap; font-size: 12px; font-weight: 400; color: var(--text-secondary); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .fund-card .fc-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 4px; font-size: 12px; line-height: 1.25; color: var(--text-secondary); flex-wrap: nowrap; height: 20px; }
+  .fund-card .fc-row .fc-label { display: inline-flex; align-items: center; white-space: nowrap; font-size: 12px; font-weight: 400; color: var(--text-secondary); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .fund-card .fc-row .fc-note { color: var(--text-muted); }
-  .fund-card .fc-row .fc-cred { display: inline-block; font-size: 12px; font-weight: 500; line-height: 1.25; padding: 2px 8px; margin-left: 5px; border-radius: 6px; vertical-align: middle; white-space: nowrap; transform: translateY(-0.5px); }
+  .fund-card .fc-row .fc-cred { display: inline-block; font-size: 12px; font-weight: 500; line-height: 1.25; padding: 2px 8px; margin-left: 5px; border-radius: 6px; white-space: nowrap; flex: none; transform: translateY(-0.5px); }
   /* credibility tiers avoid red/green/blue: high=amber, mid=pale amber-gray between high and low, low=gray; all borderless like .badge */
   .fund-card .fc-row .fc-cred-hi { background: var(--warning-bg); color: var(--warning); }
   .fund-card .fc-row .fc-cred-mid { background: color-mix(in srgb, var(--warning-bg) 45%, var(--bg-secondary)); color: color-mix(in srgb, var(--warning) 45%, var(--text-secondary)); }
   .fund-card .fc-row .fc-cred-lo { background: var(--bg-secondary); color: var(--text-secondary); }
   .fund-card .fc-row .fc-val { white-space: nowrap; font-variant-numeric: tabular-nums; margin-left: auto; flex: none; }
-  .fund-card .fc-row .fc-val b { font-size: 16px; font-weight: 600; color: var(--text-primary); }
-  .fund-card .fc-row .up, .fund-card .fc-row .down, .fund-card .fc-row .flat { font-size: 13px; font-weight: 500; }
+  .fund-card .fc-row .fc-val b { font-size: 12px; font-weight: 600; color: var(--text-primary); }
+  .fund-card .fc-row .up, .fund-card .fc-row .down, .fund-card .fc-row .flat { font-size: 12px; font-weight: 500; }
   .fund-card .fc-row-diff { border-top: 1px solid var(--border); padding-top: 3px; font-size: 12px; height: 20px; }
   #fund-cards .fund-card .fc-meta { margin-top: 6px; }
   #fund-cards .fund-card .fc-meta + .fc-row { margin-top: 8px; }
-  .fund-card .fc-row-nav .fc-val b { font-size: 13px; font-weight: 500; }
-  .fund-card .fc-row-est .fc-val .up, .fund-card .fc-row-est .fc-val .down, .fund-card .fc-row-est .fc-val .flat { font-size: 16px; font-weight: 600; }
+  .fund-card .fc-row-nav .fc-val b { font-size: 12px; font-weight: 500; }
+  .fund-card .fc-row-est .fc-val .up, .fund-card .fc-row-est .fc-val .down, .fund-card .fc-row-est .fc-val .flat { font-size: 12px; font-weight: 600; }
   .fund-card .fc-row-diff .fc-diff { font-size: 12px; font-weight: 500; color: #344054; }
   .fund-card .fc-status { font-size: 11px; color: var(--text-muted); font-weight: 400; margin-left: 6px; white-space: nowrap; }
   .fund-card .fc-remove { font-size: 13px; font-weight: 500; color: var(--text-secondary); background: transparent; border: none; padding: 0 12px; margin-left: 4px; cursor: pointer; white-space: nowrap; flex-shrink: 0; min-height: 32px; height: 32px; border-radius: 8px; }
@@ -531,9 +531,9 @@
      390px and wrap cleanly below that instead of overflowing the card
      (2026-12-01: username + settings sliders button moved to the header row) */
   @media (max-width: 429px) { .tab-btn { padding: 0 7px; } }
-  @media (max-width: 359px) { header { padding: 12px 8px; } .fund-card { padding: 12px; } .fund-card .fc-row { font-size: 12px; } .fund-card .fc-row .fc-val b { font-size: 14px; } .fund-card .fc-row-nav .fc-val b { font-size: 12px; } .fund-card .fc-row-est .fc-val .up, .fund-card .fc-row-est .fc-val .down, .fund-card .fc-row-est .fc-val .flat { font-size: 14px; } .tab-btn { padding: 0 6px; } }
+  @media (max-width: 359px) { header { padding: 12px 8px; } .fund-card { padding: 12px; } .fund-card .fc-row { font-size: 12px; } .fund-card .fc-row .fc-val b { font-size: 12px; } .fund-card .fc-row-nav .fc-val b { font-size: 12px; } .fund-card .fc-row-est .fc-val .up, .fund-card .fc-row-est .fc-val .down, .fund-card .fc-row-est .fc-val .flat { font-size: 12px; } .tab-btn { padding: 0 6px; } }
   @media (min-width: 360px) and (max-width: 389px) { .fund-card { padding: 12px; } .tab-btn { font-size: 12px; padding: 0 6px; } }
-  @media (min-width: 390px) and (max-width: 429px) { .fund-card { padding: 12px; } .fund-card .fc-row { font-size: 13px; } }
+  @media (min-width: 390px) and (max-width: 429px) { .fund-card { padding: 12px; } }
 
   /* design system v1.0 modal + toast (replaces native confirm/alert/prompt) */
   .fv-modal-overlay { position: fixed; inset: 0; background: rgba(16,24,40,.45); z-index: 80; display: flex; align-items: center; justify-content: center; padding: 16px; }

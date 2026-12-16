@@ -1,6 +1,6 @@
 """Fund card typography (2026-12-16): no big headline change in the card
-head; NAV row numbers share the row font size; estimate row percentage
-matches the estimate NAV size."""
+head; every row value (NAV / estimate / ext / holdings numbers and
+percentages) shares its row label font size (12px)."""
 import pathlib
 import unittest
 
@@ -14,15 +14,28 @@ class FundCardTypographyTest(unittest.TestCase):
 
     def test_nav_row_number_matches_row_size(self):
         self.assertIn(
-            ".fund-card .fc-row-nav .fc-val b { font-size: 13px; font-weight: 500; }",
+            ".fund-card .fc-row-nav .fc-val b { font-size: 12px; font-weight: 500; }",
             HTML)
         self.assertEqual(HTML.count('class="fc-row fc-row-nav"'), 6)
 
     def test_estimate_pct_matches_estimate_nav_size(self):
+        # Tristan 2026-12-16: estimate NAV + pct same size as the
+        # label (12px), weight alone carries emphasis; generic
+        # value/pct rules match too, so NAV, ext and holdings rows
+        # are unified with their labels as well.
         self.assertIn(
             ".fund-card .fc-row-est .fc-val .up, .fund-card .fc-row-est .fc-val .down, "
-            ".fund-card .fc-row-est .fc-val .flat { font-size: 16px; font-weight: 600; }",
+            ".fund-card .fc-row-est .fc-val .flat { font-size: 12px; font-weight: 600; }",
             HTML)
+        self.assertIn(
+            ".fund-card .fc-row .fc-val b { font-size: 12px; font-weight: 600;",
+            HTML)
+        self.assertIn(
+            ".fund-card .fc-row .up, .fund-card .fc-row .down, "
+            ".fund-card .fc-row .flat { font-size: 12px; font-weight: 500; }",
+            HTML)
+        self.assertNotIn(".fc-val b { font-size: 16px", HTML)
+        self.assertNotIn(".fc-val b { font-size: 14px", HTML)
         # 3 estimate branches + ext (pre/post-market) row
         self.assertEqual(HTML.count('class="fc-row fc-row-est"'), 4)
 
@@ -61,11 +74,13 @@ class FundCardTypographyTest(unittest.TestCase):
         # 390px: standard/changed/cred hi-mid-lo-none/empty-curve all
         # 228px with pitch 24 between every row (meta/nav/est/spark),
         # ext and diff variants 252px, bond/preopen 132px; no row
-        # content overflows its 20px row. The credibility pill sits
-        # 0.5px low vs the label text centre by default; translateY
-        # aligns the pill centre with the text centre (measured
-        # 108.50 == 108.50).
-        self.assertIn("margin-top: 4px; font-size: 13px; line-height: 1.25;", HTML)
+        # content overflows its 20px row. The credibility pill centre
+        # must equal the label text centre: the label is inline-flex
+        # (baseline alignment sat low on desktop fonts) plus a -0.5px
+        # optical nudge; headless-Chromium measured at 390px and
+        # 1100px, text centre == pill centre == 108.50.
+        self.assertIn("margin-top: 4px; font-size: 12px; line-height: 1.25;", HTML)
+        self.assertIn(".fc-label { display: inline-flex; align-items: center;", HTML)
         self.assertIn("flex-wrap: nowrap; height: 20px; }", HTML)
         self.assertIn(".fund-card .fc-spark { position: relative; margin-top: 4px; height: 92px; }", HTML)
         self.assertIn("#fund-cards .fund-card .fc-meta + .fc-row { margin-top: 8px; }", HTML)
