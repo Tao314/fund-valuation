@@ -303,6 +303,22 @@ class EvolutionChartSyncTest(unittest.TestCase):
             self.assertNotIn(bad, html)
             self.assertNotIn(bad, readme)
 
+    def test_roadmap_numbering_after_1_3(self):
+        """当前 1.3，路线下一个是 1.4；2026-11 实验不占版本号。"""
+        html = Path("static/index.html").read_text(encoding="utf-8")
+        readme = Path("README.md").read_text(encoding="utf-8")
+        for text in (html, readme):
+            self.assertIn("实验记录（2026-11", text)
+            self.assertNotIn("TrueNAV 1.4</span><span class=\"badge neutral\">已完成", text)
+            self.assertNotIn("TrueNAV 1.4 已完成", text)
+            self.assertNotIn("TrueNAV 1.6", text)
+        self.assertIn("TrueNAV 1.4</span><span class=\"badge neutral\">待开发", html)
+        self.assertIn("TrueNAV 1.5</span><span class=\"badge neutral\">待开发", html)
+        self.assertIn("TrueNAV 2.0</span><span class=\"badge neutral\">待开发", html)
+        self.assertIn("持仓漂移检测", html)
+        self.assertIn("1.4 待开发", readme)
+        self.assertIn("1.5 待开发", readme)
+
 
 if __name__ == "__main__":
     unittest.main()

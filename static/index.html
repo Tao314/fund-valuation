@@ -1062,26 +1062,26 @@
           <div class="ev-sub"><b>③ 报告期衰减</b>：持仓越旧权重越低，过期持仓混行业指数代理。</div>
           <div class="ev-sub"><b>④ 覆盖率动态权重</b>：前十覆盖越低，越依赖代理估值。</div>
           <div class="ev-sub">2026-11-26 已放弃：四步做完回测 MAE 0.658%→0.657%，目标 &lt;0.60% 未达成；残差近白噪声，残差 EMA 起反作用，混合权重 0.3–0.6 间 plateau 在约 0.65%，3 轮调参后按要求停手，未合 main。</div></div>
-        <div class="evo-ver"><div class="ev-top"><span class="ev-name">TrueNAV 1.4</span><span class="badge neutral">已完成</span></div>
+        <div class="evo-ver"><div class="ev-top"><span class="ev-name">实验记录（2026-11）</span><span class="badge neutral">已结束</span></div>
           <div class="ev-sub"><b>实验 0 回测基建（已完成，2026-11-26）</b>：point-in-time 持仓、基金等权 MAE 为主指标、500 日窗口；新基线 1.2 为 0.760%。</div>
           <div class="ev-sub"><b>实验 1 未披露仓位代理（已放弃，2026-11-27）</b>：单宽基 0.780%（反升）、行业 0.754%（仅降 0.006pp）、Ridge 融合 β 校准后 0.755%（仅 3/6 只改善），均未达标。</div>
           <div class="ev-sub"><b>实验 2 停牌/涨跌停/价格陈旧（已放弃，2026-11-27）</b>：0.759%，仅降 0.001pp，未达标。</div>
           <div class="ev-sub"><b>实验 3 港股/QDII（已放弃，2026-11-27）</b>：可比口径 0.760%（±0），未达标；状态处理单独采用（恢复 49 个休市测试日）；汇率同日/滞后一日均拖累 QDII。</div>
           <div class="ev-sub"><b>实验 4 模型集成（已放弃，2026-11-27）</b>：0.825%，反升 0.065pp，未达标。</div>
           <div class="ev-sub"><b>实验 5 FX 中间价（已放弃，2026-11-27）</b>：CFETS 9:15 中间价 0.761%（+0.001pp），未达标，QDII 仍留 1.2；16:00 参考汇率不单独做。</div>
-          <div class="ev-sub"><b>持仓漂移监测（待办）</b>：只触发降级，未做。</div>
-          <div class="ev-sub">实验 1–5 均未达标，留 1.2。</div></div>
-        <div class="evo-ver"><div class="ev-top"><span class="ev-name">TrueNAV 1.5</span><span class="badge neutral">待开发</span></div>
+          <div class="ev-sub">实验 1–5 均未达标，当时留 1.2；未披露代理后来以细主题半混合在 1.3 上线。</div></div>
+        <div class="evo-ver"><div class="ev-top"><span class="ev-name">TrueNAV 1.4</span><span class="badge neutral">待开发</span></div>
           <div class="ev-sub"><b>⑨ 残差 EMA 修正</b>：连续高估或低估就反向微调。</div>
           <div class="ev-sub"><b>⑩ 动态 β</b>：20/40/60/120 日多窗口，近期权重更高。</div>
-          <div class="ev-sub"><b>⑪ 基金个性化校准</b>：每只基金用自己的历史参数校准。</div></div>
-        <div class="evo-ver"><div class="ev-top"><span class="ev-name">TrueNAV 1.6</span><span class="badge neutral">待开发</span></div>
-          <div class="ev-sub"><b>⑫ QDII 汇率</b>：海外涨跌按汇率折人民币。</div>
-          <div class="ev-sub"><b>⑬ 港股专项</b>：港股部分单独算，再加汇率。</div>
-          <div class="ev-sub"><b>⑭ ETF / 指数代理</b>：联接与指数基金直接用目标 ETF、指数走势。</div>
-          <div class="ev-sub"><b>⑮ 债券专项</b>：按久期与利率变化估债券部分。</div></div>
+          <div class="ev-sub"><b>⑪ 基金个性化校准</b>：每只基金用自己的历史参数校准。</div>
+          <div class="ev-sub"><b>⑫ 持仓漂移检测</b>：用每日真实净值反推经理调仓，连续同向偏差放大时降 β 或降可信度，不等季报。</div></div>
+        <div class="evo-ver"><div class="ev-top"><span class="ev-name">TrueNAV 1.5</span><span class="badge neutral">待开发</span></div>
+          <div class="ev-sub"><b>⑬ QDII 汇率实时化</b>：海外涨跌按离岸人民币实时价折算，盘前用期货对冲未开盘部分。</div>
+          <div class="ev-sub"><b>⑭ 港股专项</b>：港股部分单独算，再加汇率。</div>
+          <div class="ev-sub"><b>⑮ ETF / 指数代理</b>：联接与指数基金直接用目标 ETF、指数走势。</div>
+          <div class="ev-sub"><b>⑯ 债券专项</b>：按久期与利率变化估债券部分；混合基金债仓用债券代理估。</div></div>
         <div class="evo-ver"><div class="ev-top"><span class="ev-name">TrueNAV 2.0</span><span class="badge neutral">待开发</span></div>
-          <div class="ev-sub"><b>⑯ 多模型集成</b>：多个模型按近期表现动态加权。</div></div>
+          <div class="ev-sub"><b>⑰ 多模型集成</b>：多个模型按近期表现动态加权。</div></div>
       </div>
       </div>
       <div id="evo-soft">

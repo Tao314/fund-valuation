@@ -1,4 +1,4 @@
-"""TrueNAV 1.4 experiment 0: PIT backtest infrastructure (pure, no network).
+"""Experiment 0 (2026-11): PIT backtest infrastructure (pure, no network).
 
 Covers: multi-quarter jjcc table parsing (current 9-col and historical
 7-col layouts), disclosure-availability / holdings-asof logic, metric
