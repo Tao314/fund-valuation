@@ -46,6 +46,19 @@ class FundCardTypographyTest(unittest.TestCase):
         self.assertNotIn('<div class="fc-meta">${ch ?', HTML)
         self.assertIn('el.querySelector(".fc-updated")', HTML)
 
+    def test_card_height_stable_on_refresh(self):
+        # Refresh used to change card height: rows wrapped when the pct
+        # widened, the credibility badge stretched its row, the spark
+        # box appeared only once the series landed, and a flickering
+        # ext row added/removed a whole line. All pinned now.
+        self.assertIn("flex-wrap: nowrap; min-height: 28px; }", HTML)
+        self.assertIn(".fund-card .fc-spark { position: relative; margin-top: 8px; height: 94px; }", HTML)
+        self.assertIn("line-height: 16px; height: 16px;", HTML)  # meta line
+        self.assertIn("white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }",
+                      HTML)  # fund name single line
+        self.assertIn("_extRowCache[f.fund_code]", HTML)
+        self.assertIn('emptyCurveLabel(f, preopen)}</span></div>`;', HTML)
+
 
 if __name__ == "__main__":
     unittest.main()

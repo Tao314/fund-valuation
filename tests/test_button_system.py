@@ -336,7 +336,7 @@ class TestButtonSystem(unittest.TestCase):
         # 32px sliders button) was flex-start; module head and evolution
         # version head (heading + 24px badge) were baseline.
         st = _style(self.html)
-        self.assertIn(".fund-card .fc-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }", st)
+        self.assertIn(".fund-card .fc-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 32px; }", st)
         self.assertIn(".mod-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }", st)
         self.assertIn(".evo-ver .ev-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }", st)
         for rule in (

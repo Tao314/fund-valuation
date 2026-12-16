@@ -177,17 +177,17 @@
   .fund-card.changed { box-shadow: inset 3px 0 0 var(--warning), 0 1px 3px rgba(52,64,80,0.06); }
   /* transient update marker: absolute overlay so it never changes card height/layout */
   .fund-card .fc-updated { position: absolute; right: 10px; bottom: 10px; z-index: 2; pointer-events: none; margin-right: 0; min-height: 0; padding: 2px 6px; font-size: 11px; }
-  .fund-card .fc-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-  .fund-card .fc-name { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; line-height: 1.35; word-break: normal; overflow-wrap: break-word; }
-  .fund-card .fc-meta { font-size: 11px; color: var(--text-muted); margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .fund-card .fc-row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-top: 6px; font-size: 13px; line-height: 1.4; color: var(--text-secondary); flex-wrap: wrap; }
-  .fund-card .fc-row .fc-label { white-space: nowrap; font-size: 12px; font-weight: 400; color: var(--text-secondary); }
+  .fund-card .fc-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 32px; }
+  .fund-card .fc-name { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .fund-card .fc-meta { font-size: 11px; line-height: 16px; height: 16px; color: var(--text-muted); margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .fund-card .fc-row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-top: 6px; font-size: 13px; line-height: 1.4; color: var(--text-secondary); flex-wrap: nowrap; min-height: 28px; }
+  .fund-card .fc-row .fc-label { white-space: nowrap; font-size: 12px; font-weight: 400; color: var(--text-secondary); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .fund-card .fc-row .fc-note { color: var(--text-muted); }
   .fund-card .fc-row .fc-cred { display: inline-block; font-size: 12px; font-weight: 500; line-height: 1.5; padding: 4px 8px; margin-left: 5px; border-radius: 6px; vertical-align: middle; white-space: nowrap; }
   .fund-card .fc-row .fc-cred-hi { background: var(--success-bg); color: var(--success); }
   .fund-card .fc-row .fc-cred-mid { background: var(--warning-bg); color: var(--warning); border: 1px solid var(--warning-border); }
   .fund-card .fc-row .fc-cred-lo { background: var(--bg-secondary); color: var(--text-muted); }
-  .fund-card .fc-row .fc-val { white-space: nowrap; font-variant-numeric: tabular-nums; margin-left: auto; }
+  .fund-card .fc-row .fc-val { white-space: nowrap; font-variant-numeric: tabular-nums; margin-left: auto; flex: none; }
   .fund-card .fc-row .fc-val b { font-size: 16px; font-weight: 600; color: var(--text-primary); }
   .fund-card .fc-row .up, .fund-card .fc-row .down, .fund-card .fc-row .flat { font-size: 13px; font-weight: 500; }
   .fund-card .fc-row-diff { border-top: 1px solid var(--border); padding-top: 6px; font-size: 12px; }
@@ -204,7 +204,7 @@
   .fund-card .fc-state { font-size: 11px; color: var(--text-muted); font-weight: 400; margin-left: 4px; white-space: nowrap; }
   .fund-card .fc-pub { display: inline-block; font-size: 12px; color: var(--primary); background: var(--primary-bg); font-weight: 600; line-height: 1.5; padding: 2px 6px; border-radius: 8px; margin-left: 4px; white-space: nowrap; }
   .fund-card .fc-diff { font-size: 11px; color: var(--text-muted); }
-  .fund-card .fc-spark { position: relative; margin-top: 8px; }
+  .fund-card .fc-spark { position: relative; margin-top: 8px; height: 94px; }
   .fund-card .fc-spark svg { display: block; width: 100%; height: 80px; }
   .fund-card { cursor: pointer; }
   /* holdings page (v3.0.0 Phase 2): reuses .card/.fund-card/.group-title */
@@ -3003,9 +3003,14 @@ function extNav(f, published, live) {
 }
 // Extended-hours estimate row (US holdings, pre/post prices); empty when the
 // backend has no ext estimate (no US holdings / US regular session / no data).
+const _extRowCache = {};
 function extRow(f, published, live) {
-  if (f.est_change_pct_ext == null) return "";
-  return `<div class="fc-row fc-row-est"><span class="fc-label">${extLabel()}</span><span class="fc-val"><b>${extNav(f, published, live)}</b> ${fmtPct(f.est_change_pct_ext)}</span></div>`;
+  // Sticky: ext flickering null/non-null between refreshes used to
+  // add/remove a whole row and jump the card height every cycle.
+  if (f.est_change_pct_ext == null) return _extRowCache[f.fund_code] || "";
+  const html = `<div class="fc-row fc-row-est"><span class="fc-label">${extLabel()}</span><span class="fc-val"><b>${extNav(f, published, live)}</b> ${fmtPct(f.est_change_pct_ext)}</span></div>`;
+  _extRowCache[f.fund_code] = html;
+  return html;
 }
 // Detail-page extended-hours row (item 9): same label + anchor as the
 // card's extRow, dt-top styling (full-width row under the three stats).
@@ -3224,8 +3229,9 @@ function sparklineHtml(f, published, preopen) {
   // cards) always render the frame so card formats stay consistent:
   // pre-open / no data yet -> empty frame with gridlines, zero line and
   // time labels, no line, no end dot. Without session segments there
-  // is no axis to draw -> nothing.
-  if (!hasPts && !segs) return "";
+  // is no axis to draw -> reserve the same box with the empty label,
+  // so the card height never changes when the series lands.
+  if (!hasPts && !segs) return `<div class="fc-spark" data-code="${f.fund_code}"><span class="sp-loading" style="top:40px">${emptyCurveLabel(f, preopen)}</span></div>`;
   // The backend appends a final point computed from the same live
   // quotes as the card estimate, so the line ends at that number —
   // but only when the series is fresh. historySeries refreshes on a
