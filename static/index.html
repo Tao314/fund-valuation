@@ -184,9 +184,10 @@
   .fund-card .fc-row .fc-label { white-space: nowrap; font-size: 12px; font-weight: 400; color: var(--text-secondary); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .fund-card .fc-row .fc-note { color: var(--text-muted); }
   .fund-card .fc-row .fc-cred { display: inline-block; font-size: 12px; font-weight: 500; line-height: 1.5; padding: 2px 8px; margin-left: 5px; border-radius: 6px; vertical-align: middle; white-space: nowrap; }
-  .fund-card .fc-row .fc-cred-hi { background: var(--success-bg); color: var(--success); }
-  .fund-card .fc-row .fc-cred-mid { background: var(--warning-bg); color: var(--warning); border: 1px solid var(--warning-border); }
-  .fund-card .fc-row .fc-cred-lo { background: var(--bg-secondary); color: var(--text-muted); }
+  /* credibility tiers avoid red/green/blue: high=amber, mid=pale amber-gray between high and low, low=gray; all borderless like .badge/.fc-pub */
+  .fund-card .fc-row .fc-cred-hi { background: var(--warning-bg); color: var(--warning); }
+  .fund-card .fc-row .fc-cred-mid { background: color-mix(in srgb, var(--warning-bg) 45%, var(--bg-secondary)); color: color-mix(in srgb, var(--warning) 45%, var(--text-secondary)); }
+  .fund-card .fc-row .fc-cred-lo { background: var(--bg-secondary); color: var(--text-secondary); }
   .fund-card .fc-row .fc-val { white-space: nowrap; font-variant-numeric: tabular-nums; margin-left: auto; flex: none; }
   .fund-card .fc-row .fc-val b { font-size: 16px; font-weight: 600; color: var(--text-primary); }
   .fund-card .fc-row .up, .fund-card .fc-row .down, .fund-card .fc-row .flat { font-size: 13px; font-weight: 500; }
@@ -202,7 +203,7 @@
   .fund-card .fc-code { font-size: 11px; color: var(--text-muted); font-weight: 400; margin-left: 6px; white-space: nowrap; }
   .fund-card .fc-code-status { white-space: nowrap; }
   .fund-card .fc-state { font-size: 11px; color: var(--text-muted); font-weight: 400; margin-left: 4px; white-space: nowrap; }
-  .fund-card .fc-pub { display: inline-block; font-size: 12px; color: var(--primary); background: var(--primary-bg); font-weight: 600; line-height: 1.5; padding: 2px 6px; border-radius: 8px; margin-left: 4px; white-space: nowrap; }
+  .fund-card .fc-pub { display: inline-block; font-size: 12px; color: var(--primary-text); background: var(--primary-bg); font-weight: 500; line-height: 1.5; padding: 2px 8px; border-radius: 6px; margin-left: 4px; white-space: nowrap; }
   .fund-card .fc-diff { font-size: 11px; color: var(--text-muted); }
   .fund-card .fc-spark { position: relative; margin-top: 6px; height: 92px; }
   .fund-card .fc-spark svg { display: block; width: 100%; height: 80px; }
@@ -1008,9 +1009,9 @@
     </div>
 
     <div id="view-evo" style="display:none">
-      <div id="evo-algo">
+      <div id="evo-algo" style="display:none">
       <div class="card">
-        <div class="admin-subtabs"><button class="tab-btn evo-tab active" data-evo-tab="algo">TrueNAV算法演变</button><button class="tab-btn evo-tab" data-evo-tab="soft">软件版本演变</button></div>
+        <div class="admin-subtabs"><button class="tab-btn evo-tab active" data-evo-tab="soft">软件版本演变</button><button class="tab-btn evo-tab" data-evo-tab="algo">TrueNAV算法演变</button></div>
         <div class="evo-head">
           <div>
             <h3>TrueNAV 算法</h3>
@@ -1078,11 +1079,12 @@
           <div class="ev-sub"><b>⑯ 多模型集成</b>：多个模型按近期表现动态加权。</div></div>
       </div>
       </div>
-      <div id="evo-soft" style="display:none">
+      <div id="evo-soft">
       <div class="card">
-        <div class="admin-subtabs"><button class="tab-btn evo-tab" data-evo-tab="algo">TrueNAV算法演变</button><button class="tab-btn evo-tab active" data-evo-tab="soft">软件版本演变</button></div>
+        <div class="admin-subtabs"><button class="tab-btn evo-tab active" data-evo-tab="soft">软件版本演变</button><button class="tab-btn evo-tab" data-evo-tab="algo">TrueNAV算法演变</button></div>
         <h3>软件版本演变</h3>
         <div class="evo-soft">
+                    <div class="es-row"><div class="es-ver">v3.6.0</div><div class="es-main"><div class="es-date">2026-12-16</div><div class="es-desc">分时曲线实时化：A股/港股改用腾讯分钟线，开盘约1分钟出线、盘中滞后约1分钟内；新增细主题板块：基金卡双主题展示（如 CPO 30.0% · PCB 27.1%），市场页新增板块总览（涨跌幅/连涨天数/基金数/加自选）；基金卡片简化：去掉前一交易日净值行与右上角大百分比，字号统一，说明精简，刷新时卡片高度不再跳动；可信度标签改色阶：高中黄、中淡黄灰、低灰，样式统一；修复 QDII 估值改锚：新净值公布后持仓页不再重复计算昨晚美股涨跌；大A晴雨表采集修复并已首次出数，每交易日16:30自动采集</div></div></div>
                     <div class="es-row"><div class="es-ver">v3.5.0</div><div class="es-main"><div class="es-date">2026-12-12</div><div class="es-desc">新增宽基资金动向：20 只宽基 ETF 净申购、F5 分位与 A′/D 信号状态，盘中同进度量能；新增大A晴雨表：宝妈·小白·散户社区情绪四渠道等权，样本量与置信度并排展示</div></div></div>
                     <div class="es-row"><div class="es-ver">v3.4.0</div><div class="es-main"><div class="es-date">2026-12-02</div><div class="es-desc">新增市场页 A股子页，量潮模型预测成交量区间</div></div></div>
                     <div class="es-row"><div class="es-ver">v3.3.0</div><div class="es-main"><div class="es-date">2026-12-02</div><div class="es-desc">新增市场页，美股子页看 VXN 与纳指叠加图及档位建议</div></div></div>
@@ -1122,7 +1124,7 @@
     </div>
   </div>
 </main>
-<footer><div class="dataflow-banner" id="dataflow-banner" style="display:none">数据流异常，修复中</div><div class="footer-note">自算估值（前十大持仓+未披露仓位补齐），仅供参考，以基金公司公布净值为准</div><span id="app-version">版本 v3.5.0 · 更新于 2026-12-12</span></footer>
+<footer><div class="dataflow-banner" id="dataflow-banner" style="display:none">数据流异常，修复中</div><div class="footer-note">自算估值（前十大持仓+未披露仓位补齐），仅供参考，以基金公司公布净值为准</div><span id="app-version">版本 v3.6.0 · 更新于 2026-12-16</span></footer>
 <div class="cat-overlay" id="cat-overlay" style="display:none">
   <div class="cat-drawer" role="dialog" aria-label="编辑分类">
     <div class="cat-drawer-head"><h3 style="margin:0">编辑分类</h3><button class="tertiary" id="cat-drawer-close" aria-label="关闭">✕</button></div>

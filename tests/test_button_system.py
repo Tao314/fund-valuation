@@ -224,8 +224,12 @@ class TestButtonSystem(unittest.TestCase):
         # One row in each panel's first card: 2 copies of each button.
         self.assertEqual(h.count('data-evo-tab="algo"'), 2)
         self.assertEqual(h.count('data-evo-tab="soft"'), 2)
-        self.assertIn('class="tab-btn evo-tab active" data-evo-tab="algo"', h)
-        self.assertIn('class="tab-btn evo-tab active" data-evo-tab="soft"', h)
+        # 2026-12-16 Tristan: software changes first, default open.
+        self.assertEqual(h.count('class="tab-btn evo-tab active" data-evo-tab="soft"'), 2)
+        self.assertNotIn('class="tab-btn evo-tab active" data-evo-tab="algo"', h)
+        self.assertLess(h.index('data-evo-tab="soft"'), h.index('data-evo-tab="algo"'))
+        self.assertIn('<div id="evo-soft">', h)
+        self.assertIn('<div id="evo-algo" style="display:none">', h)
         self.assertNotIn('class="chip', h[h.index('id="view-evo"'):h.index('id="evo-algo"') + 2000])
         self.assertIn('document.querySelectorAll(".evo-tab").forEach(b => b.classList.toggle("active", b.dataset.evoTab === which));', h)
         # Tabs sit inside the card, before the panel title.

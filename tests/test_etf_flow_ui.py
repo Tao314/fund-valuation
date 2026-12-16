@@ -58,13 +58,20 @@ class TestEtfFlowCardPlacement(unittest.TestCase):
         self.assertNotIn("减仓", block)
 
     def test_version_synced_in_four_places(self):
-        self.assertIn('APP_VERSION = "v3.5.0"', APP)
+        self.assertIn('APP_VERSION = "v3.6.0"', APP)
+        self.assertIn('<div class="es-ver">v3.6.0</div>', HTML)
+        self.assertIn('<div class="es-date">2026-12-16</div>', HTML)
+        self.assertIn('<span id="app-version">版本 v3.6.0 · 更新于 2026-12-16</span>',
+                      HTML)
+        self.assertIn("### v3.6.0（2026-12-16）", README)
+        # Evolution + README list v3.6.0 above v3.5.0.
+        self.assertLess(HTML.index('<div class="es-ver">v3.6.0</div>'),
+                        HTML.index('<div class="es-ver">v3.5.0</div>'))
+        self.assertLess(README.index("### v3.6.0"), README.index("### v3.5.0"))
         self.assertIn('<div class="es-ver">v3.5.0</div>', HTML)
         self.assertIn('<div class="es-date">2026-12-12</div>', HTML)
         self.assertIn("新增宽基资金动向：20 只宽基 ETF 净申购、F5 分位与 "
                       "A′/D 信号状态，盘中同进度量能", HTML)
-        self.assertIn('<span id="app-version">版本 v3.5.0 · 更新于 2026-12-12</span>',
-                      HTML)
         self.assertIn("### v3.5.0（2026-12-12）", README)
         self.assertIn("- 新增宽基资金动向：20 只宽基 ETF 净申购、F5 分位与 "
                       "A′/D 信号状态，盘中同进度量能。", README)

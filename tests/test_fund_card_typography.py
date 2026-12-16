@@ -83,6 +83,31 @@ class FundCardTypographyTest(unittest.TestCase):
             '${ch ? \'<span class="badge fc-updated">已更新</span>\' : ""}',
             HTML)
 
+    def test_credibility_tag_colors_and_unified_style(self):
+        # High used to be green, clashing with red-up/green-down
+        # semantics; mid alone had a border. Tiers now amber/pale
+        # amber-gray/gray (no blue/green), all borderless, and the
+        # published tag shares the
+        # same padding/radius/weight (12px/500, 2px 8px, 6px).
+        self.assertIn(
+            ".fc-cred-hi { background: var(--warning-bg); "
+            "color: var(--warning); }", HTML)
+        self.assertIn(
+            ".fc-cred-mid { background: color-mix(in srgb, "
+            "var(--warning-bg) 45%, var(--bg-secondary)); "
+            "color: color-mix(in srgb, var(--warning) 45%, "
+            "var(--text-secondary)); }", HTML)
+        self.assertIn(
+            ".fc-cred-lo { background: var(--bg-secondary); "
+            "color: var(--text-secondary); }", HTML)
+        self.assertNotIn("border:", HTML.split(".fc-cred-hi")[1]
+                         .split(".fc-val")[0])
+        self.assertIn(
+            ".fc-pub { display: inline-block; font-size: 12px; "
+            "color: var(--primary-text); background: var(--primary-bg); "
+            "font-weight: 500; line-height: 1.5; padding: 2px 8px; "
+            "border-radius: 6px;", HTML)
+
 
 if __name__ == "__main__":
     unittest.main()
