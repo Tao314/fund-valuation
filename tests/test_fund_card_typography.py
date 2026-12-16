@@ -35,5 +35,17 @@ class FundCardTypographyTest(unittest.TestCase):
         self.assertNotIn("净值源暂不可用", HTML)
 
 
+    def test_updated_badge_is_overlay_not_inline(self):
+        # The transient 已更新 badge used to sit inline in the 11px meta
+        # line; its 24px min-height stretched the row and the whole card
+        # on every refresh. It is now an absolute overlay in the card
+        # corner, outside the meta line, so layout never moves.
+        self.assertIn(".fund-card { position: relative;", HTML)
+        self.assertIn(".fund-card .fc-updated { position: absolute;", HTML)
+        self.assertIn('<span class="badge fc-updated">已更新</span>', HTML)
+        self.assertNotIn('<div class="fc-meta">${ch ?', HTML)
+        self.assertIn('el.querySelector(".fc-updated")', HTML)
+
+
 if __name__ == "__main__":
     unittest.main()

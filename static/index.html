@@ -173,8 +173,10 @@
   .group-title .gt-name { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; color: var(--text-primary); line-height: 22px; letter-spacing: .5px; word-break: normal; overflow-wrap: break-word; }
   .group-title .gt-stats { font-size: 12px; font-weight: 500; color: var(--text-secondary); white-space: nowrap; flex: none; font-variant-numeric: tabular-nums; }
   .group-title .gt-stats .up, .group-title .gt-stats .down, .group-title .gt-stats .flat { font-weight: 500; font-size: 12px; }
-  .fund-card { background: var(--bg-card); border: 1px solid #D0D5DD; border-radius: 12px; box-shadow: 0 1px 3px rgba(52,64,80,0.06); padding: 12px; margin-bottom: 12px; transition: box-shadow 1s; overflow: hidden; }
+  .fund-card { position: relative; background: var(--bg-card); border: 1px solid #D0D5DD; border-radius: 12px; box-shadow: 0 1px 3px rgba(52,64,80,0.06); padding: 12px; margin-bottom: 12px; transition: box-shadow 1s; overflow: hidden; }
   .fund-card.changed { box-shadow: inset 3px 0 0 var(--warning), 0 1px 3px rgba(52,64,80,0.06); }
+  /* transient update marker: absolute overlay so it never changes card height/layout */
+  .fund-card .fc-updated { position: absolute; right: 10px; bottom: 10px; z-index: 2; pointer-events: none; margin-right: 0; min-height: 0; padding: 2px 6px; font-size: 11px; }
   .fund-card .fc-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
   .fund-card .fc-name { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; line-height: 1.35; word-break: normal; overflow-wrap: break-word; }
   .fund-card .fc-meta { font-size: 11px; color: var(--text-muted); margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -4649,7 +4651,7 @@ function renderFunds(data) {
         <div class="fc-name">${esc(f.fund_name)}<span class="fc-code-status"><span class="fc-code">${f.fund_code}</span><span class="fc-status" data-code="${f.fund_code}">${st.label}</span></span></div>
         <button class="fc-remove btn-tertiary" type="button" onclick="event.stopPropagation(); removeFund(${f.id}, '${f.fund_code}')">移除</button>
       </div>
-      <div class="fc-meta">${ch ? '<span class="badge">已更新</span>' : ""}${metaParts.join(" · ")}</div>
+      <div class="fc-meta">${metaParts.join(" · ")}</div>${ch ? '<span class="badge fc-updated">已更新</span>' : ""}
       ${rows}
       ${noNavNote}
       ${f.no_stock_holdings ? "" : sparklineHtml(f, published, st.session === "preopen")}
@@ -4667,7 +4669,7 @@ function renderFunds(data) {
     fadeTimer = setTimeout(() => {
       document.querySelectorAll(".fund-card.changed").forEach(el => {
         el.classList.remove("changed");
-        const b = el.querySelector(".badge"); if (b) b.remove();
+        const b = el.querySelector(".fc-updated"); if (b) b.remove();
       });
     }, 4000);
   }
