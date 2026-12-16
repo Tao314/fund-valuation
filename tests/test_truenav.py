@@ -286,5 +286,23 @@ class TestBetaReplayBlend(unittest.TestCase):
         self.assertAlmostEqual(row["beta"], 1.0, places=9)
 
 
+class EvolutionChartSyncTest(unittest.TestCase):
+    """演变页 MAE 图/条目/README 数字同步（2026-12-16 刷新窗口）。"""
+
+    def test_four_points_and_no_name_collision(self):
+        html = Path("static/index.html").read_text(encoding="utf-8")
+        readme = Path("README.md").read_text(encoding="utf-8")
+        for v in ("0.879", "0.796", "0.753", "0.738"):
+            self.assertIn(v, html)
+            self.assertIn(v, readme)
+        self.assertIn("TrueNAV 1.3</text>", html)
+        self.assertIn("n=2501", html)
+        self.assertIn("旧实验：残差/类型路由四步方案", html)
+        self.assertIn("旧实验：残差/类型路由四步方案", readme)
+        for bad in ("1.3（旧实验）", "1.3 旧实验", "编号复用"):
+            self.assertNotIn(bad, html)
+            self.assertNotIn(bad, readme)
+
+
 if __name__ == "__main__":
     unittest.main()
