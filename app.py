@@ -5501,15 +5501,80 @@ def _residual_pct(coverage: float, stock_position: Optional[float]) -> float:
     return max(stock_position - coverage, 0.0)
 
 
+# TrueNAV 1.3 half-blend (2026-12-16 backtest, 148 funds / 26343
+# fund-days): the undisclosed residual moves half at the disclosed
+# holdings' weighted-average change and half at the fund's top-3
+# fine-theme bk indexes (weight-normalized). Pure theme substitution
+# was not significant and hurt high-credibility/index/QDII subsets;
+# blend50 improved every type/credibility tier (fund-equal MAE
+# 0.6425 -> 0.6134). Enabled only when the mapped top-3 theme weight
+# is >= 5% of NAV and a bk change is available for today; otherwise
+# the 1.2 disclosed-average fill applies unchanged.
+_THEME_BLEND_MIN_WEIGHT = 5.0
+
+
+def _theme_norm_change(weights: list, changes: dict):
+    """Weight-normalized theme-index change (%) for [(theme_id, w%)],
+    or None when the blend must not apply: mapped weight < 5% of NAV,
+    or no theme has a change (bk fetch failed / index not yet
+    published that day / A-share closed). Themes without a change are
+    dropped and the rest renormalized, matching the backtest."""
+    if sum(w for _, w in weights or []) < _THEME_BLEND_MIN_WEIGHT:
+        return None
+    num, den = 0.0, 0.0
+    for tid, w in weights:
+        chg = (changes or {}).get(tid)
+        if chg is not None and w:
+            num += w * chg
+            den += w
+    return num / den if den > 0 else None
+
+
+async def _theme_blend_changes(weights_by_code: dict) -> dict:
+    """{fund_code: theme norm change % | None} for the live estimate.
+
+    weights_by_code: {fund_code: [(theme_id, weight%)] top-3, computed
+    from the current holdings + _stock_main_themes (not the fund_theme
+    table, whose refresh can lag a holdings update; backtest top-3 vs
+    all-theme differed by 0.0006 MAE). bk changes reuse the
+    _fetch_bk_index cache, fetched once per distinct bk across funds.
+    A payload that is not today's (A-share closed / pre-open) or a
+    failed fetch yields None for that theme -> blend falls back."""
+    need = sorted({_SECTOR_THEME_BY_ID[tid][2]
+                   for weights in weights_by_code.values()
+                   if sum(w for _, w in weights) >= _THEME_BLEND_MIN_WEIGHT
+                   for tid, _ in weights if tid in _SECTOR_THEME_BY_ID})
+    bk_by_code = {}
+    if need:
+        got = await asyncio.gather(
+            *[_fetch_bk_index(bk) for bk in need], return_exceptions=True)
+        bk_by_code = {bk: (v if isinstance(v, dict) else None)
+                      for bk, v in zip(need, got)}
+    out = {}
+    for code, weights in weights_by_code.items():
+        changes = {}
+        for tid, _ in weights:
+            theme = _SECTOR_THEME_BY_ID.get(tid)
+            payload = bk_by_code.get(theme[2]) if theme else None
+            if payload and payload.get("is_today"):
+                changes[tid] = payload.get("change_pct")
+        out[code] = _theme_norm_change(weights, changes)
+    return out
+
+
 def _live_est_pct(holdings: list, syms: list, quotes: dict,
-                  stock_position: Optional[float] = None):
+                  stock_position: Optional[float] = None,
+                  theme_change: Optional[float] = None):
     """Main estimate from live quotes: sum(weight% * change%) / 100 over
-    quoted holdings (no renormalization), plus P0 residual fill: the
+    quoted holdings (no renormalization), plus residual fill: the
     undisclosed stock weight (total stock position - top-10 coverage)
     moves at the disclosed holdings' weighted-average change instead of
-    being assumed flat. Single source for both /api/estimates and the
-    final point of /api/history/today, so the curve end and the card
-    number are the same computation."""
+    being assumed flat (TrueNAV 1.1/1.2). TrueNAV 1.3: when
+    theme_change (top-3 theme bk norm change, see _theme_blend_changes)
+    is available, the residual moves half at the disclosed average and
+    half at the theme change. Single source for /api/estimates, the
+    final point of /api/history/today and the detail estimate, so the
+    curve end and the card number are the same computation."""
     est_pct, coverage, quoted_w, wchg = 0.0, 0.0, 0.0, 0.0
     for h, sym in zip(holdings, syms):
         coverage += h["weight"]
@@ -5520,7 +5585,10 @@ def _live_est_pct(holdings: list, syms: list, quotes: dict,
             wchg += h["weight"] * q["change_pct"]
     residual = _residual_pct(coverage, stock_position)
     if residual > 0 and quoted_w > 0:
-        est_pct += residual * (wchg / quoted_w) / 100
+        disclosed_avg = wchg / quoted_w
+        if theme_change is not None:
+            disclosed_avg = 0.5 * disclosed_avg + 0.5 * theme_change
+        est_pct += residual * disclosed_avg / 100
     return est_pct, coverage
 
 
@@ -7028,6 +7096,10 @@ async def _compute_estimates(uid):
         *[_fetch_bk_index(bk) for bk in _need_bk], return_exceptions=True)
     _bk_by_code = {bk: (v if isinstance(v, dict) else None)
                    for bk, v in zip(_need_bk, _bk_results)}
+    # TrueNAV 1.3: top-3 theme norm change per fund for the residual
+    # half-blend (bk cache just warmed by the display fetch above).
+    _theme_change = await _theme_blend_changes(
+        {fc: w[:3] for fc, w in _fund_weights.items()})
     # 顺手刷新这些基金的 fund_theme（前三主题），总览基金数保持新鲜。
     try:
         _now_ts = time.time()
@@ -7090,7 +7162,9 @@ async def _compute_estimates(uid):
             est_pct_ext += residual * (wchg_ext / quoted_w_ext) / 100
         # Main estimate: same helper the history endpoint uses for its
         # final curve point (same quotes, same formula).
-        est_pct, _ = _live_est_pct(hold["holdings"], syms, quotes, stock_position)
+        est_pct, _ = _live_est_pct(
+            hold["holdings"], syms, quotes, stock_position,
+            theme_change=_theme_change.get(r["fund_code"]))
         # US holiday: a fund whose holdings are all US has no session
         # today — no estimate is computed at all (same as CN pre-open
         # below: the raw 0.00% plus beta alpha would invent a fake move,
@@ -8960,6 +9034,17 @@ async def _compute_series(uid):
         index_trends = {s: (None if isinstance(v, Exception) else v[1])
                         for s, v in zip(sorted(trend_secids), got)}
 
+    # TrueNAV 1.3: theme norm change per fund, same top-3 holdings
+    # weights as /api/estimates, so the final curve point blends the
+    # residual exactly like the card.
+    _series_codes = sorted({h["code"] for _, _, holdings, _, _, _ in per_fund
+                            for h in holdings if h["code"]})
+    with db() as conn:
+        _series_main = _stock_main_themes(conn, _series_codes)
+    _theme_change = await _theme_blend_changes({
+        code: _fund_theme_weights(holdings, _series_main)[:3]
+        for code, _, holdings, _, _, _ in per_fund})
+
     # Pass 2: assemble each fund's series (sync; no awaits).
     series = {}
     for code, st in state.items():
@@ -8993,7 +9078,9 @@ async def _compute_series(uid):
                 # /api/estimates (feeder funds: tracking index latest change).
                 feeder_tr = index_trends.get(feeder_secid[code]) if code in feeder_secid else None
                 bond_tr = index_trends.get(bond_proxy[code][0]) if code in bond_proxy else None
-                est_pct, coverage = _live_est_pct(holdings, syms, quotes, stock_position)
+                est_pct, coverage = _live_est_pct(
+                    holdings, syms, quotes, stock_position,
+                    theme_change=_theme_change.get(code))
                 if coverage == 0 and _is_feeder(fund_name, holdings):
                     chg = _index_latest_chg(feeder_tr)
                     if chg is not None:
@@ -10615,6 +10702,34 @@ async def compute_fund_beta(code: str) -> Optional[dict]:
     changes = {}
     for h in holdings:
         changes[h["code"]] = await _holding_daily_changes(h, mmap)
+    # TrueNAV 1.3: replay the same half-blend as the live estimate, so
+    # alpha/beta recalibrate on the new formula (freezing the 1.2 beta
+    # would halve the blend gain). Theme weights are the current
+    # holdings' top-3 main themes, same basis as _theme_blend_changes;
+    # bk daily changes come from last.js (140 bars cover the 60-day
+    # window). A theme with no bk change that day (index not yet
+    # published, e.g. 被动元件 before 2026-08-03) is dropped and the
+    # rest renormalized; no usable theme -> 1.2 disclosed-average fill.
+    theme_weights = []
+    theme_daily = {}
+    if residual > 0:
+        with db() as conn:
+            main_themes = _stock_main_themes(
+                conn, [h["code"] for h in holdings if h["code"]])
+        theme_weights = _fund_theme_weights(holdings, main_themes)[:3]
+        if sum(w for _, w in theme_weights) >= _THEME_BLEND_MIN_WEIGHT:
+            bks = [_SECTOR_THEME_BY_ID[tid][2] for tid, _ in theme_weights
+                   if tid in _SECTOR_THEME_BY_ID]
+            got = await asyncio.gather(
+                *[_fetch_bk_daily_changes(bk) for bk in bks],
+                return_exceptions=True)
+            daily_by_bk = {bk: (v if isinstance(v, dict) else {})
+                           for bk, v in zip(bks, got)}
+            theme_daily = {
+                tid: daily_by_bk.get(_SECTOR_THEME_BY_ID[tid][2], {})
+                for tid, _ in theme_weights if tid in _SECTOR_THEME_BY_ID}
+        else:
+            theme_weights = []
     pairs = []
     for nav_date, official in nav_rows:
         num, quoted_w = 0.0, 0.0
@@ -10625,7 +10740,13 @@ async def compute_fund_beta(code: str) -> Optional[dict]:
                 quoted_w += h["weight"]
         if quoted_w < 0.5 * coverage:
             continue
-        est = num / 100 + (residual * (num / quoted_w) / 100 if quoted_w else 0.0)
+        disclosed_avg = num / quoted_w if quoted_w else 0.0
+        theme_change = _theme_norm_change(
+            theme_weights,
+            {tid: daily.get(nav_date) for tid, daily in theme_daily.items()})
+        if theme_change is not None:
+            disclosed_avg = 0.5 * disclosed_avg + 0.5 * theme_change
+        est = num / 100 + (residual * disclosed_avg / 100 if quoted_w else 0.0)
         pairs.append((est, official))
     n = len(pairs)
     if n == 0:
@@ -11837,7 +11958,16 @@ async def _estimate_one(code: str, fund_name: str = "") -> dict:
     quotes = await fetch_quotes([s for s in syms if s] + list(BOND_PROXY_SYMBOLS))
     q_stale = quotes_stale()
     coverage = sum(h["weight"] for h in hold["holdings"])
-    est_pct, _ = _live_est_pct(hold["holdings"], syms, quotes, stock_position)
+    # TrueNAV 1.3 residual half-blend, same top-3 theme weights as the
+    # card/curve paths.
+    with db() as conn:
+        _main_themes = _stock_main_themes(
+            conn, [h["code"] for h in hold["holdings"] if h["code"]])
+    _theme_change = (await _theme_blend_changes(
+        {code: _fund_theme_weights(hold["holdings"], _main_themes)[:3]})
+    ).get(code)
+    est_pct, _ = _live_est_pct(hold["holdings"], syms, quotes, stock_position,
+                               theme_change=_theme_change)
     # Extended-hours estimate, same loop as /api/estimates (same US
     # ext-vs-regular choice, same residual fill, raw by design — no
     # beta calibration): feeds the detail page's 盘前/盘后行, which the
@@ -12417,6 +12547,39 @@ def _bk_index_payload(today, last_rows, today_cn: str):
                              and rows[-1][0] == today_cn)}
 
 
+async def _fetch_bk_last_rows(bk: str) -> list:
+    """bk 日线 [(YYYYMMDD, close)]（last.js 约 140 根，当日缓存）。
+    拉取失败用昨日缓存兜底，无缓存返回 []。"""
+    today_cn = datetime.now(CN_TZ).strftime("%Y%m%d")
+    hit = _bk_last_cache.get(bk)
+    if hit and hit[0] == today_cn and hit[1]:
+        return hit[1]
+    last_rows = []
+    try:
+        resp = await upstream_get(
+            f"https://d.10jqka.com.cn/v6/line/bk_{bk}/01/last.js",
+            referer="https://q.10jqka.com.cn/", timeout=10)
+        last_rows = _parse_bk_last(resp.text)
+    except Exception:
+        last_rows = []
+    if last_rows:
+        _bk_last_cache[bk] = (today_cn, last_rows)
+        return last_rows
+    return hit[1] if hit else []  # 当日拉取失败用昨日缓存日线兜底
+
+
+async def _fetch_bk_daily_changes(bk: str) -> dict:
+    """{YYYY-MM-DD: bk 日涨跌 %}，供 compute_fund_beta 回放 TrueNAV 1.3
+    半混合。last.js 140 根覆盖 60 日 β 窗；指数发布前的日期不在表内，
+    回放时该主题剔除归一（与回测一致）。"""
+    rows = await _fetch_bk_last_rows(bk)
+    out = {}
+    for (d0, c0), (d1, c1) in zip(rows, rows[1:]):
+        if c0:
+            out[f"{d1[:4]}-{d1[4:6]}-{d1[6:]}"] = (c1 / c0 - 1) * 100
+    return out
+
+
 async def _fetch_bk_index(bk: str):
     """bk 指数实时涨跌+连涨：today.js 60s 缓存，last.js 当日缓存。
     任一失败返回 None（调用方降级为无涨跌，不空白主题名）。"""
@@ -12437,24 +12600,8 @@ async def _fetch_bk_index(bk: str):
         _bk_today_cache[bk] = (now, today)
         return today
 
-    async def _last():
-        hit = _bk_last_cache.get(bk)
-        if hit and hit[0] == today_cn and hit[1]:
-            return hit[1]
-        last_rows = []
-        try:
-            resp = await upstream_get(
-                f"https://d.10jqka.com.cn/v6/line/bk_{bk}/01/last.js",
-                referer="https://q.10jqka.com.cn/", timeout=10)
-            last_rows = _parse_bk_last(resp.text)
-        except Exception:
-            last_rows = []
-        if last_rows:
-            _bk_last_cache[bk] = (today_cn, last_rows)
-            return last_rows
-        return hit[1] if hit else []  # 当日拉取失败用昨日缓存日线兜底
-
-    today, last_rows = await asyncio.gather(_today(), _last())
+    today, last_rows = await asyncio.gather(
+        _today(), _fetch_bk_last_rows(bk))
     return _bk_index_payload(today, last_rows, today_cn)
 
 

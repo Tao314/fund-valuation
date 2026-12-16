@@ -87,7 +87,6 @@ class FundCardTypographyTest(unittest.TestCase):
         # High used to be green, clashing with red-up/green-down
         # semantics; mid alone had a border. Tiers now amber/pale
         # amber-gray/gray (no blue/green), all borderless, and the
-        # published tag shares the
         # same padding/radius/weight (12px/500, 2px 8px, 6px).
         self.assertIn(
             ".fc-cred-hi { background: var(--warning-bg); "
@@ -102,11 +101,13 @@ class FundCardTypographyTest(unittest.TestCase):
             "color: var(--text-secondary); }", HTML)
         self.assertNotIn("border:", HTML.split(".fc-cred-hi")[1]
                          .split(".fc-val")[0])
-        self.assertIn(
-            ".fc-pub { display: inline-block; font-size: 12px; "
-            "color: var(--primary-text); background: var(--primary-bg); "
-            "font-weight: 500; line-height: 1.5; padding: 2px 8px; "
-            "border-radius: 6px;", HTML)
+        # The published-NAV row carries no 已确认 tag anymore: a
+        # published NAV is official by definition and the date label
+        # (今日净值/昨日净值) already carries the state; there was no
+        # 待确认/未公布 variant to preserve. Rows are fixed-height
+        # (24px), so removing the inline tag cannot change card height.
+        self.assertNotIn("fc-pub", HTML)
+        self.assertNotIn(">已确认</span>", HTML)
 
 
 if __name__ == "__main__":

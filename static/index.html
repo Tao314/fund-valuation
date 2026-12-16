@@ -184,7 +184,7 @@
   .fund-card .fc-row .fc-label { white-space: nowrap; font-size: 12px; font-weight: 400; color: var(--text-secondary); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .fund-card .fc-row .fc-note { color: var(--text-muted); }
   .fund-card .fc-row .fc-cred { display: inline-block; font-size: 12px; font-weight: 500; line-height: 1.5; padding: 2px 8px; margin-left: 5px; border-radius: 6px; vertical-align: middle; white-space: nowrap; }
-  /* credibility tiers avoid red/green/blue: high=amber, mid=pale amber-gray between high and low, low=gray; all borderless like .badge/.fc-pub */
+  /* credibility tiers avoid red/green/blue: high=amber, mid=pale amber-gray between high and low, low=gray; all borderless like .badge */
   .fund-card .fc-row .fc-cred-hi { background: var(--warning-bg); color: var(--warning); }
   .fund-card .fc-row .fc-cred-mid { background: color-mix(in srgb, var(--warning-bg) 45%, var(--bg-secondary)); color: color-mix(in srgb, var(--warning) 45%, var(--text-secondary)); }
   .fund-card .fc-row .fc-cred-lo { background: var(--bg-secondary); color: var(--text-secondary); }
@@ -203,7 +203,6 @@
   .fund-card .fc-code { font-size: 11px; color: var(--text-muted); font-weight: 400; margin-left: 6px; white-space: nowrap; }
   .fund-card .fc-code-status { white-space: nowrap; }
   .fund-card .fc-state { font-size: 11px; color: var(--text-muted); font-weight: 400; margin-left: 4px; white-space: nowrap; }
-  .fund-card .fc-pub { display: inline-block; font-size: 12px; color: var(--primary-text); background: var(--primary-bg); font-weight: 500; line-height: 1.5; padding: 2px 8px; border-radius: 6px; margin-left: 4px; white-space: nowrap; }
   .fund-card .fc-diff { font-size: 11px; color: var(--text-muted); }
   .fund-card .fc-spark { position: relative; margin-top: 6px; height: 92px; }
   .fund-card .fc-spark svg { display: block; width: 100%; height: 80px; }
@@ -1019,7 +1018,11 @@
           </div>
         </div>
         <div class="evo-ver">
-          <div class="ev-top"><span class="ev-name">TrueNAV 1.2</span><span class="badge success">当前</span><span class="ev-date">2026-11-26</span><span class="ev-mae">MAE 0.760%</span></div>
+          <div class="ev-top"><span class="ev-name">TrueNAV 1.3</span><span class="badge success">当前</span><span class="ev-date">2026-12-16</span><span class="ev-mae">MAE 0.613%</span></div>
+          <div class="ev-desc">未披露仓位半混合：残余仓位一半按已披露持仓涨跌补齐、一半按基金前三细主题板块指数涨跌（权重归一）；主题映射权重不足 5% 或板块指数当日不可得时回退 1.2 补齐；β 校准同步按新公式重校。回测口径：扩样 148 只基金、最近 200 个净值日、26343 基金日，基金等权 MAE 0.613%，基线 1.2 同口径 0.643%（125/148 只改善，各类型与可信度档均改善）；与下方 6 只基金 PIT 500 日口径（1.2 为 0.760%）样本不同，不可直接混比。</div>
+        </div>
+        <div class="evo-ver">
+          <div class="ev-top"><span class="ev-name">TrueNAV 1.2</span><span class="ev-date">2026-11-26</span><span class="ev-mae">MAE 0.760%</span></div>
           <div class="ev-desc">用历史净值对估算做校准，修正经理调仓带来的偏差；卡片上的可信度标签按回测误差分高/中/低；QDII 适配：持仓缺失走海外档案兜底，日韩台行情多路兜底。</div>
         </div>
         <div class="evo-ver">
@@ -1051,12 +1054,12 @@
       </div>
       <div class="card">
         <h3>TrueNAV 改进路线</h3>
-        <div class="evo-ver"><div class="ev-top"><span class="ev-name">TrueNAV 1.3</span><span class="badge neutral">已放弃</span></div>
+        <div class="evo-ver"><div class="ev-top"><span class="ev-name">TrueNAV 1.3（旧实验）</span><span class="badge neutral">已放弃</span></div>
           <div class="ev-sub"><b>① 残差快照记录</b>：每天存下估值与实际净值，算出误差从哪来，是后面所有改进的依据。</div>
           <div class="ev-sub"><b>② 类型路由</b>：指数、联接、行业、债券、QDII 各走各的估值方法，不再一套公式打天下。</div>
           <div class="ev-sub"><b>③ 报告期衰减</b>：持仓越旧权重越低，过期持仓混行业指数代理。</div>
           <div class="ev-sub"><b>④ 覆盖率动态权重</b>：前十覆盖越低，越依赖代理估值。</div>
-          <div class="ev-sub">2026-11-26 已放弃：四步做完回测 MAE 0.658%→0.657%，目标 &lt;0.60% 未达成；残差近白噪声，残差 EMA 起反作用，混合权重 0.3–0.6 间 plateau 在约 0.65%，3 轮调参后按要求停手，未合 main。</div></div>
+          <div class="ev-sub">2026-11-26 已放弃：四步做完回测 MAE 0.658%→0.657%，目标 &lt;0.60% 未达成；残差近白噪声，残差 EMA 起反作用，混合权重 0.3–0.6 间 plateau 在约 0.65%，3 轮调参后按要求停手，未合 main。1.3 编号已于 2026-12-16 复用给上方半混合版。</div></div>
         <div class="evo-ver"><div class="ev-top"><span class="ev-name">TrueNAV 1.4</span><span class="badge neutral">已完成</span></div>
           <div class="ev-sub"><b>实验 0 回测基建（已完成，2026-11-26）</b>：point-in-time 持仓、基金等权 MAE 为主指标、500 日窗口；新基线 1.2 为 0.760%。</div>
           <div class="ev-sub"><b>实验 1 未披露仓位代理（已放弃，2026-11-27）</b>：单宽基 0.780%（反升）、行业 0.754%（仅降 0.006pp）、Ridge 融合 β 校准后 0.755%（仅 3/6 只改善），均未达标。</div>
@@ -1084,7 +1087,7 @@
         <div class="admin-subtabs"><button class="tab-btn evo-tab active" data-evo-tab="soft">软件版本演变</button><button class="tab-btn evo-tab" data-evo-tab="algo">TrueNAV算法演变</button></div>
         <h3>软件版本演变</h3>
         <div class="evo-soft">
-                    <div class="es-row"><div class="es-ver">v3.6.0</div><div class="es-main"><div class="es-date">2026-12-16</div><div class="es-desc">分时曲线实时化：A股/港股改用腾讯分钟线，开盘约1分钟出线、盘中滞后约1分钟内；新增细主题板块：基金卡双主题展示（如 CPO 30.0% · PCB 27.1%），市场页新增板块总览（涨跌幅/连涨天数/基金数/加自选）；基金卡片简化：去掉前一交易日净值行与右上角大百分比，字号统一，说明精简，刷新时卡片高度不再跳动；可信度标签改色阶：高中黄、中淡黄灰、低灰，样式统一；修复 QDII 估值改锚：新净值公布后持仓页不再重复计算昨晚美股涨跌；大A晴雨表采集修复并已首次出数，每交易日16:30自动采集</div></div></div>
+                    <div class="es-row"><div class="es-ver">v3.6.0</div><div class="es-main"><div class="es-date">2026-12-16</div><div class="es-desc">分时曲线实时化：A股/港股改用腾讯分钟线，开盘约1分钟出线、盘中滞后约1分钟内；新增细主题板块：基金卡双主题展示（如 CPO 30.0% · PCB 27.1%），市场页新增板块总览（涨跌幅/连涨天数/基金数/加自选）；基金卡片简化：去掉前一交易日净值行与右上角大百分比，字号统一，说明精简，刷新时卡片高度不再跳动；可信度标签改色阶：高中黄、中淡黄灰、低灰，样式统一；修复 QDII 估值改锚：新净值公布后持仓页不再重复计算昨晚美股涨跌；大A晴雨表采集修复并已首次出数，每交易日16:30自动采集；TrueNAV 1.3 半混合：未披露仓位一半按已披露持仓、一半按细主题板块指数，β 同步重校；基金卡去掉净值行「已确认」标签</div></div></div>
                     <div class="es-row"><div class="es-ver">v3.5.0</div><div class="es-main"><div class="es-date">2026-12-12</div><div class="es-desc">新增宽基资金动向：20 只宽基 ETF 净申购、F5 分位与 A′/D 信号状态，盘中同进度量能；新增大A晴雨表：宝妈·小白·散户社区情绪四渠道等权，样本量与置信度并排展示</div></div></div>
                     <div class="es-row"><div class="es-ver">v3.4.0</div><div class="es-main"><div class="es-date">2026-12-02</div><div class="es-desc">新增市场页 A股子页，量潮模型预测成交量区间</div></div></div>
                     <div class="es-row"><div class="es-ver">v3.3.0</div><div class="es-main"><div class="es-date">2026-12-02</div><div class="es-desc">新增市场页，美股子页看 VXN 与纳指叠加图及档位建议</div></div></div>
@@ -1392,8 +1395,8 @@ function fundMarketStatus(f, now) {
   const label = markets.has("us")
     ? (s === "trading" ? "盘中" : s === "pre" ? "盘前" : earlyClose ? "提前收盘" : (s === "post" || s === "postext") ? "盘后" : s === "lunch" ? "午休" : s === "preopen" ? "未开盘" : "已收盘")
     : (s === "trading" ? "盘中交易" : s === "lunch" ? "午休" : s === "preopen" ? "未开盘" : "已收盘");
-  // Est label depends only on whether the official NAV is published:
-  // the estimate is always 预估; 已确认 belongs to the published NAV/change row.
+  // The estimate is always labeled 预估; the published NAV row needs
+  // no 已确认 tag (its date label already says which NAV it is).
   return { session: s, label, state: "预估" };
 }
 // Last A-share trading day (CN holidays skipped): today if a trading
@@ -1440,8 +1443,8 @@ function expectedNavDate(f, now) {
 }
 // NAV row label, by calendar date: only a NAV dated today is 今日净值;
 // yesterday's (last trading day's) NAV is 昨日净值; older ones show their
-// own date. 已确认 belongs to the published NAV row either way — the NAV
-// is official for its date.
+// own date. No 已确认 tag: a published NAV is official for its date by
+// definition, and the date label carries the state.
 function navLabelFor(f, now) {
   if (!f.nav_date) return "净值";
   const today = todayStr(now);
@@ -4567,29 +4570,29 @@ function renderFunds(data) {
         ? `<div class="fc-row"><span class="fc-label fc-note">${noStockNote(f)}</span></div>`
         : f.no_stock_holdings
         // Bond/money funds: NAV rows only, no estimate, no curve.
-        ? `<div class="fc-row fc-row-nav"><span class="fc-label">${navLabel}</span><span class="fc-val"><b>${f.dwjz ?? "-"}</b>${published ? ` ${fmtPct(f.jzzzl)}<span class="fc-pub">已确认</span>` : ""}</span></div>
+        ? `<div class="fc-row fc-row-nav"><span class="fc-label">${navLabel}</span><span class="fc-val"><b>${f.dwjz ?? "-"}</b>${published ? ` ${fmtPct(f.jzzzl)}` : ""}</span></div>
         <div class="fc-row"><span class="fc-label fc-note">${noStockNote(f)}</span></div>`
         : f.cn_preopen
         // Pre-open (CN trading morning, no US holdings): the backend sends
         // no estimate — yesterday's NAV only, never a beta-shifted 0.00%.
-        ? `<div class="fc-row fc-row-nav"><span class="fc-label">${navLabel}</span><span class="fc-val"><b>${f.dwjz ?? "-"}</b>${published ? ` ${fmtPct(f.jzzzl)}<span class="fc-pub">已确认</span>` : ""}</span></div>
+        ? `<div class="fc-row fc-row-nav"><span class="fc-label">${navLabel}</span><span class="fc-val"><b>${f.dwjz ?? "-"}</b>${published ? ` ${fmtPct(f.jzzzl)}` : ""}</span></div>
         <div class="fc-row"><span class="fc-label fc-note">未开盘·暂无估值</span></div>`
         : f.cn_closed
         // CN non-trading day (weekend / holiday), no US holdings: the
         // backend sends no estimate — Friday's quotes are a replay, not
         // a fresh move. Yesterday's NAV only.
-        ? `<div class="fc-row fc-row-nav"><span class="fc-label">${navLabel}</span><span class="fc-val"><b>${f.dwjz ?? "-"}</b>${published ? ` ${fmtPct(f.jzzzl)}<span class="fc-pub">已确认</span>` : ""}</span></div>
+        ? `<div class="fc-row fc-row-nav"><span class="fc-label">${navLabel}</span><span class="fc-val"><b>${f.dwjz ?? "-"}</b>${published ? ` ${fmtPct(f.jzzzl)}` : ""}</span></div>
         <div class="fc-row"><span class="fc-label fc-note">休市·暂无估值</span></div>`
         : (published && !live)
-        ? `<div class="fc-row fc-row-nav"><span class="fc-label">${navLabel}</span><span class="fc-val"><b>${f.dwjz ?? "-"}</b> ${fmtPct(f.jzzzl)}<span class="fc-pub">已确认</span></span></div>
+        ? `<div class="fc-row fc-row-nav"><span class="fc-label">${navLabel}</span><span class="fc-val"><b>${f.dwjz ?? "-"}</b> ${fmtPct(f.jzzzl)}</span></div>
         <div class="fc-row fc-row-est"><span class="fc-label">${estLabel}</span><span class="fc-val"><b>${f.est_nav ?? "-"}</b> ${fmtPct(f.est_change_pct)}<span class="fc-state">预估</span></span></div>
         ${extRow(f)}
         ${(() => { const t = todayStr(); const showDiff = f.jzzzl != null && (f.nav_date === t || f.nav_date === prevTradingDay(t)); return showDiff ? `<div class="fc-row fc-row-diff"><span class="fc-label">估值偏差</span><span class="fc-val fc-diff">${fmtDiff(estDiff(f))}</span></div>` : ""; })()}`
         : published
-        ? `<div class="fc-row fc-row-nav"><span class="fc-label">${navLabel}</span><span class="fc-val"><b>${f.dwjz ?? "-"}</b> ${fmtPct(f.jzzzl)}<span class="fc-pub">已确认</span></span></div>
+        ? `<div class="fc-row fc-row-nav"><span class="fc-label">${navLabel}</span><span class="fc-val"><b>${f.dwjz ?? "-"}</b> ${fmtPct(f.jzzzl)}</span></div>
         <div class="fc-row fc-row-est"><span class="fc-label">${estLabel}</span><span class="fc-val"><b>${f.est_nav ?? "-"}</b> ${fmtPct(f.est_change_pct)}<span class="fc-state" data-code="${f.fund_code}">${st.state}</span></span></div>
         ${extRow(f)}`
-        : `<div class="fc-row fc-row-nav"><span class="fc-label">${navLabel}</span><span class="fc-val"><b>${f.dwjz ?? "-"}</b>${f.jzzzl != null ? ` ${fmtPct(f.jzzzl)}<span class="fc-pub">已确认</span>` : ""}</span></div>
+        : `<div class="fc-row fc-row-nav"><span class="fc-label">${navLabel}</span><span class="fc-val"><b>${f.dwjz ?? "-"}</b>${f.jzzzl != null ? ` ${fmtPct(f.jzzzl)}` : ""}</span></div>
         <div class="fc-row fc-row-est"><span class="fc-label">${estLabel}</span><span class="fc-val"><b>${f.est_nav ?? "-"}</b> ${fmtPct(f.est_change_pct)}<span class="fc-state" data-code="${f.fund_code}">${st.state}</span></span></div>
         ${extRow(f)}`;
       // No NAV at all (all sources failed, no cache) on a non-MRF fund:
