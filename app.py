@@ -7251,6 +7251,13 @@ async def _compute_estimates(uid):
                 beta_applied = True
                 est_pct = cal
                 est_nav = nav["dwjz"] * (1 + est_pct / 100) if nav["dwjz"] else None
+        # Re-anchor once in the backend (QDII narrow window): card and
+        # holdings page share est_nav/est_nav_ext, so neither double-
+        # counts last night's US move after the NAV publishes.
+        est_nav, est_nav_ext = _anchored_est_navs(
+            nav, est_pct, est_pct_ext, show_ext,
+            is_qdii=is_qdii, is_mrf=is_mrf, holdings=hold["holdings"],
+            us_holiday=us_holiday, cn_closed=cn_closed)
         out.append({
             "id": r["id"], "fund_code": r["fund_code"], "fund_name": r["fund_name"], "category": r["category"] or "",
             "fund_type": ftype, "is_qdii": is_qdii, "is_mrf": is_mrf,
@@ -8599,6 +8606,146 @@ _SERIES_EMPTY_TTL = 5
 # mid-curve staleness is at stake, and only for the seconds the
 # background refresh takes.
 _SERIES_STALE_MAX = 120
+
+
+# ---------------------------------------------------------------- estimate re-anchoring (QDII narrow window)
+# Moved from the frontend (2026-12-16): the card used to re-anchor
+# est_nav/est_nav_ext in JS, but the holdings page values positions off
+# the backend est_nav directly, so between a QDII NAV publishing in the
+# afternoon and the US open that night it counted last night's US move
+# twice. The backend now anchors once and both pages share the value.
+# The session/published predicates mirror the frontend's
+# fundMarketStatus/expectedNavDate exactly (incl. its marketOfCode rule:
+# 6-digit A, 5-digit HK, alpha US -- JP/KR/TW ISINs count as US there).
+
+def _frontend_market(code) -> Optional[str]:
+    c = str(code or "").strip()
+    if re.fullmatch(r"\d{6}", c):
+        return "a"
+    if re.fullmatch(r"\d{5}", c):
+        return "hk"
+    if re.match(r"[A-Za-z]", c):
+        return "us"
+    return None
+
+
+def _market_session(market: str, now_cn: datetime) -> str:
+    """Mirror of frontend marketSession (CN wall clock for a/hk, ET for us)."""
+    weekday = now_cn.weekday() < 5
+    mins = now_cn.hour * 60 + now_cn.minute
+    if market == "a":
+        if not weekday or now_cn.date() in CN_HOLIDAYS:
+            return "closed"
+        if mins < 570:
+            return "preopen"
+        if mins < 690:
+            return "trading"
+        if mins < 780:
+            return "lunch"
+        if mins < 900:
+            return "trading"
+        return "closed"
+    if market == "hk":
+        if not weekday:
+            return "closed"
+        if mins < 570:
+            return "preopen"
+        if mins < 720:
+            return "trading"
+        if mins < 780:
+            return "lunch"
+        if mins < 960:
+            return "trading"
+        return "closed"
+    # us: pre 04:00-09:30 ET, trading to the close (13:00 early-close
+    # days), post to 20:00, then postext until the next pre-market.
+    now_et = now_cn.astimezone(ET_TZ)
+    if now_et.date() in US_HOLIDAYS:
+        return "closed"
+    if now_et.weekday() < 5:
+        emins = now_et.hour * 60 + now_et.minute
+        close = _us_close_mins(now_et.date())
+        if 240 <= emins < 570:
+            return "pre"
+        if 570 <= emins < close:
+            return "trading"
+        if close <= emins < 1200:
+            return "post"
+    return "postext"
+
+
+def _fund_session(now_cn: datetime, holdings: list,
+                  us_holiday: bool, cn_closed: bool) -> str:
+    """Mirror of frontend fundMarketStatus session priority:
+    trading > pre > post > postext > lunch > preopen > closed."""
+    if us_holiday or cn_closed:
+        return "closed"
+    sessions = {_market_session(m, now_cn)
+                for m in {_frontend_market(h.get("code")) for h in holdings} - {None}}
+    for s in ("trading", "pre", "post", "postext", "lunch", "preopen"):
+        if s in sessions:
+            return s
+    return "closed"
+
+
+def _prev_cn_trading_day(d):
+    d -= timedelta(days=1)
+    while not _is_cn_trading_day(d):
+        d -= timedelta(days=1)
+    return d
+
+
+def _expected_nav_date(is_qdii: bool, is_mrf: bool, now_cn: datetime):
+    """Mirror of frontend expectedNavDate: QDII/MRF publish T-1, domestic
+    same-day; sessionDay is today on weekdays (CN holidays included),
+    last trading day on weekends."""
+    today = now_cn.date()
+    if today.weekday() < 5:
+        session_day = today
+    else:
+        session_day = today
+        while not _is_cn_trading_day(session_day):
+            session_day -= timedelta(days=1)
+    if is_qdii or is_mrf:
+        return _prev_cn_trading_day(session_day)
+    return session_day
+
+
+def _anchored_est_navs(nav: dict, est_pct, est_pct_ext, show_ext: bool, *,
+                       is_qdii: bool, is_mrf: bool, holdings: list,
+                       us_holiday: bool, cn_closed: bool,
+                       now_cn: Optional[datetime] = None):
+    """(est_nav, est_nav_ext) with the card's anchoring applied.
+
+    Base: latest NAV + move. Re-anchor on prev NAV when the expected
+    NAV is already published and the move is that published day's:
+    market not live (published&&!live), or US pre-market (narrow
+    window: regular change is still yesterday's US session, already
+    inside the just-published QDII NAV). Ext: published+live keeps the
+    latest-NAV anchor (it covers the session the ext move is measured
+    against); published+closed anchors on prev NAV; unpublished
+    QDII/MRF anchors on the main estimate (the stale NAV is one
+    session behind). Missing prev NAV / main estimate falls back to
+    the base anchor, exactly like the old frontend helpers.
+    """
+    now_cn = now_cn or datetime.now(CN_TZ)
+    dwjz, prev = nav.get("dwjz"), nav.get("prev_dwjz")
+    est_nav = dwjz * (1 + est_pct / 100) if (dwjz and est_pct is not None) else None
+    est_nav_ext = dwjz * (1 + est_pct_ext / 100) if (show_ext and dwjz) else None
+    nav_date = nav.get("nav_date")
+    published = bool(nav_date) and nav_date >= _expected_nav_date(
+        is_qdii, is_mrf, now_cn).isoformat()
+    session = _fund_session(now_cn, holdings, us_holiday, cn_closed)
+    live = session not in ("closed", "preopen", "lunch")
+    if published and (not live or session == "pre") \
+            and prev and est_pct is not None:
+        est_nav = prev * (1 + est_pct / 100)
+    if show_ext and dwjz:
+        if published and not live and prev:
+            est_nav_ext = prev * (1 + est_pct_ext / 100)
+        elif not published and (is_qdii or is_mrf) and est_nav:
+            est_nav_ext = est_nav * (1 + est_pct_ext / 100)
+    return est_nav, est_nav_ext
 
 
 def _preopen_no_us(now_cn, holdings: list) -> bool:
@@ -11767,11 +11914,14 @@ async def _estimate_one(code: str, fund_name: str = "") -> dict:
         est_pct = None
     if est_pct is not None and not feeder_applied and not bond_applied and not no_stock and not is_mrf:
         est_pct = _apply_beta(est_pct, _beta_row(code))
-    est_nav = nav["dwjz"] * (1 + est_pct / 100) if (nav["dwjz"] and est_pct is not None) else None
     # Ext estimate only when the fund holds US stocks with valid ext data
     # (change_pct_ext is None during US regular hours -> null then too).
     show_ext = has_us and has_ext and degraded_reason is None
-    est_nav_ext = nav["dwjz"] * (1 + est_pct_ext / 100) if (show_ext and nav["dwjz"]) else None
+    is_qdii = "QDII" in ftype or "QDII" in (fund_name or "")
+    est_nav, est_nav_ext = _anchored_est_navs(
+        nav, est_pct, est_pct_ext, show_ext,
+        is_qdii=is_qdii, is_mrf=is_mrf, holdings=hold["holdings"],
+        us_holiday=us_holiday, cn_closed=cn_closed)
     return {"est_change_pct": round(est_pct, 2) if est_pct is not None else None,
             "est_nav": round(est_nav, 4) if est_nav else None,
             "est_change_pct_ext": round(est_pct_ext, 2) if show_ext else None,
