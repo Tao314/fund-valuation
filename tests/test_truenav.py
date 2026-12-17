@@ -484,3 +484,72 @@ class EvolutionChartSyncTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestBetaUnquotableHoldings(unittest.TestCase):
+    """55 只 β 卡尾巴（2026-12-17）：ETF联接/FOF 持仓日线取不到
+    （东财 push2his sj2 不通、ETF/子基金不在日线缓存），债券型
+    持仓结构性不可算。"""
+
+    def test_tencent_daily_closes_parse_and_symbol_map(self):
+        payload = {"data": {"sh512700": {"qfqday": [
+            ["2026-12-16", "1.549", "1.551", "1.560", "1.548", "1"],
+            ["2026-12-17", "1.551", "1.560", "1.565", "1.550", "1"]]}}}
+
+        class Resp:
+            def json(self):
+                return payload
+
+        seen = {}
+
+        async def fake_get(url, **kw):
+            seen["url"] = url
+            return Resp()
+
+        with patch.object(app, "upstream_get", fake_get):
+            out = asyncio.run(app._fetch_tencent_daily_closes("1.512700"))
+        self.assertIn("param=sh512700,day", seen["url"])
+        self.assertEqual(out, {"2026-12-16": 1.551, "2026-12-17": 1.560})
+        # US secid has no Tencent daily mapping
+        self.assertEqual(asyncio.run(
+            app._fetch_tencent_daily_closes("105.NVDA")), {})
+
+    def test_subfund_holding_uses_nav_changes(self):
+        rows = [(f"2026-11-{d:02d}", 0.1 * d) for d in range(1, 31)]
+
+        async def no_closes(secid, days=240):
+            return {}
+
+        async def fake_nav(code, days=app.BETA_WINDOW):
+            return rows
+
+        h = {"code": "021346", "name": "永赢汇享债券C", "weight": 11.0}
+        with patch.object(app, "fetch_daily_closes", no_closes), \
+                patch.object(app, "fetch_nav_history", fake_nav):
+            out = asyncio.run(app._holding_daily_changes(h, {}))
+        self.assertEqual(len(out), 30)
+        # stock-named holding never takes the NAV path
+        h2 = {"code": "000001", "name": "平安银行", "weight": 5.0}
+        with patch.object(app, "fetch_daily_closes", no_closes), \
+                patch.object(app, "fetch_nav_history", fake_nav):
+            self.assertEqual(
+                asyncio.run(app._holding_daily_changes(h2, {})), {})
+
+    def test_structural_unquotable_detection(self):
+        async def bond_holdings(code):
+            return {"holdings": [
+                {"code": "2600002", "name": "26超长特别国债02",
+                 "weight": 64.2},
+                {"code": "300458", "name": "全志科技", "weight": 1.57}]}
+
+        async def etf_holdings(code):
+            return {"holdings": [
+                {"code": "512700", "name": "南方中证银行ETF",
+                 "weight": 91.5}]}
+
+        with patch.object(app, "fetch_holdings", bond_holdings):
+            self.assertTrue(asyncio.run(
+                app._beta_structurally_unquotable("028488")))
+        with patch.object(app, "fetch_holdings", etf_holdings):
+            self.assertFalse(asyncio.run(
+                app._beta_structurally_unquotable("004597")))

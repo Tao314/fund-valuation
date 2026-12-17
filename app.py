@@ -10538,6 +10538,35 @@ async def _market_cn_payload() -> tuple:
     return payload, stale
 
 
+async def _fetch_tencent_daily_closes(secid: str, days: int = 240) -> dict:
+    """{date: close} from Tencent ifzq fqkline for A-share (1./0.) and
+    HK (116.) secids; {} otherwise/on failure. Eastmoney push2his is
+    unreachable from sj2, and ETF/fund holdings (ETF联接 ~94% in one
+    ETF, FOF sub-holdings) are never in stock_daily_cache, so without
+    this their beta replay got no daily changes at all (55 funds stuck
+    n=0 on 2026-12-17). Bare ifzq host, same as trends."""
+    prefix, _, code = secid.partition(".")
+    sym = {"1": f"sh{code}", "0": f"sz{code}", "116": f"hk{code}"}.get(prefix)
+    if not sym or not code.isdigit():
+        return {}
+    try:
+        resp = await upstream_get(
+            "https://ifzq.gtimg.cn/appstock/app/fqkline/get"
+            f"?param={sym},day,,,{days + 60},qfq", timeout=15)
+        node = ((resp.json().get("data") or {}).get(sym)) or {}
+        rows = node.get("qfqday") or node.get("day") or []
+        out = {}
+        for row in rows:
+            if len(row) >= 3:
+                try:
+                    out[row[0]] = float(row[2])
+                except (TypeError, ValueError):
+                    continue
+        return out
+    except Exception:
+        return {}
+
+
 async def fetch_daily_closes(secid: str, days: int = 240) -> dict:
     """{date: close} daily closes for one secid from the Eastmoney kline
     API (klt=101, fqt=1), DB-cached in stock_daily_cache. A cache younger
@@ -10573,9 +10602,13 @@ async def fetch_daily_closes(secid: str, days: int = 240) -> dict:
                     continue
     except Exception:
         fresh = {}
+    if not fresh:
+        # Eastmoney kline failed/empty (push2his unreachable from sj2)
+        # -> Tencent ifzq daily closes (A/HK incl. ETFs).
+        fresh = await _fetch_tencent_daily_closes(secid, days)
     if not fresh and FUYAO_ENABLED:
-        # Eastmoney kline failed/empty -> fuyao fallback (v1.4.8, A-share
-        # only; other markets keep whatever is cached).
+        # Still empty -> fuyao fallback (v1.4.8, A-share only; other
+        # markets keep whatever is cached).
         fresh = await fetch_daily_closes_fuyao(secid)
     if not fresh:
         # Kline + fuyao both empty (HK/US have no fuyao coverage) ->
@@ -10630,6 +10663,18 @@ async def _holding_daily_changes(h: dict, mmap) -> dict:
         if len(closes) >= 30:
             _us_prefix_cache[c] = secid.split(".", 1)[0]
             return _daily_changes(closes)
+    # FOF sub-fund holding (not exchange-traded, no kline): its daily
+    # NAV change% is the holding's daily change. Name-gated so a stock
+    # code that collides with a fund code never takes this path.
+    if re.fullmatch(r"\d{6}", c) and re.search(
+            r"基金|债券|混合|货币|QDII|FOF|联接|指数型|股票型",
+            h.get("name") or ""):
+        try:
+            rows = await fetch_nav_history(c, BETA_WINDOW + 10)
+        except Exception:
+            rows = []
+        if len(rows) >= 30:
+            return {d: chg for d, chg in rows}
     return {}
 
 
@@ -10943,6 +10988,30 @@ def _beta_expired_codes(limit: int = _BETA_BACKFILL_BATCH):
     return runnable[:limit], len(rows)
 
 
+async def _beta_structurally_unquotable(code: str) -> bool:
+    """True when disclosed holdings with any possible daily-change
+    source (A/HK/US codes) weigh <50% of coverage, so compute_fund_beta
+    can never pair a single day (e.g. bond-heavy 028488, UST QDII
+    100050). Deterministic from the holdings list, not from fetch
+    success, so a transient outage never falsely converges a fund."""
+    try:
+        hold = await fetch_holdings(code)
+    except Exception:
+        return False
+    holdings = hold.get("holdings") or []
+    coverage = sum(h["weight"] for h in holdings)
+    if coverage <= 0:
+        return False
+    quotable = 0.0
+    for h in holdings:
+        c = (h.get("code") or "").strip().upper()
+        if re.fullmatch(r"\d{5,6}", c) or re.fullmatch(
+                r"[A-Z][A-Z0-9.\-]*", c) or (
+                _ISIN_RE.match(c) and c[:2] in ("JP", "KR", "TW")):
+            quotable += h["weight"]
+    return quotable < 0.5 * coverage
+
+
 async def _beta_backfill_one(code: str, sem: asyncio.Semaphore) -> bool:
     """Recalibrate one expired fund. Never clobbers a good stored β:
     compute_fund_beta stores an n=0 row when upstream data is missing,
@@ -10963,13 +11032,25 @@ async def _beta_backfill_one(code: str, sem: asyncio.Semaphore) -> bool:
             new = _beta_row(code)
             if (new and not (new.get("n") or 0)
                     and old and (old.get("n") or 0) > 0):
+                # Structurally unquotable holdings (bonds/UST etc. with
+                # no daily-change source) can never reach the 50%
+                # quoted-weight gate, however often we retry: keep the
+                # old beta and converge instead of retrying forever.
+                structural = await _beta_structurally_unquotable(code)
                 with db() as conn:
                     conn.execute(
                         "UPDATE fund_beta SET alpha=?, beta=?, n=?, "
-                        "mae_raw=?, mae_cal=?, updated_at=0 "
+                        "mae_raw=?, mae_cal=?, updated_at=? "
                         "WHERE fund_code=?",
                         (old.get("alpha"), old.get("beta"), old.get("n"),
-                         old.get("mae_raw"), old.get("mae_cal"), code))
+                         old.get("mae_raw"), old.get("mae_cal"),
+                         time.time() if structural else 0, code))
+                if structural:
+                    _beta_fail_at.pop(code, None)
+                    print(f"[beta-backfill] {code} holdings structurally "
+                          f"unquotable, kept old beta (n={old.get('n')}), "
+                          f"converged", flush=True)
+                    return True
                 _beta_fail_at[code] = time.time()
                 print(f"[beta-backfill] {code} recompute n=0, kept old "
                       f"beta (n={old.get('n')}), will retry", flush=True)
