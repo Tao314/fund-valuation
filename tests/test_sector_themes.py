@@ -4,11 +4,13 @@
 import asyncio
 import json
 import tempfile
+import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+import httpx
 from fastapi.testclient import TestClient
 
 from tests._common import app, FakeResp
@@ -74,6 +76,15 @@ def _reset_mapping():
         conn.execute("DELETE FROM user_sector_watch")
         conn.execute("DELETE FROM holdings_cache")
         conn.execute("DELETE FROM user_funds")
+
+
+def _insert_holdings(fund_code, codes):
+    with app.db() as conn:
+        conn.execute(
+            "INSERT INTO holdings_cache(fund_code, holdings_json,"
+            " fetched_at) VALUES(?,?,0)",
+            (fund_code, json.dumps(
+                [{"code": c, "name": c, "weight": 10.0} for c in codes])))
 
 
 def _insert_f10(mapping):
@@ -328,23 +339,141 @@ class TestBackfill(unittest.TestCase):
         self.assertEqual(top["theme_id"], "cpo")
 
     def test_backfill_failure_marked_not_retried(self):
-        with app.db() as conn:
-            conn.execute(
-                "INSERT INTO holdings_cache(fund_code, holdings_json,"
-                " fetched_at) VALUES('000001',?,0)",
-                (json.dumps([{"code": "600519", "name": "贵州茅台",
-                              "weight": 10.0}]),))
+        # 真失败（非限流/瞬时）记 fail，1 天内不重试，移出 remaining
+        _insert_holdings("000001", ["600519"])
+        calls = []
 
         async def boom(code):
-            raise RuntimeError("throttled")
+            calls.append(code)
+            raise ValueError("bad payload")
 
         with patch.object(app, "_fetch_stock_concepts", boom), \
                 patch.object(app, "_sync_sina_theme_map",
                              AsyncMock(return_value=0)):
             stats = asyncio.run(app._sector_backfill_once(limit=50))
             stats2 = asyncio.run(app._sector_backfill_once(limit=50))
-        self.assertEqual(stats["f10_fail"], 1)
-        self.assertEqual(stats2["f10_fail"], 0)  # 失败标记 1 天内不重试
+        self.assertEqual((stats["f10_fail"], stats["f10_retry"],
+                          stats["remaining"]), (1, 0, 0))
+        self.assertEqual((stats2["f10_fail"], stats2["f10_retry"]), (0, 0))
+        self.assertEqual(calls, ["600519"])
+        with app.db() as conn:
+            status = conn.execute(
+                "SELECT status FROM stock_theme_fetch WHERE code='600519'"
+            ).fetchone()[0]
+        self.assertEqual(status, "fail")
+
+    def test_throttled_marks_retry_not_fail_and_waits_ttl(self):
+        # 限流记 retry 不记 fail；retry TTL 内不重抓但计入 remaining；
+        # TTL 过后重抓。
+        _insert_holdings("000001", ["600519"])
+        calls = []
+
+        async def throttled(code):
+            calls.append(code)
+            raise app._ThrottledFetch("ths f10 concept empty: 600519")
+
+        with patch.object(app, "_fetch_stock_concepts", throttled), \
+                patch.object(app, "_sync_sina_theme_map",
+                             AsyncMock(return_value=0)):
+            stats = asyncio.run(app._sector_backfill_once(limit=50))
+            stats2 = asyncio.run(app._sector_backfill_once(limit=50))
+            with app.db() as conn:
+                row = conn.execute(
+                    "SELECT status FROM stock_theme_fetch"
+                    " WHERE code='600519'").fetchone()
+                conn.execute(
+                    "UPDATE stock_theme_fetch SET fetched_at="
+                    "fetched_at-? WHERE code='600519'",
+                    (app._SECTOR_F10_RETRY_TTL + 10,))
+            stats3 = asyncio.run(app._sector_backfill_once(limit=50))
+        self.assertEqual((stats["f10_retry"], stats["f10_fail"],
+                          stats["remaining"]), (1, 0, 1))
+        self.assertEqual(row[0], "retry")
+        self.assertEqual((stats2["f10_retry"], stats2["f10_fail"],
+                          stats2["remaining"]), (0, 0, 1))  # 等待中
+        self.assertEqual(stats3["f10_retry"], 1)             # TTL 后重抓
+        self.assertEqual(calls, ["600519", "600519"])
+
+    def test_candidates_exclude_non_stock(self):
+        _insert_holdings("000001", ["600519", "510300", "113050",
+                                    "159915", "900901", "508001"])
+        with app.db() as conn:
+            batch, remaining = app._sector_backfill_candidates(conn, 10)
+        self.assertEqual(batch, ["600519"])
+        self.assertEqual(remaining, 1)
+
+    def test_transient_classification(self):
+        req = httpx.Request("GET", "https://basic.10jqka.com.cn/")
+        def status_err(code):
+            return httpx.HTTPStatusError(
+                "x", request=req,
+                response=httpx.Response(code, request=req))
+        for e in (app._ThrottledFetch("empty"),
+                  RuntimeError("upstream suppressed: ths_f10_concept"
+                               " circuit open"),
+                  status_err(403), status_err(429),
+                  status_err(500), status_err(503),
+                  httpx.ConnectError("x", request=req),
+                  httpx.ReadTimeout("x", request=req)):
+            self.assertTrue(app._is_transient_f10_error(e), repr(e))
+        for e in (ValueError("bad payload"),
+                  RuntimeError("something else"),
+                  status_err(404), status_err(400)):
+            self.assertFalse(app._is_transient_f10_error(e), repr(e))
+
+    def test_fetch_concepts_breaker_fast_fail_and_empty_throttled(self):
+        upstream = AsyncMock()
+        with patch.object(app, "_breaker_open", return_value=True), \
+                patch.object(app, "upstream_get", upstream):
+            with self.assertRaises(app._ThrottledFetch):
+                asyncio.run(app._fetch_stock_concepts("600519"))
+        upstream.assert_not_called()  # 熔断开时不发请求、不排队空转
+
+        empty = AsyncMock(return_value=FakeResp(
+            "<html></html>", content=b"<html></html>"))
+        with patch.object(app, "_breaker_open", return_value=False), \
+                patch.object(app, "_f10_throttle", AsyncMock()), \
+                patch.object(app, "upstream_get", empty):
+            with self.assertRaises(app._ThrottledFetch):
+                asyncio.run(app._fetch_stock_concepts("600519"))
+
+    def test_ensure_tables_cleanup_stale_fails(self):
+        cutoff = app._SECTOR_F10_FAIL_CLEANUP_BEFORE
+        rows = [
+            ("510300", time.time(), "fail"),   # 非股票 fail：删
+            ("113050", cutoff - 100, "fail"),  # 非股票+截止前：删
+            ("600519", cutoff - 100, "fail"),  # 截止前限流误记：删
+            ("000001", cutoff + 100, "fail"),  # 截止后真 fail：留
+            ("300750", cutoff - 100, "ok"),    # ok 不动
+            ("002415", cutoff - 100, "retry"),  # retry 不动
+            ("159915", time.time(), "ok"),     # 非股票 ok 不在清理范围
+        ]
+        with app.db() as conn:
+            conn.executemany(
+                "INSERT INTO stock_theme_fetch(code, fetched_at, status)"
+                " VALUES(?,?,?)", rows)
+            app._ensure_sector_tables(conn)
+            kept = {r[0]: r[1] for r in conn.execute(
+                "SELECT code, status FROM stock_theme_fetch")}
+        self.assertEqual(kept, {"000001": "fail", "300750": "ok",
+                                "002415": "retry", "159915": "ok"})
+
+
+class TestStockCode(unittest.TestCase):
+    def test_stock_prefixes(self):
+        for code in ("600519", "601398", "603259", "605123", "688981",
+                     "689009", "000001", "001979", "002415", "003816",
+                     "300750", "301269", "430047", "830799", "871981",
+                     "889001", "920819"):
+            self.assertTrue(app._is_a_share_stock_code(code), code)
+
+    def test_non_stock_codes(self):
+        for code in ("510300", "562500", "588000", "159915", "161725",
+                     "113050", "123456", "200001", "900901", "508001",
+                     "180801", "204001", "131810", "399001", "302001",
+                     "004001", "602001", "", "60051", "6005199",
+                     "abcdef", None, 600519):
+            self.assertFalse(app._is_a_share_stock_code(code), repr(code))
 
 
 class TestOverviewApi(unittest.TestCase):

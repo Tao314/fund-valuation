@@ -154,6 +154,7 @@ async def lifespan(_app):
              asyncio.create_task(_trends_warm_loop()),
              asyncio.create_task(_backup_loop()),
              asyncio.create_task(_beta_loop()),
+             asyncio.create_task(_beta_backfill_loop()),
              asyncio.create_task(_prewarm_loop()),
              asyncio.create_task(_market_cn_refresh_loop()),
              asyncio.create_task(_est_warm_loop()),
@@ -2093,7 +2094,7 @@ _SOURCE_CATALOG = [
     ("em_jbgk", "东财 F10 基金概况", "东方财富",
      "联接基金跟踪标的、互认基金 ISIN 查询", "主源"),
     ("sina", "新浪行情", "新浪",
-     "A/港/美股持仓实时行情（含盘前盘后，估值核心）", "主源"),
+     "A/港/美股持仓实时行情（港股 rt_hk 实时前缀，含盘前盘后，估值核心）", "主源"),
     ("yahoo_nav", "Yahoo 净值", "Yahoo Finance",
      "香港互认基金净值（东财无此数据）", "主源"),
     ("yahoo_trends", "Yahoo 分时", "Yahoo Finance",
@@ -4570,6 +4571,20 @@ async def _fetch_yahoo_quotes(symbols: list[str]) -> dict:
     return out
 
 
+def _sina_request_symbol(sym: str) -> str:
+    """Symbol as requested from hq.sinajs.cn. HK names must go out as
+    rt_hk#####: the plain hk##### feed is the delayed/auction snapshot
+    (live-verified 2026-12-17 09:49 from sj2: plain hk00939 stuck at
+    the 09:20 auction print 9.875/-0.05% while rt_hk00939 carried
+    09:49:28, 9.805/-0.76%, matching Tencent ifzq minute/qt; Tencent
+    qt.gtimg.cn HK is ~15min delayed, 09:33 at 09:49). Same field
+    layout either way; the rt_ prefix is stripped back to the cache
+    key when parsing."""
+    if sym.startswith("hk") and re.fullmatch(r"\d{5}", sym[2:]):
+        return "rt_" + sym
+    return sym
+
+
 async def _refresh_quotes(symbols: list[str]) -> dict:
     """Fetch quotes (Sina for A/HK/US, Eastmoney ulist for JP/KR/TW secids,
     TWSE for TW, Yahoo chart for JP/KR secids ulist missed) and merge into
@@ -4610,20 +4625,23 @@ async def _refresh_quotes(symbols: list[str]) -> dict:
     for _ci in range(0, len(sina_syms), SINA_QUOTE_CHUNK):
         chunk = sina_syms[_ci:_ci + SINA_QUOTE_CHUNK]
         try:
-            resp = await upstream_get("https://hq.sinajs.cn/list=" + ",".join(chunk), referer="https://finance.sina.com.cn/")
+            resp = await upstream_get("https://hq.sinajs.cn/list=" + ",".join(_sina_request_symbol(c) for c in chunk), referer="https://finance.sina.com.cn/")
             text = resp.content.decode("gbk", errors="replace")
             for line in text.splitlines():
                 m = re.match(r'var hq_str_(\w+)="(.*)";', line.strip())
                 if not m:
                     continue
                 sym, fields = m.group(1), m.group(2).split(",")
+                if sym.startswith("rt_hk"):
+                    sym = sym[3:]  # rt_hk##### -> hk##### cache key
                 try:
                     if sym.startswith("gb_"):
                         # US layout (verified 2026-11-19): 0=name,1=current,2=change%,3=Beijing datetime,26=prev close
                         # Extended hours (verified 2026-11-20): 21=ext price,24=ext timestamp; see us_quote_with_ext
                         quotes[sym] = us_quote_with_ext(fields)
                     elif sym.startswith("hk"):
-                        # HK layout (verified 2026-11-19): 0=EN name,1=CN name,2=open,3=prev close,
+                        # HK layout (verified 2026-11-19, rt_hk realtime
+                        # re-verified 2026-12-17): 0=EN name,1=CN name,2=open,3=prev close,
                         # 4=high,5=low,6=current,7=change,8=change%,17=date,18=time
                         prev, cur = float(fields[3]), float(fields[6])
                         if cur <= 0 and prev > 0:
@@ -4661,6 +4679,41 @@ async def _refresh_quotes(symbols: list[str]) -> dict:
                         quotes[sym] = {"name": fields[0], "prev_close": prev, "current": cur,
                                        "change_pct": chg,
                                        "quote_time": f"{fields[30]} {fields[31]}" if len(fields) > 31 else None}
+                except (ValueError, IndexError):
+                    continue
+        except Exception:
+            sina_failed = True
+    # HK symbols the realtime rt_hk feed produced nothing for retry on
+    # the plain hk feed (delayed/auction snapshot — stale, but a real
+    # print beats no quote; Yahoo below is the last resort).
+    missing_hk = [s for s in sina_syms
+                  if s not in quotes and s.startswith("hk")]
+    for _ci in range(0, len(missing_hk), SINA_QUOTE_CHUNK):
+        chunk = missing_hk[_ci:_ci + SINA_QUOTE_CHUNK]
+        try:
+            resp = await upstream_get("https://hq.sinajs.cn/list=" + ",".join(chunk), referer="https://finance.sina.com.cn/")
+            text = resp.content.decode("gbk", errors="replace")
+            for line in text.splitlines():
+                m = re.match(r'var hq_str_(\w+)="(.*)";', line.strip())
+                if not m:
+                    continue
+                sym, fields = m.group(1), m.group(2).split(",")
+                if sym not in chunk:
+                    continue
+                try:
+                    prev, cur = float(fields[3]), float(fields[6])
+                    if cur <= 0 and prev > 0:
+                        cur = prev
+                    chg = (cur - prev) / prev * 100 if prev else 0.0
+                    try:
+                        qd = datetime.strptime(fields[17], "%Y-%m-%d").date()
+                        if qd < _cn_quote_ref_day(now_cn):
+                            chg, cur = 0.0, prev
+                    except (ValueError, IndexError):
+                        pass
+                    quotes[sym] = {"name": fields[1], "prev_close": prev,
+                                   "current": cur, "change_pct": chg,
+                                   "quote_time": f"{fields[17]} {fields[18]}" if len(fields) > 18 else None}
                 except (ValueError, IndexError):
                     continue
         except Exception:
@@ -9429,6 +9482,11 @@ BETA_TTL = 86400        # recompute at most once a day per fund
 _kline_sem = asyncio.Semaphore(5)
 _beta_tasks: dict = {}  # fund_code -> asyncio.Task running compute_fund_beta
 _beta_fail_at: dict = {}  # fund_code -> last compute failure ts (600s backoff)
+_BETA_BACKFILL_BATCH = 60    # expired funds per backfill round
+_BETA_BACKFILL_CONC = 2      # concurrent computes (pure background)
+_BETA_BACKFILL_PAUSE = 5     # seconds between batches while expired remain
+_BETA_BACKFILL_IDLE = 3600   # recheck cadence when nothing is expired
+_BETA_BACKFILL_BACKOFF_SLEEP = 300  # all remaining expired are in 600s backoff
 
 
 async def fetch_nav_history(code: str, days: int = BETA_WINDOW) -> list:
@@ -10773,14 +10831,27 @@ async def _compute_beta_bg(code: str):
             _beta_tasks.pop(code, None)
 
 
+def _beta_updated_ts(row) -> Optional[float]:
+    """fund_beta.updated_at as epoch float, or None when the stored
+    value is not numeric. A text date once wedged recalibration (the
+    freshness subtraction crashed / never matched); non-numeric counts
+    as expired everywhere."""
+    if not row:
+        return None
+    ts = row.get("updated_at")
+    if isinstance(ts, bool) or not isinstance(ts, (int, float)):
+        return None
+    return float(ts)
+
+
 def _ensure_beta(code: str):
     """Schedule a background β compute when the stored row is missing or
     older than a day. Never blocks the caller; estimates use the raw
     value until the row lands (next 30s cache refresh picks it up).
     Failures back off 600s so an upstream outage doesn't retry every
     estimates refresh."""
-    row = _beta_row(code)
-    if row and time.time() - row["updated_at"] < BETA_TTL:
+    ts = _beta_updated_ts(_beta_row(code))
+    if ts is not None and time.time() - ts < BETA_TTL:
         return
     if time.time() - _beta_fail_at.get(code, 0) < 600:
         return
@@ -10810,7 +10881,16 @@ async def _beta_loop():
                     codes = [r[0] for r in conn.execute(
                         "SELECT DISTINCT fund_code FROM user_funds").fetchall()]
                 for code in codes:
-                    await _jittered(_compute_beta_bg(code))
+                    # Register in _beta_tasks so lazy _ensure_beta and
+                    # the backfill loop dedupe against the daily run
+                    # (and vice versa: skip funds already computing).
+                    t = _beta_tasks.get(code)
+                    if t is not None and not t.done():
+                        continue
+                    t = asyncio.create_task(
+                        _jittered(_compute_beta_bg(code)))
+                    _beta_tasks[code] = t
+                    await t
                 _wstat("beta", last_run=time.time(),
                        last_result=f"daily recalibration for {len(codes)} funds")
                 if codes:
@@ -10820,6 +10900,135 @@ async def _beta_loop():
             log_error("beta-loop", repr(e))
             print(f"[beta] loop failed: {e!r}", flush=True)
         await asyncio.sleep(600)
+
+
+def _beta_expired_codes(limit: int = _BETA_BACKFILL_BATCH):
+    """(runnable expired codes, total expired) for the full β
+    recalibration backfill. Expired means deliberately invalidated
+    (updated_at<=0, the formula-upgrade marker) or non-numeric — NOT
+    merely older than BETA_TTL: daily freshness stays with _beta_loop
+    (watchlist) and lazy _ensure_beta, so this never turns into a
+    daily full recompute. Watchlisted funds first; codes inside the
+    600s failure backoff or with a compute already running are left
+    out of the runnable batch but still counted in the total."""
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT b.fund_code FROM fund_beta b "
+            "LEFT JOIN (SELECT DISTINCT fund_code FROM user_funds) w "
+            "ON w.fund_code = b.fund_code "
+            "WHERE typeof(b.updated_at) NOT IN ('integer', 'real') "
+            "OR b.updated_at <= 0 "
+            "ORDER BY (w.fund_code IS NULL), b.fund_code").fetchall()
+    now = time.time()
+    runnable = []
+    for r in rows:
+        code = r[0]
+        if now - _beta_fail_at.get(code, 0) < 600:
+            continue
+        t = _beta_tasks.get(code)
+        if t is not None and not t.done():
+            continue
+        runnable.append(code)
+    return runnable[:limit], len(rows)
+
+
+async def _beta_backfill_one(code: str, sem: asyncio.Semaphore) -> bool:
+    """Recalibrate one expired fund. Never clobbers a good stored β:
+    compute_fund_beta stores an n=0 row when upstream data is missing,
+    so if that lands over an old n>0 row the old alpha/beta/n/mae are
+    restored with updated_at=0 — the fund stays expired and retries
+    after the 600s backoff. Ineligible funds (bond/money/MRF, old n=0
+    too) keep the fresh n=0 row and converge."""
+    try:
+        async with sem:
+            old = _beta_row(code)
+            try:
+                await compute_fund_beta(code)
+            except Exception as e:
+                _beta_fail_at[code] = time.time()
+                log_error("beta-backfill", f"{code}: {e!r}")
+                print(f"[beta-backfill] {code} failed: {e!r}", flush=True)
+                return False
+            new = _beta_row(code)
+            if (new and not (new.get("n") or 0)
+                    and old and (old.get("n") or 0) > 0):
+                with db() as conn:
+                    conn.execute(
+                        "UPDATE fund_beta SET alpha=?, beta=?, n=?, "
+                        "mae_raw=?, mae_cal=?, updated_at=0 "
+                        "WHERE fund_code=?",
+                        (old.get("alpha"), old.get("beta"), old.get("n"),
+                         old.get("mae_raw"), old.get("mae_cal"), code))
+                _beta_fail_at[code] = time.time()
+                print(f"[beta-backfill] {code} recompute n=0, kept old "
+                      f"beta (n={old.get('n')}), will retry", flush=True)
+                return False
+            _beta_fail_at.pop(code, None)
+            return True
+    finally:
+        if _beta_tasks.get(code) is asyncio.current_task():
+            _beta_tasks.pop(code, None)
+
+
+async def _beta_backfill_once(limit: int = _BETA_BACKFILL_BATCH) -> dict:
+    """One backfill batch (<=limit funds, concurrency 2). Pure
+    background: each compute registers in _beta_tasks so lazy
+    _ensure_beta dedupes against it; estimate requests never wait."""
+    codes, remaining = _beta_expired_codes(limit)
+    stats = {"processed": 0, "ok": 0, "failed": 0, "remaining": remaining}
+    if codes:
+        sem = asyncio.Semaphore(_BETA_BACKFILL_CONC)
+        tasks = []
+        for code in codes:
+            t = asyncio.create_task(_beta_backfill_one(code, sem))
+            _beta_tasks[code] = t
+            tasks.append(t)
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        stats["processed"] = len(codes)
+        for code, r in zip(codes, results):
+            if r is True:
+                stats["ok"] += 1
+            elif isinstance(r, Exception):
+                # Unexpected (non-compute) failure: still back off so a
+                # persistent error can't hot-loop the same batch.
+                _beta_fail_at[code] = time.time()
+                log_error("beta-backfill", f"{code}: {r!r}")
+        stats["failed"] = stats["processed"] - stats["ok"]
+        _, stats["remaining"] = _beta_expired_codes(0)
+    _wstat("beta_backfill", last_run=time.time(),
+           remaining=stats["remaining"],
+           last_result=(f"processed={stats['processed']} ok={stats['ok']} "
+                        f"failed={stats['failed']} "
+                        f"remaining={stats['remaining']}"))
+    return stats
+
+
+async def _beta_backfill_loop():
+    """Full β recalibration after a formula upgrade invalidates stored
+    rows (updated_at=0): drains every expired fund in rate-limited
+    batches (watchlist first), then rechecks hourly, so the next
+    upgrade only has to zero updated_at again to auto-converge. Daily
+    freshness is NOT this loop's job (see _beta_loop / _ensure_beta)."""
+    await asyncio.sleep(45)
+    while True:
+        try:
+            stats = await _beta_backfill_once()
+            if stats["remaining"] <= 0:
+                delay = _BETA_BACKFILL_IDLE
+            elif stats["processed"] == 0:
+                delay = _BETA_BACKFILL_BACKOFF_SLEEP
+            else:
+                delay = _BETA_BACKFILL_PAUSE
+            if stats["processed"] or stats["remaining"]:
+                print(f"[beta-backfill] processed={stats['processed']} "
+                      f"ok={stats['ok']} failed={stats['failed']} "
+                      f"remaining={stats['remaining']}", flush=True)
+        except Exception as e:
+            log_error("beta-backfill-loop", repr(e))
+            print(f"[beta-backfill] loop failed: {e!r}", flush=True)
+            delay = _BETA_BACKFILL_BACKOFF_SLEEP
+        _wstat("beta_backfill", next_run=time.time() + delay)
+        await asyncio.sleep(delay)
 
 
 def is_us_holding(code: str, market_map: dict) -> bool:
@@ -11316,7 +11525,8 @@ async def _prewarm_one(code: str):
                        or "货币" in ftype or coverage <= 0)
 
     def _beta_usable(row):
-        return (bool(row) and time.time() - row["updated_at"] < BETA_TTL
+        ts = _beta_updated_ts(row)
+        return (ts is not None and time.time() - ts < BETA_TTL
                 and (row["n"] > 0 or definitive_skip))
 
     if not _beta_usable(_beta_row(code)):
@@ -12375,12 +12585,36 @@ _SECTOR_SOURCE_PRIORITY = {"manual": 0, "sina": 1, "ths_f10": 2, "industry": 3}
 _SECTOR_DISPLAY_MIN_TOP = 5.0    # 第一主题占比低于此值回退粗行业
 _SECTOR_DISPLAY_MIN_SECOND = 5.0  # 第二主题达到此值才双显
 _SECTOR_F10_TTL = 30 * 86400     # F10 映射缓存 30 天刷新
-_SECTOR_F10_FAIL_TTL = 86400     # F10 抓取失败 1 天后重试
+_SECTOR_F10_FAIL_TTL = 86400     # F10 真失败 1 天后重试
+_SECTOR_F10_RETRY_TTL = 3600     # F10 限流/瞬时失败 1 小时后重试（不记 fail）
+# 一次性存量清理截止（2026-12-17 00:00 CST）：此前记的 fail 多为同花顺
+# 软限流（200 空概念/熔断）整批误记 + 非股票代码必然无概念，启动时
+# 幂等删除重置为待抓；截止后新记的真 fail 不受影响。
+_SECTOR_F10_FAIL_CLEANUP_BEFORE = datetime(
+    2026, 12, 17, tzinfo=CN_TZ).timestamp()
 _SECTOR_SINA_TTL = 6 * 3600      # 新浪成分 6 小时刷新
 _bk_today_cache: dict = {}   # bk -> (fetched_at, {date, current, name} | None)
 _bk_last_cache: dict = {}    # bk -> (cn_date_str, [(date, close), ...])
 _sector_sina_synced_at = 0.0
 _sector_fund_theme_recomputed_at = 0.0
+
+
+_A_SHARE_STOCK_PREFIXES = {
+    "600", "601", "603", "605", "688", "689",   # 沪市主板/科创板
+    "000", "001", "002", "003", "300", "301",   # 深市主板/创业板
+    "920",                                       # 北交所新代码
+}
+_A_SHARE_BJ_PREFIXES = {"43", "83", "87", "88"}  # 北交所旧代码
+
+
+def _is_a_share_stock_code(code) -> bool:
+    """True only for A-share stock codes. ETF/LOF (51/56/58/15/16)、
+    债券/可转债 (11/12 等)、B股 (200/900)、REITs (508/180) 等持仓
+    代码在同花顺 F10 没有概念页，永不抓取、不记 fail。"""
+    if not isinstance(code, str) or not re.fullmatch(r"\d{6}", code):
+        return False
+    return (code[:3] in _A_SHARE_STOCK_PREFIXES
+            or code[:2] in _A_SHARE_BJ_PREFIXES)
 
 
 def _ensure_sector_tables(conn):
@@ -12413,6 +12647,18 @@ def _ensure_sector_tables(conn):
     conn.execute(
         "CREATE TABLE IF NOT EXISTS stock_theme_fetch("
         "code TEXT PRIMARY KEY, fetched_at REAL NOT NULL, status TEXT NOT NULL)")
+    # 存量清理（幂等，每次启动执行）：非股票代码的 fail 永不该抓；
+    # 截止前的 fail 是限流整批误记，重置待抓。截止后的真 fail 与
+    # ok/retry 记录不动（口径见 _SECTOR_F10_FAIL_CLEANUP_BEFORE）。
+    conn.execute(
+        "DELETE FROM stock_theme_fetch WHERE status='fail' "
+        "AND fetched_at < ?", (_SECTOR_F10_FAIL_CLEANUP_BEFORE,))
+    non_stock = [(r[0],) for r in conn.execute(
+        "SELECT code FROM stock_theme_fetch WHERE status='fail'")
+        if not _is_a_share_stock_code(r[0])]
+    if non_stock:
+        conn.executemany(
+            "DELETE FROM stock_theme_fetch WHERE code=?", non_stock)
     for i, (tid, name, bk, kind, aliases, sina_node, csrc, note) in \
             enumerate(SECTOR_THEME_SEED):
         conn.execute(
@@ -12757,11 +13003,33 @@ async def _sync_sina_theme_map() -> int:
     return total
 
 
+class _ThrottledFetch(Exception):
+    """同花顺 F10 软限流（200 空概念/熔断抑制）：瞬时失败，短重试，
+    不记 fail。"""
+
+
+def _is_transient_f10_error(e: Exception) -> bool:
+    """限流/瞬时失败判定：熔断抑制、软限流空概念、HTTP 403/429/5xx、
+    网络传输错误。这类失败与股票本身无关，记 retry 1 小时后重抓；
+    其余异常才记 fail（1 天后重试）。"""
+    if isinstance(e, _ThrottledFetch):
+        return True
+    if isinstance(e, RuntimeError) and "circuit open" in str(e):
+        return True
+    if isinstance(e, httpx.HTTPStatusError):
+        status = e.response.status_code if e.response is not None else 0
+        return status in (403, 429) or status >= 500
+    return isinstance(e, httpx.TransportError)
+
+
 async def _fetch_stock_concepts(code: str) -> list:
     """同花顺 F10 逐股概念 -> [(theme_id, rank)]（与精选表 clid 交集）。
     限速与东财 F10 共用信号量+间隔（礼貌抓取）；失败抛异常由调用方
-    记标记，不重试轰炸。"""
+    按 _is_transient_f10_error 分类记 retry/fail，不重试轰炸。"""
     async with _f10_sem:
+        if _breaker_open("ths_f10_concept"):
+            # 熔断已开：快速失败，别让整批任务排队等 0.3s 间隔空转。
+            raise _ThrottledFetch(f"ths f10 circuit open: {code}")
         await _f10_throttle()
         resp = await upstream_get(
             f"https://basic.10jqka.com.cn/{code}/concept.html",
@@ -12769,7 +13037,8 @@ async def _fetch_stock_concepts(code: str) -> list:
     text = resp.content.decode("gbk", "ignore") if resp.content else resp.text
     concepts = _parse_ths_f10_concepts(text)
     if not concepts:
-        raise ValueError(f"ths f10 concept empty: {code}")
+        # 200 空概念 = 同花顺软限流（真股票 F10 必有概念），瞬时失败。
+        raise _ThrottledFetch(f"ths f10 concept empty: {code}")
     out = []
     seen = set()
     for clid, _name, rank in concepts:
@@ -12782,37 +13051,44 @@ async def _fetch_stock_concepts(code: str) -> list:
 
 def _sector_backfill_candidates(conn, limit: int):
     """待 F10 回填的持仓股代码（优先自选基金持仓，按被自选基金持有
-    次数降序），及剩余待回填总数。已抓且未过期（成功 30 天/失败
-    1 天）的跳过。"""
+    次数降序），及剩余待回填总数。只纳入 A 股股票代码（ETF/债券等
+    无 F10 概念页，永不抓、不记 fail）。已抓且未过期（成功 30 天/
+    真失败 1 天/retry 1 小时）的跳过；remaining 含 retry 等待中的，
+    否则限流期循环会误判已补齐睡 6 小时。"""
     watch_counts: dict = {}
     for r in conn.execute(
             "SELECT h.holdings_json FROM holdings_cache h "
             "JOIN user_funds u ON u.fund_code = h.fund_code"):
         for h in _holdings_from_json(r["holdings_json"]):
             code = h.get("code") or ""
-            if re.fullmatch(r"\d{6}", code):
+            if _is_a_share_stock_code(code):
                 watch_counts[code] = watch_counts.get(code, 0) + 1
     all_codes = set(watch_counts)
     for r in conn.execute("SELECT holdings_json FROM holdings_cache"):
         for h in _holdings_from_json(r["holdings_json"]):
             code = h.get("code") or ""
-            if re.fullmatch(r"\d{6}", code):
+            if _is_a_share_stock_code(code):
                 all_codes.add(code)
     now = time.time()
     fetched = {r["code"]: (r["fetched_at"], r["status"]) for r in conn.execute(
         "SELECT code, fetched_at, status FROM stock_theme_fetch")}
     pending = []
+    retry_waiting = 0
     for code in all_codes:
         hit = fetched.get(code)
         if hit:
             age = now - hit[0]
             if hit[1] == "ok" and age < _SECTOR_F10_TTL:
                 continue
-            if hit[1] != "ok" and age < _SECTOR_F10_FAIL_TTL:
+            if hit[1] == "retry" and age < _SECTOR_F10_RETRY_TTL:
+                retry_waiting += 1
+                continue
+            if hit[1] not in ("ok", "retry") \
+                    and age < _SECTOR_F10_FAIL_TTL:
                 continue
         pending.append(code)
     pending.sort(key=lambda c: (-watch_counts.get(c, 0), c))
-    return pending[:limit], len(pending)
+    return pending[:limit], len(pending) + retry_waiting
 
 
 async def _sector_backfill_once(limit: int = 300) -> dict:
@@ -12820,7 +13096,7 @@ async def _sector_backfill_once(limit: int = 300) -> dict:
     fund_theme 全量重算。后台循环调用，不阻塞启动与请求。"""
     global _sector_sina_synced_at
     stats = {"sina": 0, "industry": 0, "f10_ok": 0, "f10_fail": 0,
-             "remaining": 0, "funds": 0}
+             "f10_retry": 0, "remaining": 0, "funds": 0}
     if time.time() - _sector_sina_synced_at >= _SECTOR_SINA_TTL:
         try:
             stats["sina"] = await _sync_sina_theme_map()
@@ -12835,21 +13111,26 @@ async def _sector_backfill_once(limit: int = 300) -> dict:
     async def _one(code):
         try:
             themes = await _fetch_stock_concepts(code)
-        except Exception:
-            return code, None
-        return code, themes
+        except Exception as e:
+            return code, None, e
+        return code, themes, None
 
     if batch:
         results = await asyncio.gather(*[_one(c) for c in batch])
         now = time.time()
         with db() as conn:
-            for code, themes in results:
-                if themes is None:
-                    stats["f10_fail"] += 1
+            for code, themes, err in results:
+                if err is not None:
+                    if _is_transient_f10_error(err):
+                        stats["f10_retry"] += 1
+                        status = "retry"
+                    else:
+                        stats["f10_fail"] += 1
+                        status = "fail"
                     conn.execute(
                         "INSERT OR REPLACE INTO stock_theme_fetch"
-                        "(code, fetched_at, status) VALUES(?,?,'fail')",
-                        (code, now))
+                        "(code, fetched_at, status) VALUES(?,?,?)",
+                        (code, now, status))
                     continue
                 stats["f10_ok"] += 1
                 conn.execute(
@@ -12863,7 +13144,10 @@ async def _sector_backfill_once(limit: int = 300) -> dict:
                 conn.execute(
                     "INSERT OR REPLACE INTO stock_theme_fetch"
                     "(code, fetched_at, status) VALUES(?,?,'ok')", (code, now))
-        stats["remaining"] = max(0, remaining - stats["f10_ok"])
+        # ok 与真 fail（1 天内不重抓）移出 remaining；retry 仍在等待
+        # 中，继续计入防循环误判补齐。
+        stats["remaining"] = max(
+            0, remaining - stats["f10_ok"] - stats["f10_fail"])
     with db() as conn:
         stats["funds"] = _recompute_fund_themes(conn)
     return stats
@@ -12871,7 +13155,8 @@ async def _sector_backfill_once(limit: int = 300) -> dict:
 
 async def _sector_theme_loop():
     """细主题映射回填后台循环：启动后 30s 首轮（自选持仓优先），
-    还有待回填时每分钟一批，补齐后 6 小时一轮增量/过期刷新。"""
+    还有待回填时每分钟一批，只剩 retry 等待时 5 分钟一查，补齐后
+    6 小时一轮增量/过期刷新。"""
     if os.environ.get("SECTOR_THEMES_ENABLED", "1").strip() == "0":
         _wstat("sector_themes", last_result="disabled")
         return
@@ -12882,9 +13167,17 @@ async def _sector_theme_loop():
             _wstat("sector_themes", last_run=time.time(),
                    last_result=(f"f10_ok={stats['f10_ok']} "
                                 f"f10_fail={stats['f10_fail']} "
+                                f"f10_retry={stats['f10_retry']} "
                                 f"remaining={stats['remaining']} "
                                 f"funds={stats['funds']}"))
-            delay = 60 if stats["remaining"] > 0 else 6 * 3600
+            attempted = (stats["f10_ok"] + stats["f10_fail"]
+                         + stats["f10_retry"])
+            if stats["remaining"] <= 0:
+                delay = 6 * 3600
+            elif attempted == 0:
+                delay = 300  # 只剩 retry 等待中，别 60s 空转重算
+            else:
+                delay = 60
         except Exception as e:
             log_error("sector-themes", repr(e))
             _wstat("sector_themes", last_run=time.time(),

@@ -8,6 +8,7 @@ credibility tier must never reach main unnoticed.
 """
 import asyncio
 import tempfile
+import time
 import unittest
 from datetime import datetime
 from pathlib import Path
@@ -284,6 +285,167 @@ class TestBetaReplayBlend(unittest.TestCase):
         self.assertAlmostEqual(row["mae_raw"], 0.0, places=9)
         self.assertAlmostEqual(row["alpha"], 0.0, places=9)
         self.assertAlmostEqual(row["beta"], 1.0, places=9)
+
+
+class TestBetaBackfill(unittest.TestCase):
+    """全量 β 重校（2026-12-17）：公式升级把 updated_at 置 0 后，后台
+    回填自动收敛全部存量（含非自选），且不冲掉好 β。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._db_patch = patch.object(
+            app, "DB_PATH", Path(self._tmp.name) / "test.db")
+        self._db_patch.start()
+        app.init_db()
+        app._beta_fail_at.clear()
+        app._beta_tasks.clear()
+        with app.db() as conn:
+            conn.execute(
+                "INSERT INTO users(username, password_hash, created_at)"
+                " VALUES('u','x','2026-12-17')")
+
+    def tearDown(self):
+        app._beta_fail_at.clear()
+        app._beta_tasks.clear()
+        self._db_patch.stop()
+        self._tmp.cleanup()
+
+    def _insert_beta(self, code, updated_at, n=55, alpha=0.1, beta=0.9,
+                     mae_raw=0.2, mae_cal=0.15):
+        with app.db() as conn:
+            conn.execute(
+                "INSERT INTO fund_beta(fund_code, alpha, beta, n, mae_raw,"
+                " mae_cal, updated_at) VALUES(?,?,?,?,?,?,?)",
+                (code, alpha, beta, n, mae_raw, mae_cal, updated_at))
+
+    def _store_like_compute(self, code, n, alpha=0.05, beta=0.95):
+        """Mimic compute_fund_beta's _store (fresh updated_at)."""
+        with app.db() as conn:
+            conn.execute(
+                "INSERT INTO fund_beta(fund_code, alpha, beta, n, mae_raw,"
+                " mae_cal, updated_at) VALUES(?,?,?,?,?,?,?)"
+                " ON CONFLICT(fund_code) DO UPDATE SET alpha=excluded.alpha,"
+                " beta=excluded.beta, n=excluded.n,"
+                " mae_raw=excluded.mae_raw, mae_cal=excluded.mae_cal,"
+                " updated_at=excluded.updated_at",
+                (code, alpha if n else None, beta if n else None, n,
+                 0.18 if n else None, 0.12 if n else None, time.time()))
+
+    def test_expired_selection_watchlist_first_old_normal_excluded(self):
+        now = time.time()
+        self._insert_beta("000001", 0)                       # 过期标记
+        self._insert_beta("000002", 0)                       # 过期+自选
+        self._insert_beta("000003", "2026-12-16")            # 文本日期
+        self._insert_beta("000004", now - 2 * app.BETA_TTL)  # 仅超 TTL
+        self._insert_beta("000005", now)                     # 新鲜
+        self._insert_beta("000006", -5)                      # 负数
+        with app.db() as conn:
+            conn.execute(
+                "INSERT INTO user_funds(user_id, fund_code, fund_name,"
+                " created_at) VALUES(1,'000002','自选','x')")
+        codes, total = app._beta_expired_codes(10)
+        self.assertEqual(total, 4)
+        self.assertEqual(codes[0], "000002")  # 自选优先
+        self.assertEqual(set(codes),
+                         {"000001", "000002", "000003", "000006"})
+        codes2, total2 = app._beta_expired_codes(2)
+        self.assertEqual((len(codes2), total2), (2, 4))
+        # 退避中的不进可跑批次，但仍计入总数
+        app._beta_fail_at["000001"] = now
+        codes3, total3 = app._beta_expired_codes(10)
+        self.assertNotIn("000001", codes3)
+        self.assertEqual(total3, 4)
+
+    def test_backfill_once_success_clears_expired_and_registers(self):
+        self._insert_beta("000001", 0)
+        self._insert_beta("000002", "2026-12-16")
+        registered = {}
+
+        async def fake_compute(code):
+            registered[code] = code in app._beta_tasks
+            self._store_like_compute(code, n=60)
+
+        with patch.object(app, "compute_fund_beta", fake_compute):
+            stats = asyncio.run(app._beta_backfill_once(limit=60))
+        self.assertEqual(stats, {"processed": 2, "ok": 2, "failed": 0,
+                                 "remaining": 0})
+        self.assertEqual(registered, {"000001": True, "000002": True})
+        self.assertEqual(app._beta_tasks, {})
+        for code in ("000001", "000002"):
+            row = app._beta_row(code)
+            self.assertEqual(row["n"], 60)
+            self.assertGreater(row["updated_at"], 0)
+
+    def test_n0_recompute_keeps_old_beta_and_stays_expired(self):
+        self._insert_beta("000001", 0, n=55, alpha=0.1, beta=0.9,
+                          mae_raw=0.2, mae_cal=0.15)
+        calls = []
+
+        async def fake_compute(code):
+            calls.append(code)
+            self._store_like_compute(code, n=0)  # 上游缺数存 n=0
+
+        with patch.object(app, "compute_fund_beta", fake_compute):
+            stats = asyncio.run(app._beta_backfill_once())
+            stats2 = asyncio.run(app._beta_backfill_once())
+        self.assertEqual((stats["ok"], stats["failed"],
+                          stats["remaining"]), (0, 1, 1))
+        row = app._beta_row("000001")
+        self.assertEqual((row["alpha"], row["beta"], row["n"],
+                          row["mae_raw"], row["mae_cal"]),
+                         (0.1, 0.9, 55, 0.2, 0.15))  # 好 β 没被冲掉
+        self.assertEqual(row["updated_at"], 0)        # 保持过期待重试
+        self.assertIn("000001", app._beta_fail_at)
+        self.assertEqual(stats2["processed"], 0)      # 退避内不重试
+        self.assertEqual(stats2["remaining"], 1)
+        self.assertEqual(calls, ["000001"])
+
+    def test_compute_exception_backs_off(self):
+        self._insert_beta("000001", 0, n=55)
+        calls = []
+
+        async def boom(code):
+            calls.append(code)
+            raise RuntimeError("upstream down")
+
+        with patch.object(app, "compute_fund_beta", boom):
+            stats = asyncio.run(app._beta_backfill_once())
+            stats2 = asyncio.run(app._beta_backfill_once())
+        self.assertEqual((stats["failed"], stats["remaining"]), (1, 1))
+        row = app._beta_row("000001")
+        self.assertEqual((row["n"], row["updated_at"]), (55, 0))
+        self.assertEqual(stats2["processed"], 0)
+        self.assertEqual(calls, ["000001"])
+
+    def test_ineligible_n0_converges(self):
+        # 债/货基旧行本就是 n=0：新 n=0 行带新鲜时间戳，清掉过期。
+        self._insert_beta("000001", 0, n=0, alpha=None, beta=None,
+                          mae_raw=None, mae_cal=None)
+
+        async def fake_compute(code):
+            self._store_like_compute(code, n=0)
+
+        with patch.object(app, "compute_fund_beta", fake_compute):
+            stats = asyncio.run(app._beta_backfill_once())
+        self.assertEqual((stats["ok"], stats["remaining"]), (1, 0))
+        self.assertGreater(app._beta_row("000001")["updated_at"], 0)
+
+    def test_inflight_task_excluded_but_counted(self):
+        self._insert_beta("000001", 0)
+        self._insert_beta("000002", 0)
+
+        async def run():
+            t = asyncio.create_task(asyncio.sleep(10))
+            app._beta_tasks["000001"] = t
+            try:
+                return app._beta_expired_codes(10)
+            finally:
+                t.cancel()
+                await asyncio.gather(t, return_exceptions=True)
+
+        codes, total = asyncio.run(run())
+        self.assertEqual(codes, ["000002"])
+        self.assertEqual(total, 2)
 
 
 class EvolutionChartSyncTest(unittest.TestCase):
