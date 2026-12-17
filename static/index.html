@@ -1219,11 +1219,46 @@ function applyEmailAuthUI() {
   $("reg-email-fields").style.display = emailAuth ? "" : "none";
   if (!emailAuth && mode === "reset") setAuthMode("login");
 }
+// Browser/network failures carry English messages (Safari/Chrome
+// wording differs). Never show those raw: keep
+// the server's Chinese detail when there is one, otherwise fall back
+// to a plain Chinese hint.
+function friendlyError(e, fallback = "网络异常，请稍后重试") {
+  const msg = String((e && e.message) || e || "").trim();
+  if (!msg) return fallback;
+  if (/load failed|failed to fetch|network|timeout|timed out|abort|请求失败\s*5\d\d/i.test(msg)) return fallback;
+  if (/[\u3400-\u9fff]/.test(msg)) return msg;
+  return fallback;
+}
+const API_RETRY_DELAYS_MS = [600, 1500];
 async function api(path, opts = {}) {
-  const r = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts });
-  const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data.detail || ("请求失败 " + r.status));
-  return data;
+  const { onRetry, retry, ...fetchOpts } = opts;
+  const method = String(fetchOpts.method || "GET").toUpperCase();
+  // Only idempotent reads retry automatically; writes must not be
+  // replayed blindly (a lost response may still have been applied).
+  const canRetry = retry != null ? !!retry : method === "GET";
+  let lastError = null;
+  for (let attempt = 0; attempt <= API_RETRY_DELAYS_MS.length; attempt++) {
+    try {
+      const r = await fetch(path, { headers: { "Content-Type": "application/json" }, ...fetchOpts });
+      const data = await r.json().catch(() => ({}));
+      if (r.ok) return data;
+      const err = new Error(data.detail || ("请求失败 " + r.status));
+      err.status = r.status;
+      if (!canRetry || ![500, 502, 503, 504].includes(r.status)) throw err;
+      lastError = err;
+    } catch (e) {
+      if (!canRetry || (e && e.status && ![500, 502, 503, 504].includes(e.status))) {
+        throw new Error(friendlyError(e));
+      }
+      lastError = e;
+    }
+    if (attempt < API_RETRY_DELAYS_MS.length) {
+      if (onRetry) onRetry(attempt + 1);
+      await new Promise(resolve => setTimeout(resolve, API_RETRY_DELAYS_MS[attempt]));
+    }
+  }
+  throw new Error(friendlyError(lastError, "网络异常，点刷新重试"));
 }
 function setErr(msg) { const a = $("dash-err"), b = $("settings-err"); if (a) a.textContent = msg; if (b) b.textContent = msg; }
 let countdownTimer = null, countdownLeft = 60;
@@ -1581,7 +1616,7 @@ async function loadMarket() {
     renderMarket(data);
   } catch (e) {
     $("mk-chart").innerHTML = "";
-    $("market-err").textContent = e.message;
+    $("market-err").textContent = friendlyError(e);
   }
 }
 function renderMarket(d) {
@@ -1689,7 +1724,7 @@ async function loadMarketCn() {
     renderMarketCn(data);
   } catch (e) {
     $("mk-cn-chart").innerHTML = "";
-    $("mk-cn-err").textContent = e.message;
+    $("mk-cn-err").textContent = friendlyError(e);
   }
 }
 function renderMarketCn(d) {
@@ -1820,7 +1855,7 @@ async function loadEtfFlow() {
     renderEtfFlow(data);
   } catch (e) {
     $("etf-flow-body").innerHTML = '<div class="muted ef-empty">宽基资金数据加载失败</div>';
-    $("etf-flow-err").textContent = e.message;
+    $("etf-flow-err").textContent = friendlyError(e);
   } finally {
     etfFlowLoading = false;
   }
@@ -1900,7 +1935,7 @@ async function loadBarometer() {
     renderBarometer(data);
   } catch (e) {
     $("barometer-body").innerHTML = '<div class="muted ef-empty">大A晴雨表数据加载失败</div>';
-    $("barometer-err").textContent = e.message;
+    $("barometer-err").textContent = friendlyError(e);
   } finally {
     barometerLoading = false;
   }
@@ -1939,7 +1974,7 @@ function renderSectorOverview(d) {
         sectorOverviewMem = null;
         await loadSectorOverview();
       } catch (e) {
-        $("sector-overview-err").textContent = e.message;
+        $("sector-overview-err").textContent = friendlyError(e);
         b.disabled = false;
       }
     };
@@ -1956,7 +1991,7 @@ async function loadSectorOverview() {
     renderSectorOverview(data);
   } catch (e) {
     $("sector-overview-body").innerHTML = '<div class="muted ef-empty">板块总览数据加载失败</div>';
-    $("sector-overview-err").textContent = e.message;
+    $("sector-overview-err").textContent = friendlyError(e);
   } finally {
     sectorOverviewLoading = false;
   }
@@ -2053,7 +2088,7 @@ async function loadDrift() {
           : `MAE ${f.mae.toFixed(2)} 个百分点 · ${f.n} 天 ` + (f.over_threshold ? '<span class="bad">超阈值</span>' : '<span class="ok">正常</span>'))
         + `</div>`).join("");
   } catch (e) {
-    el.innerHTML = '<div class="muted">读取失败：' + esc(e.message) + '</div>';
+    el.innerHTML = '<div class="muted">读取失败：' + esc(friendlyError(e)) + '</div>';
   }
 }
 async function loadSystemStatus() {
@@ -2065,7 +2100,7 @@ async function loadSystemStatus() {
   } catch (e) {
     if (!lastSystemStatus) {
       const box = $("status-modules");
-      if (box) box.innerHTML = '<div class="muted">读取失败：' + esc(e.message) + '</div>';
+      if (box) box.innerHTML = '<div class="muted">读取失败：' + esc(friendlyError(e)) + '</div>';
     }
   }
 }
@@ -2187,7 +2222,7 @@ async function loadAdmin() {
     const data = await api("/api/admin/users");
     adminUsers = data.users || [];
     renderAdminUsers();
-  } catch (e) { setAdminErr(e.message); }
+  } catch (e) { setAdminErr(friendlyError(e)); }
   try {
     const data = await api("/api/admin/login-logs?limit=200");
     $("admin-login-logs").innerHTML = (data.logs || []).map(l =>
@@ -2195,7 +2230,7 @@ async function loadAdmin() {
       + (l.success ? '<span class="lg-ok">成功</span>' : '<span class="lg-fail">失败</span>')
       + `<span class="lg-ip">${esc(l.ip || "")}</span></div>`
     ).join("") || '<div class="empty-state">暂无记录</div>';
-  } catch (e) { setAdminErr(e.message); }
+  } catch (e) { setAdminErr(friendlyError(e)); }
   loadBackups();
   loadNoticeAdmin();
 }
@@ -2251,12 +2286,12 @@ async function adminDisableUser(id) {
   const r = await showConfirmModal({ title: "停用用户", body: `停用「${u.username}」？停用后该用户无法登录，历史与自选数据保留，可随时恢复。`, confirmText: "停用" });
   if (!r) return;
   try { await api("/api/admin/users/" + id + "/disable", { method: "POST" }); showToast("已停用「" + u.username + "」"); await loadAdmin(); }
-  catch (e) { setAdminErr(e.message); }
+  catch (e) { setAdminErr(friendlyError(e)); }
 }
 async function adminEnableUser(id) {
   const u = adminUsers.find(x => x.id === id); if (!u) return;
   try { await api("/api/admin/users/" + id + "/enable", { method: "POST" }); showToast("已恢复「" + u.username + "」"); await loadAdmin(); }
-  catch (e) { setAdminErr(e.message); }
+  catch (e) { setAdminErr(friendlyError(e)); }
 }
 /* ---- system backup (v1.4.0, admin only) ---- */
 const BACKUP_KIND_LABEL = { auto: "自动", manual: "手动", "pre-restore": "恢复前", upload: "上传" };
@@ -2283,7 +2318,7 @@ async function loadBackups() {
       + `<div class="au-actions"><button class="btn-secondary btn-sm" onclick="downloadBackup('${esc(b.name)}')">下载</button>`
       + `<button class="btn-tertiary" onclick="openRestoreModal('${esc(b.name)}')">恢复</button></div></div>`
     ).join("") || '<div class="empty-state">暂无备份</div>';
-  } catch (e) { setAdminErr(e.message); }
+  } catch (e) { setAdminErr(friendlyError(e)); }
 }
 function downloadBackup(name) {
   window.location.href = "/api/admin/backups/" + encodeURIComponent(name) + "/download";
@@ -2297,7 +2332,7 @@ async function openRestoreModal(name) {
     await api("/api/admin/backups/" + encodeURIComponent(name) + "/restore", { method: "POST", body: JSON.stringify({ confirm: "RESTORE" }) });
     showToast("恢复成功，页面将重新加载。", 3000);
     setTimeout(() => location.reload(), 900);
-  } catch (e) { setAdminErr(e.message); }
+  } catch (e) { setAdminErr(friendlyError(e)); }
 }
 $("backup-now-btn").onclick = async () => {
   const btn = $("backup-now-btn");
@@ -2306,7 +2341,7 @@ $("backup-now-btn").onclick = async () => {
     await api("/api/admin/backups", { method: "POST" });
     await loadBackups();
     showToast("备份完成");
-  } catch (e) { setAdminErr(e.message); }
+  } catch (e) { setAdminErr(friendlyError(e)); }
   finally { btn.disabled = false; btn.textContent = "立即备份"; }
 };
 $("backup-download-latest-btn").onclick = () => {
@@ -2332,7 +2367,7 @@ $("backup-upload-input").onchange = async (e) => {
     if (!r.ok) throw new Error(data.detail || ("上传失败 " + r.status));
     showToast("已上传备份 " + (data.backup && data.backup.name ? data.backup.name : ""));
     await loadBackups();
-  } catch (err) { setAdminErr(err.message); }
+  } catch (err) { setAdminErr(friendlyError(err)); }
 };
 $("danger-restore-btn").onclick = () => {
   $("backup-list").style.display = "";
@@ -2346,7 +2381,7 @@ async function loadNoticeAdmin() {
     const d = await api("/api/notice");
     $("notice-current").textContent = d.message ? "当前通知：" + d.message + (d.created_at ? "（" + fmtNoticeTime(d.created_at) + "）" : "") : "当前通知：无";
     $("notice-input").value = d.message || "";
-  } catch (e) { setAdminErr(e.message); }
+  } catch (e) { setAdminErr(friendlyError(e)); }
 }
 $("notice-publish-toggle").onclick = () => {
   const ed = $("notice-editor"), open = ed.style.display === "none";
@@ -2365,7 +2400,7 @@ $("notice-publish-btn").onclick = async () => {
     $("notice-editor").style.display = "none";
     showToast("通知已发布");
     await loadNoticeAdmin(); fetchNotice();
-  } catch (e) { $("notice-status").textContent = "发布失败：" + e.message; }
+  } catch (e) { $("notice-status").textContent = "发布失败：" + friendlyError(e); }
   finally { btn.disabled = false; btn.textContent = "发布"; }
 };
 $("notice-clear-btn").onclick = async () => {
@@ -2378,7 +2413,7 @@ $("notice-clear-btn").onclick = async () => {
     $("notice-status").textContent = "已清除";
     showToast("通知已清除");
     await loadNoticeAdmin(); fetchNotice();
-  } catch (e) { $("notice-status").textContent = "清除失败：" + e.message; }
+  } catch (e) { $("notice-status").textContent = "清除失败：" + friendlyError(e); }
   finally { btn.disabled = false; }
 };
 $("notice-history-toggle").onclick = async () => {
@@ -2393,7 +2428,7 @@ $("notice-history-toggle").onclick = async () => {
       + `<span>${esc(l.action === "notice.publish" ? "发布" : l.action === "notice.clear" ? "清除" : l.action)}</span>`
       + `<span class="lg-ip">${esc(l.detail || "")}</span></div>`
     ).join("") || '<div class="empty-state">暂无通知历史</div>';
-  } catch (e) { setAdminErr(e.message); }
+  } catch (e) { setAdminErr(friendlyError(e)); }
 };
 const OPS_ACTION_LABEL = { "backup.create": "手动备份", "backup.restore": "恢复备份", "backup.upload": "上传备份", "notice.publish": "发布通知", "notice.clear": "清除通知", "user.create": "新增用户", "user.disable": "停用用户", "user.enable": "恢复用户", "user.delete": "删除用户", "user.password": "重置密码" };
 async function loadOpsLogs() {
@@ -2406,7 +2441,7 @@ async function loadOpsLogs() {
       + `<span>${esc(OPS_ACTION_LABEL[l.action] || l.action)}</span>`
       + `<span class="lg-ip">${esc(l.detail || "")}</span></div>`
     ).join("") || '<div class="empty-state">暂无操作记录</div>';
-  } catch (e) { setAdminErr(e.message); }
+  } catch (e) { setAdminErr(friendlyError(e)); }
 }
 $("opslog-toggle").onclick = () => {
   const el = $("opslog-body"), open = el.style.display === "none";
@@ -2433,7 +2468,7 @@ async function adminResetPassword(id) {
   try {
     await api("/api/admin/users/" + id + "/password", { method: "POST", body: JSON.stringify({ password: pw }) });
     setAdminErr(""); showToast("已重置「" + u.username + "」的密码，该用户需重新登录。", 3000);
-  } catch (e) { setAdminErr(e.message); }
+  } catch (e) { setAdminErr(friendlyError(e)); }
 }
 async function adminDeleteUser(id) {
   const u = adminUsers.find(x => x.id === id); if (!u) return;
@@ -2443,7 +2478,7 @@ async function adminDeleteUser(id) {
     await api("/api/admin/users/" + id, { method: "DELETE" });
     showToast("已删除「" + u.username + "」");
     await loadAdmin();
-  } catch (e) { setAdminErr(e.message); }
+  } catch (e) { setAdminErr(friendlyError(e)); }
 }
 $("admin-add-user-btn").onclick = async () => {
   const username = $("admin-new-username").value.trim();
@@ -2453,7 +2488,7 @@ $("admin-add-user-btn").onclick = async () => {
     await api("/api/admin/users", { method: "POST", body: JSON.stringify({ username, password, email: email || null }) });
     $("admin-new-username").value = ""; $("admin-new-password").value = ""; $("admin-new-email").value = "";
     await loadAdmin();
-  } catch (e) { setAdminErr(e.message); }
+  } catch (e) { setAdminErr(friendlyError(e)); }
 };
 /* ---- ranking view (v1.2.0) ---- */
 let rankBoard = "returns", rankPeriod = "1y", rankCat = "all", rankWindow = "1y";
@@ -2519,7 +2554,7 @@ async function rankAdd(code, btn) {
       loadEstimates();
     } else {
       if (btn) { btn.disabled = false; btn.textContent = "+ 加入"; }
-      $("rank-err").textContent = e.message;
+      $("rank-err").textContent = friendlyError(e);
     }
   }
 }
@@ -2627,7 +2662,7 @@ async function fetchRank(cacheKey) {
   } catch (e) {
     stopRankPoll();
     $("rank-list").innerHTML = "";
-    $("rank-err").textContent = e.message;
+    $("rank-err").textContent = friendlyError(e);
   }
 }
 document.querySelectorAll("#rank-boards .chip").forEach(b => {
@@ -2790,7 +2825,7 @@ async function sendCode(email, purpose, btn, errEl, okEl) {
     if (okEl) okEl.textContent = "验证码已发送，请查收邮箱（10 分钟内有效）";
     startCodeCountdown(btn);
   } catch (e) {
-    errEl.textContent = e.message;
+    errEl.textContent = friendlyError(e);
     btn.disabled = false; btn.textContent = "发送验证码";
   }
 }
@@ -2808,7 +2843,7 @@ $("bind-btn").onclick = async () => {
     $("account-email").textContent = myEmail;
     $("bind-banner").style.display = "none";
     $("account-bind").style.display = "none";
-  } catch (e) { $("bind-err").textContent = e.message; }
+  } catch (e) { $("bind-err").textContent = friendlyError(e); }
 };
 $("change-username-btn").onclick = async () => {
   $("username-err").textContent = ""; $("username-saved").textContent = "";
@@ -2819,7 +2854,7 @@ $("change-username-btn").onclick = async () => {
     $("account-username").textContent = r.username;
     $("username-saved").textContent = "已改名";
     $("new-username").value = "";
-  } catch (e) { $("username-err").textContent = e.message; }
+  } catch (e) { $("username-err").textContent = friendlyError(e); }
 };
 $("set-bind-send-code").onclick = () => sendCode($("set-bind-email").value.trim(), "bind", $("set-bind-send-code"), $("set-bind-err"), $("set-bind-ok"));
 $("set-bind-btn").onclick = async () => {
@@ -2833,7 +2868,7 @@ $("set-bind-btn").onclick = async () => {
     $("account-bind-email").textContent = myEmail;
     $("bind-banner").style.display = "none";
     $("set-bind-ok").textContent = "已绑定";
-  } catch (e) { $("set-bind-err").textContent = e.message; }
+  } catch (e) { $("set-bind-err").textContent = friendlyError(e); }
 };
 $("auth-btn").onclick = async () => {
   try {
@@ -2852,7 +2887,7 @@ $("auth-btn").onclick = async () => {
       await api("/api/login", { method: "POST", body: JSON.stringify({ username: $("username").value.trim(), password: $("password").value }) });
     }
     const me = await api("/api/me"); showDash(me.username, me.is_admin, me.user_id, me.email, me.email_auth, me);
-  } catch (e) { $("auth-err").textContent = e.message; }
+  } catch (e) { $("auth-err").textContent = friendlyError(e); }
 };
 $("logout-btn").onclick = async () => { const r = await showConfirmModal({ title: "退出登录", body: "确定退出当前账户吗？", confirmText: "退出" }); if (!r) return; await api("/api/logout", { method: "POST" }); try { localStorage.removeItem(estimatesCacheKey()); localStorage.removeItem(historyCacheKey()); } catch {} myUsername = ""; $("userbox").textContent = ""; showAuth(); };
 let addedCodes = new Set();
@@ -2904,7 +2939,7 @@ async function removeFund(id, code) {
     await api("/api/watchlist/" + id, { method: "DELETE" });
     optimisticRemove(id);
   } catch (e) {
-    setErr("移除失败：" + (e.message || ""));
+    setErr("移除失败：" + friendlyError(e));
   }
 }
 function fmtPct(v) { if (v == null) return "-"; const s = (v > 0 ? "+" : "") + v.toFixed(2) + "%"; return `<span class="${v > 0 ? "up" : v < 0 ? "down" : "flat"}">${s}</span>`; }
@@ -3391,7 +3426,7 @@ async function loadDetail(code) {
     }
   } catch (e) {
     if (code !== detailCode) return;
-    $("detail-top").innerHTML = '<div class="muted">加载失败：' + esc(e.message) + '</div>';
+    $("detail-top").innerHTML = '<div class="muted">加载失败：' + esc(friendlyError(e)) + '</div>';
   }
 }
 function renderDetail() {
@@ -3668,7 +3703,7 @@ async function runCatQuickSearch() {
     box.innerHTML = (results || []).map(r => addedCodes.has(r.code)
       ? `<button class="btn-secondary btn-sm" disabled>${r.code} ${esc(r.name)} 已添加</button>`
       : `<button class="btn-secondary btn-sm" data-name="${esc(r.name)}" onclick="catQuickAdd('${r.code}', this)">${r.code} ${esc(r.name)} ＋</button>`).join("") || '<span class="muted">无结果</span>';
-  } catch (e) { box.innerHTML = ""; err.textContent = e.message; }
+  } catch (e) { box.innerHTML = ""; err.textContent = friendlyError(e); }
   keepInputVisible(q);  // results grew below the input; keep it uncovered
 }
 async function catQuickAdd(code, btn) {
@@ -3690,7 +3725,7 @@ async function catQuickAdd(code, btn) {
     if (placeholder) optimisticRemove(placeholder.id);
     if (String(e.message || "").includes("已在")) { addedCodes.add(code); runCatQuickSearch(); }
     else if (btn) { btn.disabled = false; btn.textContent = code + " " + name + " ＋"; }
-    err.textContent = e.message;
+    err.textContent = friendlyError(e);
   }
 }
 $("cat-quick-add-btn").onclick = () => { const card = $("cat-quick-add-card"); setCatQuickCard(card.style.display === "none"); syncCatQuickAddBtn(); };
@@ -3757,7 +3792,7 @@ async function loadHoldings() {
     const data = await api("/api/holdings");
     holdingsData = data;
     renderHoldings(data);
-  } catch (e) { if (err) err.textContent = e.message; }
+  } catch (e) { if (err) err.textContent = friendlyError(e); }
   finally { holdLoading = false; }
 }
 /* Holdings count line: "N只 · X涨Y跌[Z平]" — split by day P&L sign
@@ -3892,7 +3927,7 @@ async function deleteHoldFund(code) {
     for (const r of f.records) await api("/api/holdings/" + r.id, { method: "DELETE" });
     await loadHoldings();
     showToast("已删除");
-  } catch (e) { if (err) err.textContent = e.message; }
+  } catch (e) { if (err) err.textContent = friendlyError(e); }
 }
 document.addEventListener("click", e => { if (!e.target.closest(".hold-menu") && !e.target.closest(".hold-gear")) closeHoldMenus(); });
 window.addEventListener("scroll", closeHoldMenus, true);
@@ -3981,7 +4016,7 @@ async function runHoldAddSearch() {
   try {
     const { results } = await api("/api/search?q=" + encodeURIComponent(q));
     box.innerHTML = (results || []).map(r => `<button class="btn-secondary btn-sm" data-name="${esc(r.name)}" onclick="pickHoldFund('${r.code}', this)">${r.code} ${esc(r.name)} ＋</button>`).join("") || '<span class="muted">无结果</span>';
-  } catch (e) { box.innerHTML = ""; err.textContent = e.message; }
+  } catch (e) { box.innerHTML = ""; err.textContent = friendlyError(e); }
 }
 function pickHoldFund(code, btn) {
   holdAddFund = { code, name: btn ? (btn.dataset.name || "") : "" };
@@ -4071,7 +4106,7 @@ async function saveHoldAdd() {
     closeHoldAdd();
     showToast("已保存");
     await loadHoldings();
-  } catch (e) { err.textContent = e.message; }
+  } catch (e) { err.textContent = friendlyError(e); }
   finally { btn.disabled = false; }
 }
 /* ---- holdings screenshot import (v3.0.0): upload -> OCR.space via
@@ -4166,7 +4201,7 @@ async function runHoldOcr() {
     $("hold-ocr-review").style.display = "";
     $("hold-ocr-result").textContent = "共识别出 " + funds.length + " 只基金，请逐行核对。";
     updateHoldOcrTarget();
-  } catch (e) { err.textContent = e.message; }
+  } catch (e) { err.textContent = friendlyError(e); }
   finally { holdOcrBusy = false; btn.disabled = false; btn.textContent = "开始识别"; }
 }
 function syncHoldOcrAll() {
@@ -4220,7 +4255,7 @@ async function confirmHoldOcr() {
           await api("/api/holdings/" + r.code + "/category", { method: "PUT", body: JSON.stringify({ category: targetCat }) });
         }
         r.done = true; r.checked = false; r.error = ""; okN++;
-      } catch (e) { r.error = e.message; failN++; }
+      } catch (e) { r.error = friendlyError(e); failN++; }
     }
     renderHoldOcrRows();
     await loadHoldings();
@@ -4276,7 +4311,7 @@ async function runWlOcr() {
     $("wl-ocr-step1").style.display = "none";
     $("wl-ocr-review").style.display = "";
     $("wl-ocr-result").textContent = "共识别出 " + funds.length + " 只基金，请逐行核对。" + (ignoredNames.length ? "没认出：" + ignoredNames.join("、") : "");
-  } catch (e) { err.textContent = e.message; }
+  } catch (e) { err.textContent = friendlyError(e); }
   finally { wlOcrBusy = false; btn.disabled = false; btn.textContent = "开始识别"; }
 }
 function syncWlOcrAll() {
@@ -4320,7 +4355,7 @@ async function confirmWlOcr() {
       try {
         await api("/api/watchlist", { method: "POST", body: JSON.stringify({ fund_code: r.code, fund_name: r.name, category: target }) });
         r.done = true; r.checked = false; r.error = ""; okN++;
-      } catch (e) { r.error = e.message; failN++; }
+      } catch (e) { r.error = friendlyError(e); failN++; }
     }
     renderWlOcrRows();
     if (okN > 0) await loadEstimates();
@@ -4499,7 +4534,7 @@ $("cat-save-btn").onclick = async () => {
   } catch (e) {
     try { if (holdSrc) await loadHoldings(); else await loadEstimates(); } catch (_) {}
     openCatDrawer(catDrawerSource);  // rebuild draft from server truth, same page scope
-    err.textContent = "保存失败：" + e.message + "，已按服务器最新状态恢复，请重试";
+    err.textContent = "保存失败：" + friendlyError(e) + "，已按服务器最新状态恢复，请重试";
   } finally { btn.disabled = false; }
 };
 
@@ -4651,7 +4686,7 @@ document.querySelectorAll("#refresh-caps .chip").forEach(b => {
       await api("/api/settings", { method: "POST", body: JSON.stringify({ refresh_seconds: n }) });
       refreshSeconds = n;
       startAutoRefresh(); resetCountdown(); syncRefreshCaps(); setErr("");
-    } catch (e) { setErr(e.message); }
+    } catch (e) { setErr(friendlyError(e)); }
   };
 });
 // Account sub-pages (v2.1.0): the three edit entries open a secondary
@@ -4697,7 +4732,7 @@ $("change-password-btn").onclick = async () => {
     $("old-password").value = ""; $("new-password").value = ""; $("confirm-password").value = "";
     $("password-saved").textContent = "密码已修改";
     setErr("");
-  } catch (e) { setErr(e.message); }
+  } catch (e) { setErr(friendlyError(e)); }
 };
 /* ---- feedback tickets: floating button > 问题反馈 ---- */
 function feedbackStatusBadge(s) {
@@ -4731,13 +4766,13 @@ async function loadMyFeedback() {
     const ts = d.tickets || [];
     list.innerHTML = ts.length ? ts.map(t => feedbackRowHtml(t, true)).join("") : '<div class="empty-state">还没有工单</div>';
     list.querySelectorAll("[data-fb-close]").forEach(b => { b.onclick = () => closeMyFeedback(+b.dataset.fbClose); });
-  } catch (e) { list.innerHTML = '<div class="empty-state">' + esc(e.message) + '</div>'; }
+  } catch (e) { list.innerHTML = '<div class="empty-state">' + esc(friendlyError(e)) + '</div>'; }
 }
 async function closeMyFeedback(id) {
   const ok = await showConfirmModal({ title: "关闭工单", body: "关闭后工单不再处理，确定关闭 #" + id + " 吗？", confirmText: "关闭" });
   if (!ok) return;
   try { await api("/api/feedback/" + id + "/close", { method: "POST" }); showToast("工单已关闭"); loadMyFeedback(); }
-  catch (e) { setErr(e.message); }
+  catch (e) { setErr(friendlyError(e)); }
 }
 async function loadAdminFeedback() {
   if (!isAdmin) return;
@@ -4759,11 +4794,11 @@ async function loadAdminFeedback() {
         + (t.status === "pending" ? ' <button class="btn-secondary btn-sm" data-fb-processed="' + t.id + '">标为已处理</button>' : "") + '</div></div>';
     }).join("") : '<div class="empty-state">还没有工单</div>';
     list.querySelectorAll("[data-fb-processed]").forEach(b => { b.onclick = () => markFeedbackProcessed(+b.dataset.fbProcessed); });
-  } catch (e) { list.innerHTML = '<div class="empty-state">' + esc(e.message) + '</div>'; }
+  } catch (e) { list.innerHTML = '<div class="empty-state">' + esc(friendlyError(e)) + '</div>'; }
 }
 async function markFeedbackProcessed(id) {
   try { await api("/api/admin/feedback/" + id + "/processed", { method: "POST" }); showToast("已标为已处理"); loadAdminFeedback(); }
-  catch (e) { setErr(e.message); }
+  catch (e) { setErr(friendlyError(e)); }
 }
 $("feedback-submit-btn").onclick = async () => {
   const desc = $("feedback-desc").value.trim();
@@ -4783,7 +4818,7 @@ $("feedback-submit-btn").onclick = async () => {
     $("feedback-err").textContent = "";
     showToast("工单 #" + data.id + " 已提交");
     loadMyFeedback();
-  } catch (e) { $("feedback-err").textContent = e.message; }
+  } catch (e) { $("feedback-err").textContent = friendlyError(e); }
 };
 /* ---- feature red dots (2026-12-03, WeChat style) ---- */
 // Registry: feature key -> button/dot element ids. To badge a new
@@ -4928,7 +4963,7 @@ async function loadEstimates() {
   rb.disabled = true; rb.classList.add("spinning");
   try {
     const histP = loadHistory();  // parallel; never rejects
-    const data = await api("/api/estimates");
+    const data = await api("/api/estimates", { onRetry: () => setErr("加载失败，正在重试…") });
     checkAppVersion(data.version);
     window.estimateData = data;
     applyDataFlow(data.data_flow_ok);
@@ -4950,7 +4985,7 @@ async function loadEstimates() {
     setErr("");
     histP.then(() => { if (window.estimateData === data) { refreshSparklines(data); scheduleHistoryRefresh(); } });
     noteEstFreshness(data, viaCatchUp);
-  } catch (e) { if (String(e.message).includes("登录")) showAuth(); else setErr(e.message); }
+  } catch (e) { if (String(e.message).includes("登录")) showAuth(); else setErr(friendlyError(e, "网络异常，点刷新重试")); }
   finally { refreshing = false; rb.disabled = false; rb.classList.remove("spinning"); }
 }
 $("refresh-btn").onclick = loadEstimates;
