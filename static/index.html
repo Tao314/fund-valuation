@@ -2725,6 +2725,10 @@ function renderCachedEstimates() {
       if (data._cache_date !== prevTradingDay(todayStr())) return;
       data._stale_cache = true;
     }
+    // Same-day cache saved long ago (before lunch): recompute its
+    // age so the updating banner shows on the first paint instead
+    // of minutes-old numbers passing as live.
+    if (data._cache_ts) data.age_s = Math.max(0, Math.round((Date.now() - data._cache_ts) / 1000));
     window.estimateData = data;
     addedCodes = new Set(data.funds.map(f => f.fund_code));
     // Stale (yesterday) paint: numbers only, no curve — a restored
@@ -3026,13 +3030,16 @@ function detailExtRow(d) {
 // (earliest open to latest close), not the data extent.
 let historySeries = {};
 let historyLoaded = false; // today's /api/history/today has landed (or same-day cache restored)
+// Mirror of backend _SERIES_STALE_MAX: past this age a series must
+// not paint as live (returning user, warmer only covers actives).
+const HISTORY_STALE_MAX_MS = 120 * 1000;
 function historyCacheKey() { return "fv-history-" + myUsername; }
 function saveCachedHistory() {
   try {
     // Keyed by calendar date, not lastTradingDay(): before 09:30 the
     // latter is yesterday, which restored yesterday's curve as today's.
     localStorage.setItem(historyCacheKey(),
-      JSON.stringify({ date: todayStr(), series: historySeries }));
+      JSON.stringify({ date: todayStr(), saved_at: Date.now(), series: historySeries }));
   } catch { /* quota/private mode */ }
 }
 function loadCachedHistory() {
@@ -3042,17 +3049,42 @@ function loadCachedHistory() {
     const raw = localStorage.getItem(historyCacheKey());
     if (!raw) return;
     const data = JSON.parse(raw);
-    if (data && data.date === todayStr() &&
+    // Same-day is not fresh enough: a series saved before lunch
+    // would paint a curve ending at 13:00 under a 14:46 card.
+    // Only restore within the stale bound; older (or legacy
+    // entries without saved_at) leave the 曲线加载中 frame until
+    // /api/history/today lands.
+    if (data && data.date === todayStr() && data.saved_at &&
+        Date.now() - data.saved_at <= HISTORY_STALE_MAX_MS &&
         data.series && typeof data.series === "object") { historySeries = data.series; historyLoaded = true; }
   } catch { /* corrupted cache -> ignore, fresh load will replace it */ }
 }
+let histStaleTimer = null, histStaleTries = 0;
 async function loadHistory() {
   try {
     const data = await api("/api/history/today");
     if (data && data.series && typeof data.series === "object") {
-      historySeries = data.series;
-      historyLoaded = true;
-      saveCachedHistory();
+      if (data.stale || (data.age_s != null && data.age_s * 1000 > HISTORY_STALE_MAX_MS)) {
+        // Served stale-while-revalidate past the bound: drawing it
+        // would show a curve ending long ago. Keep the loading
+        // frame (or the previous fresh-enough series) and re-pull
+        // every 3s until the background refresh lands (bounded;
+        // the 60s poll takes over after that).
+        if (++histStaleTries <= 20) {
+          clearTimeout(histStaleTimer);
+          histStaleTimer = setTimeout(() => {
+            if (document.visibilityState !== "visible") return;
+            loadHistory().then(() => {
+              if (window.estimateData) refreshSparklines(window.estimateData);
+            });
+          }, 3000);
+        }
+      } else {
+        histStaleTries = 0;
+        historySeries = data.series;
+        historyLoaded = true;
+        saveCachedHistory();
+      }
     }
   } catch { /* sparkline is optional; keep previous series, never break cards */ }
   scheduleHistoryRefresh();
@@ -4543,7 +4575,18 @@ function renderFunds(data) {
   // fresh data clears it. renderFunds is the single funnel for both
   // the cached first paint and the live load, so the banner can never
   // get stuck on after the fresh payload lands.
-  $("stale-cache-banner").style.display = data._stale_cache ? "" : "none";
+  const banner = $("stale-cache-banner");
+  if (data._stale_cache) {
+    banner.textContent = "上一交易日缓存 · 更新中 — 显示为上一交易日数据，当日估值算出后自动替换";
+    banner.style.display = "";
+  } else if (data.stale || (data.age_s != null && data.age_s > 120)) {
+    // Same-day but minutes old (returning user): numbers paint for
+    // instant open, flagged as updating until the catch-up lands.
+    banner.textContent = "数据更新中 — 显示为数分钟前数据，最新估值算出后自动替换";
+    banner.style.display = "";
+  } else {
+    banner.style.display = "none";
+  }
   const funds = data.funds || [];
   buildGroups(data);
   renderCatBar(data);
@@ -4975,7 +5018,7 @@ async function loadEstimates() {
     addedCodes = new Set(funds.map(f => f.fund_code));
     $("empty-tip").style.display = funds.length ? "none" : "";
     if (!funds.length) $("empty-tip").textContent = "列表为空，点「添加自选」搜索添加基金。";
-    try { localStorage.setItem(estimatesCacheKey(), JSON.stringify({ ...data, _cache_date: todayStr() })); } catch { /* quota/private mode */ }
+    try { localStorage.setItem(estimatesCacheKey(), JSON.stringify({ ...data, _cache_date: todayStr(), _cache_ts: Date.now() })); } catch { /* quota/private mode */ }
     // Cards first: the curve request is heavier and must no longer
     // block the first paint — refreshSparklines() fills the curves in
     // when the history payload lands.

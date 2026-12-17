@@ -67,11 +67,15 @@ class TestStaleCacheBanner(unittest.TestCase):
         self.assertIn("if (!data._stale_cache) loadCachedHistory();", html)
 
     def test_banner_follows_fresh_data(self):
+        # Banner is driven in renderFunds (the single funnel for the
+        # cached paint and the live load): yesterday-cache copy for
+        # _stale_cache, 数据更新中 for same-day minutes-old paint,
+        # hidden once fresh data lands.
         html = _served_html()
-        self.assertIn(
-            '$("stale-cache-banner").style.display = '
-            'data._stale_cache ? "" : "none";',
-            html)
+        self.assertIn('const banner = $("stale-cache-banner");', html)
+        self.assertIn("if (data._stale_cache)", html)
+        self.assertIn("数据更新中", html)
+        self.assertIn('banner.style.display = "none";', html)
 
     def test_per_card_stale_label_kept(self):
         html = _served_html()

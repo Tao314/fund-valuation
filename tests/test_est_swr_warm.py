@@ -132,8 +132,11 @@ class SeriesSwrTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(app, "_refresh_series", slow_refresh):
             result = await asyncio.wait_for(
                 app.history_today(session="x"), timeout=5)
-        # Response shape unchanged (existing clients/tests rely on it).
-        self.assertEqual(result, {"series": stale})
+        # Served instantly, but flagged stale past _SERIES_STALE_MAX
+        # so the frontend does not paint the old line as live.
+        self.assertEqual(result["series"], stale)
+        self.assertTrue(result["stale"])
+        self.assertGreaterEqual(result["age_s"], 300)
         self.assertIn(self.UID, app._series_tasks)
 
 

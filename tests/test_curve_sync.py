@@ -87,7 +87,8 @@ class TestHistoryTodayStale(unittest.IsolatedAsyncioTestCase):
         await task  # recompute finished; cache now fresh
         app._series_tasks[self.UID] = task
         result = await app.history_today(session="x")
-        self.assertEqual(result, {"series": fresh})
+        self.assertEqual(result["series"], fresh)
+        self.assertFalse(result["stale"])
 
     async def test_moderately_stale_returns_immediately(self):
         stale = {"024481": [[1000, 1.0], [2000, 2.0]]}
@@ -100,7 +101,8 @@ class TestHistoryTodayStale(unittest.IsolatedAsyncioTestCase):
                 app.history_today(session="x"), timeout=5)
         finally:
             task.cancel()
-        self.assertEqual(result, {"series": stale})
+        self.assertEqual(result["series"], stale)
+        self.assertFalse(result["stale"])  # 70s: within the bound
 
 
 class TestSparklineOverride(unittest.TestCase):

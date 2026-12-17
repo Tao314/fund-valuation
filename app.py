@@ -8699,13 +8699,19 @@ async def estimates(session: Optional[str] = Cookie(default=None)):
         # flag, reusing the banner + per-card tag.
         return {**payload, "data_flow_ok": _data_flow_ok(),
                 "_stale_cache": age > _EST_MAX_AGE,
+                # Past _SERIES_STALE_MAX the paint is visibly old (user
+                # returning after a long absence): flag it so the
+                # frontend shows an updating banner instead of passing
+                # minutes-old numbers off as live. Numbers still paint
+                # instantly; the 3s catch-up replaces them.
+                "stale": age > _SERIES_STALE_MAX,
                 "age_s": int(age)}
     gen = _est_gen.get(uid, 0)
     payload = await _singleflight(f"est:{uid}", lambda: _compute_estimates(uid))
     if _est_gen.get(uid, 0) == gen:
         _est_cache[uid] = (time.time(), payload)
     return {**payload, "data_flow_ok": _data_flow_ok(), "_stale_cache": False,
-            "age_s": 0}
+            "stale": False, "age_s": 0}
 
 
 # Per-user cache of the computed curve series: a full recompute touches
@@ -9212,15 +9218,20 @@ async def history_today(session: Optional[str] = Cookie(default=None)):
             _series_tasks[uid] = asyncio.create_task(_refresh_series(uid))
         # Same stale-while-revalidate as /api/estimates: the cached
         # series is served immediately however old it is; the
-        # background refresh above lands within seconds and the
-        # estimates catch-up re-pull picks the fresh series up.
-        return {"series": series}
+        # background refresh above lands within seconds. age_s/stale
+        # tell the frontend how old the paint would be: past
+        # _SERIES_STALE_MAX (120s -- e.g. 89 minutes for a user
+        # returning after lunch, warmer only covers active users)
+        # it must not draw the old line as if live; it shows
+        # 曲线加载中 and re-pulls every 3s until the refresh lands.
+        return {"series": series, "age_s": int(age),
+                "stale": age > _SERIES_STALE_MAX}
     gen = _series_gen.get(uid, 0)
     series = await _singleflight(f"series:{uid}", lambda: _compute_series(uid))
     series = {c: (v if v is not None else []) for c, v in series.items()}
     if _series_gen.get(uid, 0) == gen:
         _series_cache[uid] = (time.time(), series)
-    return {"series": series}
+    return {"series": series, "age_s": 0, "stale": False}
 
 
 # ---------------------------------------------------------------- rankings
