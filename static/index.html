@@ -3026,8 +3026,9 @@ function detailExtRow(d) {
   if (d.est_change_pct_ext == null) return "";
   return `<div class="dt-ext"><span class="dt-label">${extLabel()}</span><span class="dt-val"><b>${d.est_nav_ext ?? "-"}</b> ${fmtPct(d.est_change_pct_ext)}</span></div>`;
 }
-// Intraday estimate sparkline: series from /api/history/today (backend computes
-// it from holdings' Eastmoney minute trends, downsampled to 5-min buckets).
+// Intraday estimate sparkline: series from /api/history/today (backend merges
+// the holdings' minute-trends base curve, rotation-refreshed every 10 min,
+// with the fund's own per-minute estimate points after the base tail).
 // X domain = the fund's full trading span across its holdings' markets
 // (earliest open to latest close), not the data extent.
 let historySeries = {};
@@ -3581,7 +3582,14 @@ function detailIntradaySvg(f) {
   const hasPts = Array.isArray(raw) && raw.length >= 2;
   const segs = sparkSegments(f);
   if (!hasPts && !segs) return "";
-  const pts = hasPts ? raw : [];
+  // Same口径 as the card sparkline (sparkGeom): copy the points and
+  // override the last one with the live estimate, so the detail
+  // curve ends exactly at the displayed估值 number even while the
+  // merged series is still catching up. Never mutate historySeries.
+  const pts = hasPts ? raw.map(p => [p[0], p[1]]) : [];
+  if (hasPts && f.est_change_pct != null) {
+    pts[pts.length - 1][1] = f.est_change_pct;
+  }
   const vals = pts.map(p => p[1]);
   const min = hasPts ? Math.min(...vals) : 0, max = hasPts ? Math.max(...vals) : 0;
   const bound = Math.max(Math.abs(min), Math.abs(max), 0.5);
@@ -3626,8 +3634,13 @@ function renderSector() {
     : "场内指数：暂无跟踪指数信息";
   $("dt-cat-line").textContent = d.same_cat_count != null
     ? "同类基金 " + d.same_cat_count + " 只" : "";
-  const f = (currentFunds || []).find(x => x.fund_code === d.fund_code);
-  if (!f) { $("dt-intraday").innerHTML = '<div class="muted">曲线加载中…</div>'; return; }
+  // A holdings-only fund is not in the watchlist estimates, but its
+  // merged series is in historySeries all the same: draw it from a
+  // pseudo-fund carrying the detail estimate (no holdings -> the
+  // axis falls back to the data span) instead of loading forever.
+  const f = (currentFunds || []).find(x => x.fund_code === d.fund_code)
+    || { fund_code: d.fund_code, fund_name: d.fund_name, holdings: [],
+         est_change_pct: d.est_change_pct, cn_closed: d.cn_closed };
   const svg = detailIntradaySvg(f);
   $("dt-intraday").innerHTML = svg || '<div class="muted">曲线加载中…</div>';
   const g = window._dtIntraday;

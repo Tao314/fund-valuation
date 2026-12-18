@@ -234,6 +234,13 @@ def init_db():
             ts INTEGER NOT NULL,
             est_change_pct REAL NOT NULL);
         CREATE INDEX IF NOT EXISTS idx_est_history ON est_history(fund_code, ts);
+        CREATE TABLE IF NOT EXISTS fund_minute_points(
+            fund_code TEXT NOT NULL,
+            ts INTEGER NOT NULL,
+            est_pct REAL NOT NULL,
+            PRIMARY KEY(fund_code, ts));
+        CREATE INDEX IF NOT EXISTS idx_fund_minute_points_ts
+            ON fund_minute_points(ts);
         CREATE TABLE IF NOT EXISTS stock_trends_cache(
             secid TEXT NOT NULL,
             date TEXT NOT NULL,
@@ -4785,16 +4792,24 @@ def quotes_stale() -> bool:
 # computed from holdings' minute closes (replaces snapshot recording,
 # v1.2.0). Verified 2026-11-20: data.preClose present; rows are
 # "YYYY-MM-DD HH:MM,open,close,high,low,vol,amount,avg" in Beijing time.
-TRENDS_TTL = 60             # seconds, DB cache for today's session (trading
-                            # window; 300 until 2026-12-15, then 120 for a
-                            # day: 120s TTL + 60s series cache + 60s page
-                            # poll stacked into a 2-4min curve lag, and an
-                            # empty early-morning series took minutes to
-                            # appear. 60s pairs with the 60s active-users-
-                            # only warm cycle: each cycle refetches only
-                            # active holdings (~60 secids through the
-                            # 4-wide Tencent semaphore, ~15s), curve data
-                            # is at most ~1min old)
+TRENDS_TTL = 600            # seconds, DB cache for today's session.
+                            # Base-curve mechanism (2026-12-18, Tristan):
+                            # the background rotation refreshes every
+                            # tracked holding's minute trends once per
+                            # 10 minutes (1/10 slice per minute tick,
+                            # see _trends_warm_once), and the recorder
+                            # stores a fund-level estimate point every
+                            # minute from the batch quotes
+                            # (fund_minute_points) to fill the tail
+                            # after the base curve's last point. Page
+                            # reads therefore serve the DB cache for
+                            # up to 10 minutes instead of refetching
+                            # one Tencent request per holding on open;
+                            # the merged series (base + own tail +
+                            # live final point) stays minute-fresh.
+_TRENDS_ROTATION_SLICES = 10   # one slice per tick -> full cycle 10min
+_TRENDS_ROTATION_TICK = 60     # seconds between rotation slices
+_FUND_MINUTE_POINT_KEEP_DAYS = 5  # own points kept ~5 days, then pruned
 TRENDS_TTL_OFF = 1800       # seconds, DB cache outside trading windows (v1.4.0)
 TRENDS_FAIL_BACKOFF = 120   # seconds, per-secid upstream failure backoff
                             # (900 in v1.4.0; with a realtime primary a
@@ -4831,19 +4846,20 @@ def _in_trading_window(now: Optional[datetime] = None) -> bool:
 
 
 def _trends_ttl(now: Optional[datetime] = None) -> int:
-    """Trends cache TTL: 60s in trading windows, 1800s outside."""
+    """Trends cache TTL: 600s in trading windows (the rotation cycle;
+    own minute points fill the tail), 1800s outside."""
     return TRENDS_TTL if _in_trading_window(now) else TRENDS_TTL_OFF
 
 
 def _warm_interval(now: Optional[datetime] = None) -> int:
-    """Trends warm-loop sleep: 60s in trading windows, 900s outside.
-
-    The 60s cadence matches TRENDS_TTL so an active user's holdings are
-    refreshed about as their cache rows expire; the warm scope is
-    active users only
-    (see _trends_warm_once), so the shorter cadence does not recreate
-    the all-users burst that got Tencent throttled."""
-    return 60 if _in_trading_window(now) else 900
+    """Trends rotation tick: 60s in trading windows (one 1/10 slice of
+    all tracked holdings per tick, so each secid is force-refreshed
+    about every 10 minutes = TRENDS_TTL), 900s outside. This replaces
+    the old active-users-only 60s warm: covering everyone every minute
+    burst Tencent into WAF throttling, while the slice rotation plus
+    per-minute own points keeps every fund's curve minute-fresh at a
+    bounded upstream rate (~1/10 of holdings per minute, 4-wide)."""
+    return _TRENDS_ROTATION_TICK if _in_trading_window(now) else 900
 TRENDS_REF = "https://quote.eastmoney.com/"
 # Eastmoney trends2 hosts tried in order (v1.4.4): push2his primary,
 # push2delay alternate (same API/format incl. preClose, verified
@@ -5236,7 +5252,8 @@ async def _fetch_yahoo_trends(secid: str, date_str: str) -> Optional[dict]:
     return {"pre_close": pre_close, "points": points}
 
 
-async def _fetch_stock_trends_once(secid: str, date_str: str) -> Optional[dict]:
+async def _fetch_stock_trends_once(secid: str, date_str: str,
+                                   force: bool = False) -> Optional[dict]:
     """Minute closes for one stock: {"pre_close": float|None,
     "points": [[ts, close], ...]}. DB-cached per (secid, date); today's
     rows refresh after TRENDS_TTL, past dates never refetch. Returns None
@@ -5261,13 +5278,19 @@ async def _fetch_stock_trends_once(secid: str, date_str: str) -> Optional[dict]:
     pre_close in qt[4]; Sina getKLineData scale=1 is realtime for
     A-shares but returns null for HK) is the primary, Eastmoney the
     backup, Yahoo last. US/JP/KR/TW keep Eastmoney -> Yahoo ->
-    Tencent (Tencent US minute data is a single placeholder row)."""
+    Tencent (Tencent US minute data is a single placeholder row).
+
+    force=True (rotation slice) bypasses the fresh-cache return so the
+    secid actually refetches on its 10-minute turn; the per-secid
+    failure backoff below still applies, so a throttled upstream is
+    never hammered by the rotation."""
     today_str = datetime.now(CN_TZ).strftime("%Y-%m-%d")
     with db() as conn:
         row = conn.execute(
             "SELECT payload, fetched_at FROM stock_trends_cache WHERE secid=? AND date=?",
             (secid, date_str)).fetchone()
-    if row and (date_str < today_str or time.time() - row["fetched_at"] < _trends_ttl()):
+    if row and not force and (date_str < today_str
+                              or time.time() - row["fetched_at"] < _trends_ttl()):
         return json.loads(row["payload"])
 
     def _fallback():
@@ -5360,17 +5383,21 @@ async def _fetch_stock_trends_once(secid: str, date_str: str) -> Optional[dict]:
 
 
 
-async def fetch_stock_trends(secid: str, date_str: str) -> Optional[dict]:
-    """Singleflight wrapper: concurrent page + warm requests for the
-    same (secid, date) share one upstream fetch instead of doubling
-    Tencent load (2026-12-15 throttling fix)."""
+async def fetch_stock_trends(secid: str, date_str: str,
+                             force: bool = False) -> Optional[dict]:
+    """Singleflight wrapper: concurrent page + rotation requests for
+    the same (secid, date) share one upstream fetch instead of doubling
+    Tencent load (2026-12-15 throttling fix). force is not part of the
+    key: a page read joining an in-flight rotation fetch (or vice
+    versa) gets the same upstream result either way."""
     return await _singleflight(
         f"trends:{secid}:{date_str}",
-        lambda: _fetch_stock_trends_once(secid, date_str))
+        lambda: _fetch_stock_trends_once(secid, date_str, force=force))
 
 async def fetch_holding_trends(code: str, market_map: Optional[dict], date_str: str,
                                name: Optional[str] = None,
-                               market: Optional[str] = None) -> Optional[dict]:
+                               market: Optional[str] = None,
+                               force: bool = False) -> Optional[dict]:
     """Trends for one holding, trying secid candidates in order; remembers
     the working prefix per ticker and backs off TRENDS_TTL after a total
     failure so a bad code doesn't hammer upstream on every page refresh.
@@ -5378,12 +5405,12 @@ async def fetch_holding_trends(code: str, market_map: Optional[dict], date_str: 
     API instead (see resolve_em_secid); holdings with a known market
     (overseas archive) build the secid directly from code + market."""
     c = (code or "").strip().upper()
-    if time.time() - _secid_fail_at.get(c, 0) < _trends_ttl():
+    if not force and time.time() - _secid_fail_at.get(c, 0) < _trends_ttl():
         return None
     async with _trends_sem:
         secid = _direct_em_secid(c, market)
         if secid:
-            tr = await fetch_stock_trends(secid, date_str)
+            tr = await fetch_stock_trends(secid, date_str, force=force)
             if tr and tr.get("points"):
                 return tr
             # Known market + exact code: never fall back to a name-prefix
@@ -5394,12 +5421,12 @@ async def fetch_holding_trends(code: str, market_map: Optional[dict], date_str: 
         if _em_want_types(c, market_map):
             secid = await resolve_em_secid(c, name, market_map)
             if secid:
-                tr = await fetch_stock_trends(secid, date_str)
+                tr = await fetch_stock_trends(secid, date_str, force=force)
                 if tr and tr.get("points"):
                     return tr
         else:
             for secid in _secid_candidates(c, market_map):
-                tr = await fetch_stock_trends(secid, date_str)
+                tr = await fetch_stock_trends(secid, date_str, force=force)
                 if tr and tr.get("points"):
                     _us_prefix_cache[c] = secid.split(".", 1)[0]
                     return tr
@@ -5808,32 +5835,64 @@ async def _quote_warm_once(now: Optional[datetime] = None):
     nothing and the current time is used for the morning catch-up."""
     global _morning_warm_done_day, _morning_warm_task
     now_cn = now or datetime.now(CN_TZ)
+    # Scope is every tracked fund (watchlist union holdings): a
+    # holdings-only fund's stocks must be in the batch quotes too, or
+    # its estimate / own minute point / curve tail can never be fresh.
+    tracked = _tracked_funds()
+    codes = [r["fund_code"] for r in tracked]
     with db() as conn:
-        codes = [r[0] for r in conn.execute(
-            "SELECT DISTINCT fund_code FROM user_funds").fetchall()]
         uids = [r[0] for r in conn.execute(
             "SELECT DISTINCT user_id FROM user_funds").fetchall()]
     syms = set()
     warm_uids = []
     morning_uids = []
+    minute_points = 0
     if codes:
-        holdings_by_code = {}
-        for code in codes:
+        per_fund = []
+        for r in tracked:
+            code = r["fund_code"]
             hold = await fetch_holdings(code)
-            holdings_by_code[code] = hold["holdings"]
             mmap = await fetch_stock_market_map(code)
-            for h in hold["holdings"]:
-                s = await holding_quote_symbol(h, mmap)
-                if s:
-                    syms.add(s)
+            fund_syms = [await holding_quote_symbol(h, mmap)
+                         for h in hold["holdings"]]
+            syms.update(s for s in fund_syms if s)
+            # Feeder funds: tracking-index quote rides the same batch
+            # (DB-cached index only -- no upstream resolve here), so
+            # their minute point is as fresh as a holdings fund's.
+            index_secid = None
+            if _is_feeder(r["fund_name"], hold["holdings"]):
+                idx = _fund_index_cached(code)
+                if idx:
+                    index_secid = idx["secid"]
+                    isym = _index_quote_symbol(index_secid)
+                    if isym:
+                        syms.add(isym)
+            per_fund.append({
+                "code": code, "name": r["fund_name"],
+                "holdings": hold["holdings"], "syms": fund_syms,
+                "source": hold.get("source"),
+                "report_date": hold.get("report_date"),
+                "index_secid": index_secid})
         syms.update(BOND_PROXY_SYMBOLS)  # bond-proxy ETF quotes
+        quotes = {}
         if syms:
             async with _quote_refresh_lock:
-                await _refresh_quotes(sorted(syms))
+                quotes = await _refresh_quotes(sorted(syms))
             _wstat("quote_warm", last_run=time.time(),
                    last_result=f"refreshed {len(syms)} symbols for {len(codes)} funds")
             print(f"[quote-warm] refreshed {len(syms)} symbols "
                   f"for {len(codes)} funds", flush=True)
+        # Own minute points: one fund-level estimate point per minute
+        # bucket, computed from the batch quotes just refreshed (the
+        # 40s cycle lands in every minute; the recorder dedupes by
+        # bucket). A recorder failure must never break quote warming.
+        try:
+            minute_points = await _record_fund_minute_points(
+                per_fund, quotes if isinstance(quotes, dict) else {},
+                now_cn=now_cn if now is not None
+                else datetime.now(CN_TZ))
+        except Exception as e:
+            print(f"[minute-points] record failed: {e!r}", flush=True)
         # Precompute per-user estimates payloads (quotes are hot
         # now) so the first page open after startup is served
         # from cache instead of computing synchronously. Only users
@@ -5869,10 +5928,11 @@ async def _quote_warm_once(now: Optional[datetime] = None):
                       f"{len(morning_uids)} users", flush=True)
     else:
         _wstat("quote_warm", last_run=time.time(),
-               last_result="no watchlist funds")
+               last_result="no tracked funds")
     return {"funds": len(codes), "symbols": len(syms), "users": len(uids),
             "active_users": len(warm_uids),
-            "morning_warm_users": len(morning_uids)}
+            "morning_warm_users": len(morning_uids),
+            "minute_points": minute_points}
 
 
 async def _quote_warm_loop():
@@ -6594,41 +6654,373 @@ def _prune_trends_cache():
         return cur.rowcount
 
 
-async def _trends_warm_once():
-    """One trends-warm cycle (extracted for benchmarking/testing).
+# ------------------------------------------------- base curve + own points
+# 2026-12-18 mechanism (Tristan): every tracked fund (watchlist union
+# holdings, all users) must open with a curve whose tail is minute-
+# fresh, without one Tencent request per holding on page open.
+#   base curve   holdings' minute trends, force-refreshed by the
+#                rotation below once per 10 minutes per secid;
+#   own points   fund-level estimate recorded every minute from the
+#                batch quotes (fund_minute_points, same SQLite),
+#                filling only the tail after the base curve's last
+#                point when /api/history/today merges the series.
+# A missed minute / restart gap is covered by the base curve; with no
+# own points the series behaves exactly as before this mechanism.
 
-    Scope is users active in the last 10 minutes (2026-12-15): warming
-    every user's ~302 funds / ~800 secids every cycle burst Tencent
-    into WAF throttling (~20% success, rest delayed Yahoo), and idle
-    users' curves are recomputed on demand anyway. Fresh installs
-    (no sessions yet) still warm everyone. Warm tasks run at most
-    4-wide (_trends_warm_sem) so background warming never queues
-    ahead of a page request for _trends_sem slots."""
+def _tracked_funds() -> list:
+    """[{fund_code, fund_name}] for every fund anyone watches or holds
+    (deduped across users). Name comes from a watchlist row when one
+    exists (holdings rows carry no name); holdings-only funds fall
+    back to the bare code, which still feeder-detects via empty
+    holdings. This is the scope of the trends rotation, the batch
+    quote warm and the minute-point recorder."""
+    with db() as conn:
+        names = {}
+        for r in conn.execute(
+                "SELECT fund_code, fund_name FROM user_funds").fetchall():
+            if r["fund_name"] and r["fund_name"] != r["fund_code"]:
+                names.setdefault(r["fund_code"], r["fund_name"])
+        codes = {r[0] for r in conn.execute(
+            "SELECT DISTINCT fund_code FROM user_funds").fetchall()}
+        codes |= {r[0] for r in conn.execute(
+            "SELECT DISTINCT fund_code FROM user_holdings").fetchall()}
+    return [{"fund_code": c, "fund_name": names.get(c, c)}
+            for c in sorted(codes)]
+
+
+def _index_quote_symbol(secid: Optional[str]) -> Optional[str]:
+    """Sina batch-quote symbol for a tracking-index secid, or None.
+
+    A-share indexes quote on Sina exactly like stocks (sh000300 /
+    sz399006, same field layout the A-share parser already handles),
+    so a feeder fund's minute estimate can ride the batch quotes
+    instead of a per-index trends request. CSI (2.), HK (116.) and
+    US (105-107) index secids have no verified Sina symbol here and
+    keep the trends-latest fallback."""
+    if not secid:
+        return None
+    prefix, _, code = secid.partition(".")
+    if prefix == "1" and re.fullmatch(r"\d{6}", code):
+        return "sh" + code
+    if prefix == "0" and re.fullmatch(r"\d{6}", code):
+        return "sz" + code
+    return None
+
+
+def _fund_index_cached(code: str) -> Optional[dict]:
+    """{index_name, secid} from fund_index_map only (never upstream):
+    the quote warm / recorder must not turn a cache miss into an F10
+    fetch; /api/estimates and the series compute resolve and cache it
+    through resolve_fund_index as before."""
+    try:
+        with db() as conn:
+            row = conn.execute(
+                "SELECT index_name, secid FROM fund_index_map "
+                "WHERE fund_code=?", (code,)).fetchone()
+    except Exception:
+        return None
+    if row and row["secid"]:
+        return {"index_name": row["index_name"], "secid": row["secid"]}
+    return None
+
+
+def _merge_own_points(base_pts: list, own_pts: list) -> list:
+    """Base curve + own minute points strictly after its last point.
+
+    The base (Tencent/Eastmoney/Yahoo trends) is authoritative where
+    it exists: own points at or before the base tail are dropped, so
+    a rotation refresh naturally supersedes the own tail it covers
+    and no timestamp is ever duplicated. With no base, the own
+    points are the curve (restart / rotation not caught up yet)."""
+    if not own_pts:
+        return list(base_pts or [])
+    if not base_pts:
+        return [list(p) for p in own_pts]
+    tail_ts = base_pts[-1][0]
+    return [list(p) for p in base_pts] + \
+        [list(p) for p in own_pts if p[0] > tail_ts]
+
+
+def _prune_fund_minute_points(now_ts: Optional[float] = None) -> int:
+    """Drop own minute points older than the keep window (~5 days:
+    covers a weekend-spanning QDII session window with margin)."""
+    cutoff = int((now_ts or time.time())
+                 - _FUND_MINUTE_POINT_KEEP_DAYS * 86400)
+    with db() as conn:
+        cur = conn.execute(
+            "DELETE FROM fund_minute_points WHERE ts < ?", (cutoff,))
+        return cur.rowcount
+
+
+# Regular-session segments for the markets the frontend session
+# mirror (_market_session) does not cover; A/HK/US reuse that mirror
+# so holiday / early-close handling stays single-sourced.
+_MINUTE_POINT_SESSIONS = {
+    "JP": ("Asia/Tokyo", ((540, 690), (750, 930))),
+    "KR": ("Asia/Seoul", ((540, 930),)),
+    "TW": ("Asia/Taipei", ((540, 810),)),
+}
+
+
+def _market_trading_now(market: str, now_cn: datetime) -> bool:
+    """True while `market` (A/HK/US/JP/KR/TW) is in regular session."""
+    if market in ("A", "HK", "US"):
+        return _market_session(market.lower(), now_cn) == "trading"
+    spec = _MINUTE_POINT_SESSIONS.get(market)
+    if not spec:
+        return False
+    local = now_cn.astimezone(ZoneInfo(spec[0]))
+    if local.weekday() >= 5:
+        return False
+    mins = local.hour * 60 + local.minute
+    return any(o <= mins < c for o, c in spec[1])
+
+
+def _holding_markets(holdings: list) -> set:
+    markets = set()
+    for h in holdings or []:
+        m = (h.get("market") or "").strip().upper()
+        markets.add(m if m in ("A", "HK", "US", "JP", "KR", "TW")
+                    else market_of_holding(h.get("code")))
+    return markets
+
+
+def _index_market(secid: Optional[str]) -> Optional[str]:
+    prefix = (secid or "").split(".", 1)[0]
+    return {"0": "A", "1": "A", "2": "A", "116": "HK",
+            "105": "US", "106": "US", "107": "US"}.get(prefix)
+
+
+_minute_point_last_ts = 0   # minute bucket already recorded
+
+
+async def _record_fund_minute_points(per_fund: list, quotes: dict,
+                                     now_cn: Optional[datetime] = None) -> int:
+    """Record one fund-level estimate point per tracked fund for the
+    current minute, from the batch quotes just refreshed.
+
+    per_fund entries: {code, name, holdings, syms, source,
+    report_date, index_secid} (built by _quote_warm_once). The value
+    is the card estimate at that minute -- same _live_est_pct +
+    TrueNAV 1.3 theme blend + beta calibration, same feeder-index /
+    bond-proxy branches, same pre-open / holiday / overseas-quality
+    guards -- so the own tail and the card number are one口径, and
+    the series final live point continues it seamlessly.
+
+    Only funds with a market in regular session record (A/HK/US via
+    the session mirror, JP/KR/TW via their segments; feeder funds by
+    their index market, bond funds by the A-share proxy). Inputs that
+    would need an upstream fetch on a cache miss (fund type, stock
+    position, beta, tracking index) are read from their DB caches
+    only: the recorder adds no upstream requests beyond the batch
+    quotes (theme bk changes reuse the 60s bk cache the estimates
+    path already keeps hot, and only during the CN session).
+    Returns the number of points written; one bucket per minute."""
+    global _minute_point_last_ts
+    now_cn = now_cn or datetime.now(CN_TZ)
+    minute_ts = int(now_cn.timestamp()) // 60 * 60
+    if minute_ts <= _minute_point_last_ts:
+        return 0
+    if not isinstance(quotes, dict):
+        quotes = {}
+    us_holiday_today = now_cn.astimezone(ET_TZ).date() in US_HOLIDAYS
+
+    # Fund types from cache first: a bond fund's holdings are bonds
+    # (no trading market of their own), so its session is the proxy
+    # ETF's A-share session -- the type decides that candidacy.
+    all_codes = [f["code"] for f in per_fund]
+    ftypes = {}
+    if all_codes:
+        marks0 = ",".join("?" * len(all_codes))
+        try:
+            with db() as conn:
+                ftypes = {r["fund_code"]: r["ftype"] for r in conn.execute(
+                    f"SELECT fund_code, ftype FROM fund_type_cache "
+                    f"WHERE fund_code IN ({marks0})", all_codes).fetchall()}
+        except Exception:
+            ftypes = {}
+    # Candidate filter first (cheap, no upstream): session + guards.
+    cands = []
+    for f in per_fund:
+        holdings = f.get("holdings") or []
+        coverage = sum(h.get("weight") or 0 for h in holdings)
+        feeder = coverage == 0 and _is_feeder(f.get("name"), holdings)
+        if feeder:
+            market = _index_market(f.get("index_secid"))
+            if not market or not _market_trading_now(market, now_cn):
+                continue
+            if market == "US" and us_holiday_today:
+                continue
+        elif holdings:
+            if _preopen_no_us(now_cn, holdings) or \
+                    _cn_closed_no_us(now_cn, holdings) or \
+                    _us_holiday_fund(now_cn.astimezone(ET_TZ), holdings):
+                continue
+            if not any(_market_trading_now(m, now_cn)
+                       for m in _holding_markets(holdings)):
+                # Bond fund: proxy-ETF (A-share) session decides.
+                if not ("债券" in (ftypes.get(f["code"]) or "")
+                        and _market_trading_now("A", now_cn)):
+                    continue
+        else:
+            continue    # no holdings, not a feeder: nothing to estimate
+        cands.append((f, coverage, feeder))
+    if not cands:
+        _minute_point_last_ts = minute_ts
+        return 0
+
+    codes = [f["code"] for f, _, _ in cands]
+    marks = ",".join("?" * len(codes))
+    with db() as conn:
+        spos = {r["fund_code"]: r["stock_pct"] for r in conn.execute(
+            f"SELECT fund_code, stock_pct FROM fund_stock_position "
+            f"WHERE fund_code IN ({marks})", codes).fetchall()}
+        betas = {r["fund_code"]: dict(r) for r in conn.execute(
+            f"SELECT * FROM fund_beta WHERE fund_code IN ({marks})",
+            codes).fetchall()}
+        main_themes = _stock_main_themes(
+            conn, sorted({h["code"] for f, _, _ in cands
+                          for h in (f.get("holdings") or [])
+                          if h.get("code")}))
+    # Theme blend only while the CN session can make bk is_today;
+    # overnight / JP-KR-only minutes keep the disclosed-average fill,
+    # exactly as _theme_blend_changes would return None then anyway.
+    theme_change = {}
+    mins = now_cn.hour * 60 + now_cn.minute
+    if _is_cn_trading_day(now_cn.date()) and mins >= 570:
+        theme_change = await _theme_blend_changes({
+            f["code"]: _fund_theme_weights(
+                f.get("holdings") or [], main_themes)[:3]
+            for f, _, _ in cands})
+
+    rows = []
+    for f, coverage, feeder in cands:
+        code, holdings, syms = f["code"], f.get("holdings") or [], \
+            f.get("syms") or []
+        ftype = ftypes.get(code) or ""
+        is_mrf = ftype == "香港互认基金" or code[:3] in ("968", "969")
+        est_pct = None
+        feeder_applied = bond_applied = False
+        if feeder:
+            sym = _index_quote_symbol(f.get("index_secid"))
+            q = quotes.get(sym) if sym else None
+            if q and q.get("change_pct") is not None:
+                est_pct, feeder_applied = q["change_pct"], True
+            else:
+                # No batch-quote symbol (CSI/HK/US index): latest
+                # cached trends point, DB only -- the rotation keeps
+                # it within one cycle, the point still lands.
+                tr = None
+                try:
+                    with db() as conn:
+                        row = conn.execute(
+                            "SELECT payload FROM stock_trends_cache "
+                            "WHERE secid=? AND date=?",
+                            (f.get("index_secid"),
+                             now_cn.strftime("%Y-%m-%d"))).fetchone()
+                    tr = json.loads(row["payload"]) if row else None
+                except Exception:
+                    tr = None
+                chg = _index_latest_chg(tr)
+                if chg is not None:
+                    est_pct, feeder_applied = chg, True
+        else:
+            est_pct, _ = _live_est_pct(
+                holdings, syms, quotes, spos.get(code),
+                theme_change=theme_change.get(code))
+            bond_chg = _bond_proxy_change(
+                _quoted_weight(holdings, syms, quotes), ftype, quotes)
+            if bond_chg is not None:
+                # Bond-proxy point only in the A session (the proxy
+                # ETF's market); a bond fund whose holdings somehow
+                # put it in another session records nothing then.
+                if not _market_trading_now("A", now_cn):
+                    continue
+                est_pct, bond_applied = bond_chg, True
+            if est_pct is not None and f.get("source") == "overseas" \
+                    and not bond_applied:
+                quoted_w = sum(
+                    h.get("weight") or 0
+                    for h, sym in zip(holdings, syms)
+                    if sym and sym in quotes)
+                ok, _reason = _overseas_estimate_ok(
+                    coverage, quoted_w, f.get("report_date"))
+                if not ok:
+                    est_pct = None
+            if est_pct is not None and not bond_applied and not is_mrf \
+                    and coverage > 0:
+                est_pct = _apply_beta(est_pct, betas.get(code))
+        if est_pct is None:
+            continue
+        rows.append((code, minute_ts, round(est_pct, 2)))
+    if rows:
+        with db() as conn:
+            conn.executemany(
+                "INSERT INTO fund_minute_points(fund_code, ts, est_pct) "
+                "VALUES(?,?,?) ON CONFLICT(fund_code, ts) DO UPDATE SET "
+                "est_pct=excluded.est_pct", rows)
+    _prune_fund_minute_points(now_cn.timestamp())
+    _minute_point_last_ts = minute_ts
+    return len(rows)
+
+
+def _own_minute_points(codes: list, start_ts: int) -> dict:
+    """{fund_code: [[ts, est_pct], ...]} own points since start_ts."""
+    out = {c: [] for c in codes}
+    if not codes:
+        return out
+    marks = ",".join("?" * len(codes))
+    try:
+        with db() as conn:
+            rows = conn.execute(
+                f"SELECT fund_code, ts, est_pct FROM fund_minute_points "
+                f"WHERE fund_code IN ({marks}) AND ts>=? ORDER BY ts",
+                (*codes, start_ts)).fetchall()
+    except Exception:
+        return out
+    for r in rows:
+        out[r["fund_code"]].append([r["ts"], r["est_pct"]])
+    return out
+
+
+_trends_rotation_cursor = 0   # next rotation slice index (mod slices)
+
+
+async def _trends_warm_once(now: Optional[datetime] = None):
+    """One trends-rotation tick (extracted for benchmarking/testing).
+
+    Scope is every tracked fund (watchlist union holdings, all
+    users): the pool is the deduped holding codes plus feeder
+    tracking-index and bond-proxy secids, sorted for a stable
+    stride. Each tick force-refreshes one strided 1/10 slice
+    (pool[cursor::10]) through the existing gates (_trends_warm_sem
+    4-wide, Tencent's own 4-wide semaphore + retry + breaker,
+    per-secid failure backoff), so every secid is refreshed about
+    every 10 minutes at a bounded rate -- roughly 100 requests per
+    minute at ~1000 holdings, never the all-at-once burst that got
+    Tencent WAF-throttled on 2026-12-15. This replaces the old
+    active-users-only warm: idle users' base curves stay fresh too,
+    and the per-minute own points fill each fund's tail between
+    rotation turns, so no page open waits on a trends fetch."""
+    global _trends_rotation_cursor
     _prune_trends_cache()
-    if not _in_trading_window():
+    now_cn = now or datetime.now(CN_TZ)
+    if not _in_trading_window(now_cn):
         # Outside any session (weekend/holiday/night gap): minute
         # trends can't move, so skip the whole upstream refresh; the
         # 900s off-window cadence still re-checks.
         _wstat("trends_warm", last_run=time.time(),
                last_result="outside trading window, skipped")
-        return {"funds": 0, "secids": 0, "skipped": True,
-                "active_users": 0}
-    active_uids, n_sessions = _active_uids()
-    with db() as conn:
-        if n_sessions and active_uids:
-            marks = ",".join("?" * len(active_uids))
-            rows = conn.execute(
-                "SELECT DISTINCT fund_code, fund_name FROM user_funds "
-                f"WHERE user_id IN ({marks})", active_uids).fetchall()
-        elif n_sessions:
-            rows = []      # sessions exist, nobody active: warm nothing
-        else:
-            rows = conn.execute(
-                "SELECT DISTINCT fund_code, fund_name FROM user_funds"
-            ).fetchall()
+        return {"funds": 0, "secids": 0, "total_secids": 0,
+                "skipped": True, "active_users": 0,
+                "slice": _trends_rotation_cursor % _TRENDS_ROTATION_SLICES}
+    rows = _tracked_funds()
+    active_uids, _n_sessions = _active_uids()
     n = 0
+    pool = []
+    slice_idx = _trends_rotation_cursor % _TRENDS_ROTATION_SLICES
     if rows:
-        date_str = datetime.now(CN_TZ).strftime("%Y-%m-%d")
+        date_str = now_cn.strftime("%Y-%m-%d")
         uniq = {}          # holding code -> (market map, name, market)
         feeder_codes = []
         for r in rows:
@@ -6639,53 +7031,62 @@ async def _trends_warm_once():
                     uniq.setdefault(h["code"], (mmap, h.get("name"), h.get("market")))
             if _is_feeder(r["fund_name"], hold["holdings"]):
                 feeder_codes.append(r["fund_code"])
-
-        async def _warm_holding(code, mmap, name, market):
-            async with _trends_warm_sem:
-                await asyncio.sleep(random.uniform(0, 0.3))
-                await fetch_holding_trends(code, mmap, date_str, name, market)
-
-        await asyncio.gather(*[
-            _warm_holding(c, m, nm, mk)
-            for c, (m, nm, mk) in uniq.items()])
-        n = len(uniq)
+        # Pool entries: ("holding", code, mmap, name, market) for
+        # stocks, ("secid", secid) for feeder indexes / bond proxies.
+        pool = [("holding", c, m, nm, mk)
+                for c, (m, nm, mk) in uniq.items()]
+        secids = {pr[0] for pr in BOND_PROXIES.values()} | \
+            {BOND_PROXY_DEFAULT[0]}
         for fc in feeder_codes:
             idx = await resolve_fund_index(fc)
             if idx and idx.get("secid"):
-                async with _trends_warm_sem, _trends_sem:
-                    await fetch_stock_trends(idx["secid"], date_str)
-                n += 1
-        # Bond-fund curve sources: every bond-proxy ETF's minute trends.
-        proxy_secids = {pr[0] for pr in BOND_PROXIES.values()} | {BOND_PROXY_DEFAULT[0]}
+                secids.add(idx["secid"])
+        pool += [("secid", secid) for secid in secids]
+        pool.sort(key=lambda e: (e[0], e[1]))
+        chunk = pool[slice_idx::_TRENDS_ROTATION_SLICES]
+        _trends_rotation_cursor += 1
 
-        async def _warm_proxy(secid):
-            async with _trends_warm_sem, _trends_sem:
-                await fetch_stock_trends(secid, date_str)
+        async def _warm_entry(entry):
+            async with _trends_warm_sem:
+                await asyncio.sleep(random.uniform(0, 0.3))
+                if entry[0] == "holding":
+                    _, code, mmap, name, market = entry
+                    await fetch_holding_trends(
+                        code, mmap, date_str, name, market, force=True)
+                else:
+                    async with _trends_sem:
+                        await fetch_stock_trends(
+                            entry[1], date_str, force=True)
 
-        await asyncio.gather(*[_warm_proxy(s) for s in sorted(proxy_secids)])
-        n += len(proxy_secids)
+        await asyncio.gather(*[_warm_entry(e) for e in chunk])
+        n = len(chunk)
         _wstat("trends_warm", last_run=time.time(),
-               last_result=(f"refreshed {n} secids for {len(rows)} funds "
-                            f"({len(active_uids)} active users)"))
-        print(f"[trends-warm] refreshed {n} secids "
-              f"for {len(rows)} funds ({len(active_uids)} active users)",
-              flush=True)
+               last_result=(f"rotation slice {slice_idx + 1}/"
+                            f"{_TRENDS_ROTATION_SLICES}: refreshed {n}/"
+                            f"{len(pool)} secids for {len(rows)} funds"))
+        print(f"[trends-warm] rotation slice {slice_idx + 1}/"
+              f"{_TRENDS_ROTATION_SLICES}: refreshed {n}/{len(pool)} "
+              f"secids for {len(rows)} funds", flush=True)
     else:
         _wstat("trends_warm", last_run=time.time(),
-               last_result="no active users" if n_sessions
-               else "no watchlist funds")
-    return {"funds": len(rows), "secids": n, "skipped": False,
-            "active_users": len(active_uids)}
+               last_result="no tracked funds")
+    return {"funds": len(rows), "secids": n, "total_secids": len(pool),
+            "skipped": False, "active_users": len(active_uids),
+            "slice": slice_idx}
+
 
 async def _trends_warm_loop():
-    """Keep stock_trends_cache hot: refresh minute trends for the union of
-    holding codes across all users' watchlists (plus feeder funds'
-    tracking-index secids), so the first /api/history/today call never
-    waits on Eastmoney. Runs beside the quote warmer; startup is never
-    blocked; errors are logged and skipped. Cycle: 60s in trading
-    windows (active users only, TRENDS_TTL is 60s), 900s outside."""
+    """Keep stock_trends_cache hot by rotation: one 1/10 slice of all
+    tracked holdings per minute tick (see _trends_warm_once), so the
+    base curve of every fund is at most ~10 minutes old and the own
+    minute points fill the tail. The sleep is net of the slice's own
+    duration, keeping the full cycle at ~10 minutes even when a slice
+    takes most of its tick; a slice that overruns simply starts the
+    next one sooner (concurrency gates still bound the rate).
+    Startup is never blocked; errors are logged and skipped."""
     await asyncio.sleep(10 + random.uniform(0, 10))
     while True:
+        started = time.time()
         try:
             await _trends_warm_once()
         except Exception as e:
@@ -6693,8 +7094,11 @@ async def _trends_warm_loop():
             _wstat("trends_warm", last_run=time.time(),
                    last_result=f"failed: {e!r}")
             print(f"[trends-warm] failed: {e!r}", flush=True)
-        _wstat("trends_warm", next_run=time.time() + _warm_interval())
-        await asyncio.sleep(_warm_interval())
+        interval = _warm_interval()
+        if _in_trading_window():
+            interval = max(5.0, interval - (time.time() - started))
+        _wstat("trends_warm", next_run=time.time() + interval)
+        await asyncio.sleep(interval)
 
 
 # ---------------------------------------------------------------- watchlist
@@ -7121,6 +7525,25 @@ async def _compute_estimates(uid):
     # Bond funds (no stock holdings) are estimated from a bond-ETF
     # proxy (see _bond_proxy_for); always fetch every proxy quote.
     all_symbols.extend(BOND_PROXY_SYMBOLS)
+    # Feeder funds: tracking-index symbols join the same batch so the
+    # card estimate is quote-fresh (same source as the recorder's
+    # feeder minute point and the curve final point), instead of
+    # waiting on the 10-minute trends rotation.
+    feeder_idx_by_code = {}
+    feeder_cands = [r["fund_code"] for r, _nav, hold, _syms, _sp in per_fund
+                    if sum(h["weight"] for h in hold["holdings"]) == 0
+                    and _is_feeder(r["fund_name"], hold["holdings"])]
+    if feeder_cands:
+        got = await asyncio.gather(
+            *[resolve_fund_index(c) for c in feeder_cands],
+            return_exceptions=True)
+        feeder_idx_by_code = {
+            c: (v if isinstance(v, dict) else None)
+            for c, v in zip(feeder_cands, got)}
+        for idx in feeder_idx_by_code.values():
+            isym = _index_quote_symbol(idx.get("secid")) if idx else None
+            if isym:
+                all_symbols.append(isym)
     quotes = await fetch_quotes(all_symbols)
     q_stale = quotes_stale()
     # Industries/sectors for the union of holding codes (A-share via F10,
@@ -7240,25 +7663,35 @@ async def _compute_estimates(uid):
         # meaningless 0.00%): use the tracking index's latest change.
         feeder_applied = False
         if coverage == 0 and _is_feeder(r["fund_name"], hold["holdings"]):
-            idx = await resolve_fund_index(r["fund_code"])
+            idx = feeder_idx_by_code.get(r["fund_code"])
             us_idx_holiday = (idx and idx.get("secid")
                               and idx["secid"].split(".", 1)[0] in ("105", "106", "107")
                               and today_et in US_HOLIDAYS)
             if idx and idx.get("secid") and not us_idx_holiday:
-                async with _trends_sem:
-                    tr = await fetch_stock_trends(
-                        idx["secid"], datetime.now(CN_TZ).strftime("%Y-%m-%d"))
-                chg = _index_latest_chg(tr)
+                isym = _index_quote_symbol(idx["secid"])
+                iq = quotes.get(isym) if isym else None
+                if iq and iq.get("change_pct") is not None:
+                    chg, feeder_quote_time = iq["change_pct"], \
+                        iq.get("quote_time")
+                else:
+                    async with _trends_sem:
+                        tr = await fetch_stock_trends(
+                            idx["secid"],
+                            datetime.now(CN_TZ).strftime("%Y-%m-%d"))
+                    chg = _index_latest_chg(tr)
+                    feeder_quote_time = (
+                        datetime.fromtimestamp(tr["points"][-1][0], CN_TZ)
+                        .strftime("%Y-%m-%d %H:%M")
+                        if chg is not None else None)
                 if chg is not None:
                     feeder_applied = True
-                    ts_last = tr["points"][-1][0]
                     est_pct = chg
                     coverage = 100.0
                     detail = [{"code": idx["secid"].split(".", 1)[1],
                                "name": idx["index_name"], "weight": 100.0,
                                "change_pct": round(chg, 2), "change_pct_ext": None}]
                     skipped = []
-                    quote_time = datetime.fromtimestamp(ts_last, CN_TZ).strftime("%Y-%m-%d %H:%M")
+                    quote_time = feeder_quote_time
         # Bond funds disclose no stock holdings: estimate from a bond-ETF
         # proxy chosen by subtype (see _bond_proxy_for), like other apps'
         # bond-index estimates. Money-market funds stay NAV-only (different semantics).
@@ -8923,11 +9356,28 @@ def _cn_closed_no_us(now_cn, holdings: list) -> bool:
     return not any(market_of_holding(h.get("code")) == "US" for h in holdings)
 
 
+def _series_window_start(now_cn: datetime) -> int:
+    """Epoch of the current session day's 00:00 (Asia/Shanghai): the
+    US session that opened the previous Beijing evening runs past
+    midnight, so before 09:30 (and on weekends) the session day is
+    the previous weekday — its A/HK segment and tonight's US points
+    then stay in one curve instead of being cut at midnight."""
+    day = now_cn.replace(hour=0, minute=0, second=0, microsecond=0)
+    if not (day.weekday() < 5 and now_cn.hour * 60 + now_cn.minute >= 570):
+        day -= timedelta(days=1)
+        while day.weekday() >= 5:
+            day -= timedelta(days=1)
+    return int(day.timestamp())
+
+
 async def _compute_series(uid):
-    """Intraday estimate curve per watchlisted fund for the current
-    session day, computed from holdings' Eastmoney minute trends and
-    downsampled to 5-minute buckets for the fund-card sparklines. Falls
-    back to the legacy est_history snapshots when trends yield nothing.
+    """Intraday estimate curve per fund the user watches or holds,
+    for the current session day: base curve from holdings' minute
+    trends (rotation-refreshed, DB-cached up to TRENDS_TTL),
+    downsampled to 5-minute buckets, merged with the fund's own
+    minute points after the base tail, plus the live final point.
+    Falls back to the legacy est_history snapshots only when neither
+    trends nor own points yield anything.
 
     Two passes: pass 1 computes holdings curves (sync) and collects
     which funds need a feeder-index / bond-proxy fetch; those fetches
@@ -8940,20 +9390,28 @@ async def _compute_series(uid):
     now_cn = datetime.now(CN_TZ)
     us_holiday_today = now_cn.astimezone(ET_TZ).date() in US_HOLIDAYS
     date_str = now_cn.strftime("%Y-%m-%d")  # trends cache key = fetch date
-    # Curve window starts at the session day's 00:00 (Asia/Shanghai): the
-    # US session that opened the previous Beijing evening runs past
-    # midnight, so before 09:30 (and on weekends) the session day is the
-    # previous weekday — its A/HK segment and tonight's US points then
-    # stay in one curve instead of being cut at midnight.
-    day = now_cn.replace(hour=0, minute=0, second=0, microsecond=0)
-    if not (day.weekday() < 5 and now_cn.hour * 60 + now_cn.minute >= 570):
-        day -= timedelta(days=1)
-        while day.weekday() >= 5:
-            day -= timedelta(days=1)
-    start_ts = int(day.timestamp())
+    start_ts = _series_window_start(now_cn)
     with db() as conn:
+        # Watchlist union holdings: a holdings-only fund gets its
+        # curve too (detail page / holdings view), name from any
+        # watchlist row when the user does not watch it themselves.
         fund_rows = conn.execute(
-            "SELECT fund_code, fund_name FROM user_funds WHERE user_id=?", (uid,)).fetchall()
+            "SELECT fund_code, fund_name FROM user_funds WHERE user_id=?",
+            (uid,)).fetchall()
+        held = [r[0] for r in conn.execute(
+            "SELECT DISTINCT fund_code FROM user_holdings WHERE user_id=?",
+            (uid,)).fetchall()]
+        seen = {r["fund_code"] for r in fund_rows}
+        extra = [c for c in held if c not in seen]
+        if extra:
+            marks = ",".join("?" * len(extra))
+            names = {r["fund_code"]: r["fund_name"] for r in conn.execute(
+                f"SELECT fund_code, fund_name FROM user_funds "
+                f"WHERE fund_code IN ({marks})", extra).fetchall()
+                if r["fund_name"] and r["fund_name"] != r["fund_code"]}
+            fund_rows = list(fund_rows) + [
+                {"fund_code": c, "fund_name": names.get(c, c)}
+                for c in extra]
 
     # Holdings per fund in parallel; market map disambiguates US secid
     # prefixes and bare KR local codes from A-share codes.
@@ -8991,12 +9449,6 @@ async def _compute_series(uid):
         return_exceptions=True)
     trends_by_code = {c: (None if isinstance(v, Exception) else v)
                       for c, v in zip(uniq.keys(), fetched)}
-    # Live quotes from the same 45s cache /api/estimates reads, for the
-    # final curve point (curve end == card estimate by construction).
-    all_symbols = [s for (_, _, _, _, syms, _) in per_fund for s in syms if s]
-    all_symbols.extend(BOND_PROXY_SYMBOLS)  # bond-proxy ETF quotes
-    quotes = await fetch_quotes(all_symbols)
-    now_ts = int(time.time())
 
     # Pass 1: holdings curves (sync) + which funds need a feeder/bond fetch.
     state = {}
@@ -9093,6 +9545,22 @@ async def _compute_series(uid):
         index_trends = {s: (None if isinstance(v, Exception) else v[1])
                         for s, v in zip(sorted(trend_secids), got)}
 
+    # Live quotes from the same cache /api/estimates reads, for the
+    # final curve point (curve end == card estimate by construction).
+    # Feeder tracking-index symbols join the same batch so the feeder
+    # final point is quote-fresh, not rotation-aged.
+    all_symbols = [s for (_, _, _, _, syms, _) in per_fund for s in syms if s]
+    all_symbols.extend(BOND_PROXY_SYMBOLS)  # bond-proxy ETF quotes
+    for secid in feeder_secid.values():
+        isym = _index_quote_symbol(secid)
+        if isym:
+            all_symbols.append(isym)
+    quotes = await fetch_quotes(all_symbols)
+    now_ts = int(time.time())
+    # Own minute points for the merge (one query for all funds).
+    own_by_code = _own_minute_points(
+        [code for code, *_ in per_fund], start_ts)
+
     # TrueNAV 1.3: theme norm change per fund, same top-3 holdings
     # weights as /api/estimates, so the final curve point blends the
     # residual exactly like the card.
@@ -9123,7 +9591,11 @@ async def _compute_series(uid):
                     pts = _index_curve(index_trends.get(feeder_secid[code]), start_ts)
                 if not pts and code in bond_proxy:
                     pts = _index_curve(index_trends.get(bond_proxy[code][0]), start_ts)
-            if not pts and not st["skip_fallback"]:
+            own = [] if st["skip_fallback"] else \
+                (own_by_code.get(code) or [])
+            if not pts and not own and not st["skip_fallback"]:
+                # Legacy fallback, only when neither the base curve
+                # nor own points exist (pre-mechanism behaviour).
                 with db() as conn:
                     rows = conn.execute(
                         "SELECT ts, est_change_pct FROM est_history WHERE fund_code=? AND ts>=? ORDER BY ts",
@@ -9132,7 +9604,7 @@ async def _compute_series(uid):
                 for ts, pct in rows:
                     buckets[(ts // 300) * 300] = pct
                 pts = [[ts, pct] for ts, pct in sorted(buckets.items())]
-            if pts:
+            if pts or own:
                 # Final point = live estimate from the same quotes/formula as
                 # /api/estimates (feeder funds: tracking index latest change).
                 feeder_tr = index_trends.get(feeder_secid[code]) if code in feeder_secid else None
@@ -9141,7 +9613,14 @@ async def _compute_series(uid):
                     holdings, syms, quotes, stock_position,
                     theme_change=_theme_change.get(code))
                 if coverage == 0 and _is_feeder(fund_name, holdings):
-                    chg = _index_latest_chg(feeder_tr)
+                    # Batch-quote index change first (minute-fresh,
+                    # same source as the recorder's feeder point),
+                    # trends latest as fallback.
+                    isym = _index_quote_symbol(feeder_secid.get(code))
+                    iq = quotes.get(isym) if isym else None
+                    chg = iq["change_pct"] if iq and \
+                        iq.get("change_pct") is not None else \
+                        _index_latest_chg(feeder_tr)
                     if chg is not None:
                         est_pct = chg
                 bond_final = False
@@ -9159,19 +9638,27 @@ async def _compute_series(uid):
                     # coverage == 0), keeping curve end == card value.
                     _ensure_beta(code)
                     est_pct = _apply_beta(est_pct, _beta_row(code))
+                # Same beta calibration on every base bucket, not just
+                # the final point: otherwise the mid-curve sits
+                # systematically below the card (raw 2.44% vs
+                # calibrated 4.11% in the reported case). Own points
+                # were recorded already calibrated, so calibration
+                # applies to the base only, before the merge.
+                if st["holdings_curve"] and coverage > 0 and pts:
+                    row = _beta_row(code)
+                    if row and row.get("alpha") is not None and \
+                            row.get("beta") is not None:
+                        pts = [[ts, round(_apply_beta(v, row), 2)]
+                               for ts, v in pts]
+                # Merge: base authoritative, own points only after
+                # its last point (strictly greater ts, no dupes);
+                # own-only when the base has not landed yet.
+                pts = _merge_own_points(pts or [], own)
                 val = round(est_pct, 2)
                 if now_ts > pts[-1][0]:
                     pts.append([now_ts, val])
                 else:
                     pts[-1] = [pts[-1][0], val]
-                # Same beta calibration on every bucket, not just the final
-                # point: otherwise the mid-curve sits systematically below
-                # the card (raw 2.44% vs calibrated 4.11% in the reported
-                # case) even when the series is fresh. The last point is
-                # the live estimate, already calibrated above, so
-                # _calibrate_curve leaves it alone.
-                if st["holdings_curve"] and coverage > 0:
-                    pts = _calibrate_curve(pts, _beta_row(code))
             series[code] = pts if pts else []
         except Exception as e:
             print(f"[history] curve failed for {code}: {e!r}")
@@ -9205,9 +9692,6 @@ async def _refresh_series(uid):
 async def history_today(session: Optional[str] = Cookie(default=None)):
     uid = current_user_id(session)
     hit = _series_cache.get(uid)
-    if hit is None:
-        await _await_refresh(_series_tasks, uid)
-        hit = _series_cache.get(uid)
     if hit is not None:
         computed_at, series = hit
         age = time.time() - computed_at
@@ -9220,19 +9704,48 @@ async def history_today(session: Optional[str] = Cookie(default=None)):
         # series is served immediately however old it is; the
         # background refresh above lands within seconds. age_s/stale
         # tell the frontend how old the paint is: past
-        # _SERIES_STALE_MAX (120s -- e.g. 89 minutes for a user
-        # returning after lunch, warmer only covers active users)
-        # the old line still paints immediately, marked 更新中 in
-        # the curve corner, and re-pulls every 3s until the fresh
-        # series lands and replaces it.
+        # _SERIES_STALE_MAX (120s) the old line still paints
+        # immediately, marked 更新中 in the curve corner, and
+        # re-pulls every 3s until the fresh series lands.
+        # Merge own minute points recorded since the cached series
+        # was computed, so the tail is minute-fresh on every poll
+        # even before the background recompute lands. Only funds
+        # with a painted curve merge: an empty series may be a
+        # terminal guard (pre-open / closed day) and must stay empty.
+        tails = [pts[-1][0] for pts in series.values()
+                 if isinstance(pts, list) and pts]
+        if tails:
+            own = _own_minute_points(
+                [c for c, pts in series.items() if pts], min(tails))
+            if any(own.values()):
+                series = {
+                    c: (_merge_own_points(pts, own.get(c) or [])
+                        if pts else pts)
+                    for c, pts in series.items()}
         return {"series": series, "age_s": int(age),
                 "stale": age > _SERIES_STALE_MAX}
-    gen = _series_gen.get(uid, 0)
-    series = await _singleflight(f"series:{uid}", lambda: _compute_series(uid))
-    series = {c: (v if v is not None else []) for c, v in series.items()}
-    if _series_gen.get(uid, 0) == gen:
-        _series_cache[uid] = (time.time(), series)
-    return {"series": series, "age_s": 0, "stale": False}
+    # Cold cache (restart / first open): never wait on an upstream
+    # trends fetch. The background rotation + recorder keep the DB
+    # warm, so return today's own minute points immediately (marked
+    # stale/更新中) and let the background recompute land the merged
+    # base+tail series seconds later; the frontend re-pulls on the
+    # stale flag. Own points are cut at today's 00:00 here (not the
+    # session-window start) so a pre-open / closed-day cold paint can
+    # never replay the previous session as today -- the merged
+    # recompute applies the full session guards.
+    if uid not in _series_tasks:
+        _series_tasks[uid] = asyncio.create_task(_refresh_series(uid))
+    now_cn = datetime.now(CN_TZ)
+    day_start = int(now_cn.replace(
+        hour=0, minute=0, second=0, microsecond=0).timestamp())
+    with db() as conn:
+        codes = [r[0] for r in conn.execute(
+            "SELECT fund_code FROM user_funds WHERE user_id=? "
+            "UNION SELECT fund_code FROM user_holdings WHERE user_id=?",
+            (uid, uid)).fetchall()]
+    series = _own_minute_points(codes, day_start)
+    return {"series": series, "age_s": _SERIES_STALE_MAX + 1,
+            "stale": True}
 
 
 # ---------------------------------------------------------------- rankings
@@ -12258,9 +12771,19 @@ async def _estimate_one(code: str, fund_name: str = "") -> dict:
             f"spos:{code}", lambda: fetch_stock_position(code))
     except Exception:
         stock_position = None
-    quotes = await fetch_quotes([s for s in syms if s] + list(BOND_PROXY_SYMBOLS))
-    q_stale = quotes_stale()
     coverage = sum(h["weight"] for h in hold["holdings"])
+    # Feeder: tracking-index symbol joins the batch quotes (same
+    # quote-fresh source as the card / recorder / curve final point).
+    feeder_idx = None
+    quote_syms = [s for s in syms if s] + list(BOND_PROXY_SYMBOLS)
+    if coverage == 0 and _is_feeder(fund_name, hold["holdings"]):
+        feeder_idx = await resolve_fund_index(code)
+        isym = _index_quote_symbol(
+            feeder_idx.get("secid")) if feeder_idx else None
+        if isym:
+            quote_syms.append(isym)
+    quotes = await fetch_quotes(quote_syms)
+    q_stale = quotes_stale()
     # TrueNAV 1.3 residual half-blend, same top-3 theme weights as the
     # card/curve paths.
     with db() as conn:
@@ -12308,15 +12831,21 @@ async def _estimate_one(code: str, fund_name: str = "") -> dict:
     cn_closed = _cn_closed_no_us(datetime.now(CN_TZ), hold["holdings"])
     feeder_applied = bond_applied = False
     if coverage == 0 and _is_feeder(fund_name, hold["holdings"]):
-        idx = await resolve_fund_index(code)
+        idx = feeder_idx
         us_idx_holiday = (idx and idx.get("secid")
                           and idx["secid"].split(".", 1)[0] in ("105", "106", "107")
                           and today_et in US_HOLIDAYS)
         if idx and idx.get("secid") and not us_idx_holiday:
-            async with _trends_sem:
-                tr = await fetch_stock_trends(
-                    idx["secid"], datetime.now(CN_TZ).strftime("%Y-%m-%d"))
-            chg = _index_latest_chg(tr)
+            isym = _index_quote_symbol(idx["secid"])
+            iq = quotes.get(isym) if isym else None
+            if iq and iq.get("change_pct") is not None:
+                chg = iq["change_pct"]
+            else:
+                async with _trends_sem:
+                    tr = await fetch_stock_trends(
+                        idx["secid"],
+                        datetime.now(CN_TZ).strftime("%Y-%m-%d"))
+                chg = _index_latest_chg(tr)
             if chg is not None:
                 feeder_applied, est_pct, coverage = True, chg, 100.0
     bond_chg = _bond_proxy_change(

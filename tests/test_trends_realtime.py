@@ -152,15 +152,18 @@ class TestTrendsSourceOrder(unittest.TestCase):
         self.assertEqual(out["pre_close"], 127.53)
         self.assertFalse(any("ifzq" in u for u in calls))
 
-    def test_trends_ttl_60_in_trading_window(self):
-        # 60s TTL + 60s active-only warm: 120s TTL stacked with the
-        # series cache and page poll into a 2-4min curve lag
-        # (2026-12-16); active holdings (~60 secids) refetching each
-        # warm cycle through the 4-wide Tencent semaphore is bounded.
-        self.assertEqual(app.TRENDS_TTL, 60)
-        self.assertEqual(app._trends_ttl(cn(2026, 12, 15, 10, 0)), 60)
-        self.assertLessEqual(app._warm_interval(cn(2026, 12, 15, 10, 0)),
-                             app.TRENDS_TTL)
+    def test_trends_ttl_is_rotation_cycle(self):
+        # 2026-12-18 mechanism: base trends refresh by 10-minute
+        # rotation (1/10 slice per 60s tick) and own minute points
+        # fill the tail, so the DB cache TTL is the rotation cycle
+        # itself -- page reads never refetch per holding on open.
+        self.assertEqual(app.TRENDS_TTL, 600)
+        self.assertEqual(app._trends_ttl(cn(2026, 12, 15, 10, 0)), 600)
+        self.assertEqual(app._warm_interval(cn(2026, 12, 15, 10, 0)), 60)
+        self.assertEqual(
+            app._warm_interval(cn(2026, 12, 15, 10, 0))
+            * app._TRENDS_ROTATION_SLICES,
+            app.TRENDS_TTL)
         self.assertEqual(app._trends_ttl(cn(2026, 12, 13, 10, 0)),
                          app.TRENDS_TTL_OFF)  # Sunday
 
@@ -322,12 +325,17 @@ class TestTencentRateLimitRetry(unittest.TestCase):
         self.assertEqual(a, b)
 
 
-class TestTrendsWarmActiveOnly(unittest.TestCase):
-    def test_warm_only_active_users_funds(self):
+class TestTrendsRotationScope(unittest.TestCase):
+    def test_rotation_covers_all_tracked_funds_in_slices(self):
+        # 2026-12-18: the active-users-only warm is replaced by a
+        # 10-minute rotation over every tracked fund (watchlist union
+        # holdings, idle users included). One tick force-refreshes
+        # one strided 1/10 slice; ten ticks cover the whole pool.
         now = datetime.now(timezone.utc)
         with app.db() as conn:
             conn.execute("DELETE FROM sessions")
             conn.execute("DELETE FROM user_funds")
+            conn.execute("DELETE FROM user_holdings")
             conn.execute("DELETE FROM users")
             for uid in (1, 2):
                 conn.execute(
@@ -338,6 +346,12 @@ class TestTrendsWarmActiveOnly(unittest.TestCase):
                     "INSERT INTO user_funds(user_id, fund_code, fund_name,"
                     " sort_order, created_at) VALUES(?,?,?,?,?)",
                     (uid, f"00000{uid}", f"fund{uid}", 0, "2026-01-01"))
+            # Holdings-only fund (nobody watches it): still tracked.
+            conn.execute(
+                "INSERT INTO user_holdings(user_id, fund_code, buy_date,"
+                " shares, cost_amount, created_at, updated_at)"
+                " VALUES(2,'000003','2026-01-01','100','100',"
+                "'2026-01-01','2026-01-01')")
             conn.execute(
                 "INSERT INTO sessions(token, user_id, created_at,"
                 " last_seen_at) VALUES('ta',1,'2026-01-01',?)",
@@ -348,22 +362,29 @@ class TestTrendsWarmActiveOnly(unittest.TestCase):
                 ((now - timedelta(hours=2)).isoformat(),))
 
         warmed = []
+        stock_warmed = []
+        holding_by_fund = {"000001": "600519", "000002": "000001",
+                           "000003": "000002"}
 
         async def fake_holdings(code):
             return {"holdings": [{
-                "code": "600519" if code == "000001" else "000001",
+                "code": holding_by_fund[code],
                 "weight": 10.0, "name": "x", "market": None}]}
 
         async def fake_mmap(code):
             return {}
 
-        async def fake_holding_trends(code, mmap, date_str, name, market):
-            warmed.append(code)
+        async def fake_holding_trends(code, mmap, date_str, name, market,
+                                      force=False):
+            warmed.append((code, force))
             return {"pre_close": 1.0, "points": [[1, 1.0]]}
 
-        async def fake_stock_trends(secid, date_str):
+        async def fake_stock_trends(secid, date_str, force=False):
+            stock_warmed.append((secid, force))
             return {"pre_close": 1.0, "points": [[1, 1.0]]}
 
+        saved_cursor = app._trends_rotation_cursor
+        app._trends_rotation_cursor = 0
         try:
             with patch.object(app, "_in_trading_window",
                               lambda now=None: True), \
@@ -374,16 +395,29 @@ class TestTrendsWarmActiveOnly(unittest.TestCase):
                     patch.object(app, "fetch_stock_trends",
                                  fake_stock_trends), \
                     contextlib.redirect_stdout(io.StringIO()):
-                out = asyncio.run(app._trends_warm_once())
+                outs = [asyncio.run(app._trends_warm_once())
+                        for _ in range(app._TRENDS_ROTATION_SLICES)]
         finally:
+            app._trends_rotation_cursor = saved_cursor
             with app.db() as conn:
                 conn.execute("DELETE FROM sessions")
                 conn.execute("DELETE FROM user_funds")
+                conn.execute("DELETE FROM user_holdings")
                 conn.execute("DELETE FROM users")
-        self.assertEqual(warmed, ["600519"])  # active user's holding only
-        self.assertEqual(out["funds"], 1)
-        self.assertEqual(out["active_users"], 1)
-        self.assertFalse(out["skipped"])
+        # Every tick: all 3 tracked funds in scope (idle + holdings-
+        # only included), exactly one slice refreshed.
+        for out in outs:
+            self.assertEqual(out["funds"], 3)
+            self.assertFalse(out["skipped"])
+            self.assertLessEqual(out["secids"], out["total_secids"])
+        self.assertEqual([o["slice"] for o in outs], list(range(10)))
+        # Ten ticks cover each holding exactly once, always forced.
+        self.assertEqual(sorted(c for c, _f in warmed),
+                         ["000001", "000002", "600519"])
+        self.assertTrue(all(f for _c, f in warmed))
+        # Bond-proxy secids ride the same rotation, also forced.
+        self.assertTrue(stock_warmed)
+        self.assertTrue(all(f for _s, f in stock_warmed))
 
 
 if __name__ == "__main__":
