@@ -1,9 +1,12 @@
-"""Stale first paint: a user returning after a long absence (warmer
-only covers active users) must not see an 89-minute-old curve/numbers
-painted as live. /api/history/today and /api/estimates flag age past
-_SERIES_STALE_MAX (120s); the frontend then keeps the loading frame /
-shows the updating banner and re-pulls every 3s. Instant open is
-preserved: responses never wait on the recompute.
+"""Stale first paint, experience first: a user returning after a long
+absence (warmer only covers active users) sees the old curve/numbers
+immediately — never a 曲线加载中 frame while an old curve exists.
+/api/history/today and /api/estimates flag age past _SERIES_STALE_MAX
+(120s); the frontend paints the stale series (local cache included)
+with a small 更新中 corner mark on the curve, keeps the estimates
+updating banner, and re-pulls every 3s until the fresh series lands
+and replaces it. Instant open is preserved: responses never wait on
+the recompute.
 """
 import time
 import unittest
@@ -82,15 +85,34 @@ class FrontendStalePaintTests(unittest.TestCase):
     def setUpClass(cls):
         cls.html = (REPO_ROOT / "static" / "index.html").read_text()
 
-    def test_stale_series_not_adopted_and_repulled(self):
+    def test_stale_series_painted_marked_and_repulled(self):
         self.assertIn("HISTORY_STALE_MAX_MS = 120 * 1000", self.html)
         self.assertIn("data.stale", self.html)
         self.assertIn("histStaleTries", self.html)
+        # Adopted immediately, stale or not — the 120s bound only
+        # drives the corner mark + background re-pull, never painting.
+        start = self.html.index("async function loadHistory()")
+        body = self.html[start:self.html.index(
+            "function scheduleHistoryRefresh()", start)]
+        self.assertIn("historySeries = data.series;", body)
+        self.assertIn("keepCurrent", body)  # empty never wipes old curve
+        self.assertIn("historyUpdating = stale;", body)
+        self.assertLess(body.index("historySeries = data.series;"),
+                        body.index("++histStaleTries"))
+        # Corner mark on the painted old curve, not a loading frame.
+        self.assertIn('<span class="sp-updating">更新中</span>', self.html)
+        self.assertIn(".sp-updating", self.html)
+        self.assertIn("hasPts ? (historyUpdating ?", self.html)
 
-    def test_localstorage_history_age_gated(self):
+    def test_localstorage_history_paints_at_any_age(self):
         self.assertIn("saved_at: Date.now()", self.html)
-        self.assertIn("Date.now() - data.saved_at <= HISTORY_STALE_MAX_MS",
+        # Same-day cache restores regardless of age; age past the
+        # bound (or legacy no saved_at) only sets the updating mark.
+        self.assertNotIn(
+            "Date.now() - data.saved_at <= HISTORY_STALE_MAX_MS", self.html)
+        self.assertIn("Date.now() - data.saved_at > HISTORY_STALE_MAX_MS",
                       self.html)
+        self.assertIn("data.date === todayStr()", self.html)
 
     def test_estimates_updating_banner_and_cache_age(self):
         self.assertIn("数据更新中", self.html)

@@ -124,6 +124,7 @@ const src = ["fmtHM", "fmtDiff", "marketOfHolding", "tzWallEpoch", "sparkSegment
 const _ms = html.indexOf("const MARKET_SESSIONS = {");
 eval(src + "\\n" + html.slice(_ms, html.indexOf("\\n};", _ms) + 3));
 global.lastTradingDay = () => "2026-11-26";
+global.historyUpdating = false;
 function render(pts, code) {
   global.historySeries = { [code]: pts };
   return sparklineHtml({ fund_code: code, holdings: [{code: "600000"}], est_change_pct: null }, false, false);
@@ -134,6 +135,8 @@ const cases = {
   asymmetric: render([[t0, -0.40], [t1, 1.86]], "B"),
   flat: render([[t0, 0.10], [t1, -0.10]], "C"),
 };
+global.historyUpdating = true;  // old curve painted, fresh pull in flight
+cases.updating = render([[t0, -1.20], [t1, 1.86], [t2, 0.50]], "A");
 console.log(JSON.stringify(cases));
 """
 
@@ -156,6 +159,13 @@ console.log(JSON.stringify(cases));
             self.assertIn("-1.86%", h, name)
             self.assertIn("0.00%", h, name)
             self.assertIn('y1="40.00"', h, name)  # zero line at the centre
+        # Old curve paints with the 更新中 corner mark, no loading
+        # frame; a fresh curve carries no mark.
+        self.assertIn('<span class="sp-updating">更新中</span>',
+                      cases["updating"])
+        self.assertIn("<polyline", cases["updating"])
+        self.assertNotIn("曲线加载中", cases["updating"])
+        self.assertNotIn("sp-updating", cases["reported"])
         flat = cases["flat"]
         self.assertIn("+0.50%", flat)
         self.assertIn("-0.50%", flat)

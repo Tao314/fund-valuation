@@ -9219,11 +9219,12 @@ async def history_today(session: Optional[str] = Cookie(default=None)):
         # Same stale-while-revalidate as /api/estimates: the cached
         # series is served immediately however old it is; the
         # background refresh above lands within seconds. age_s/stale
-        # tell the frontend how old the paint would be: past
+        # tell the frontend how old the paint is: past
         # _SERIES_STALE_MAX (120s -- e.g. 89 minutes for a user
         # returning after lunch, warmer only covers active users)
-        # it must not draw the old line as if live; it shows
-        # 曲线加载中 and re-pulls every 3s until the refresh lands.
+        # the old line still paints immediately, marked 更新中 in
+        # the curve corner, and re-pulls every 3s until the fresh
+        # series lands and replaces it.
         return {"series": series, "age_s": int(age),
                 "stale": age > _SERIES_STALE_MAX}
     gen = _series_gen.get(uid, 0)
