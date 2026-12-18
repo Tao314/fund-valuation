@@ -393,7 +393,7 @@ class TestTrendsRotationScope(unittest.TestCase):
             warmed.append((code, force))
             return {"pre_close": 1.0, "points": [[1, 1.0]]}
 
-        async def fake_stock_trends(secid, date_str, force=False):
+        async def fake_stock_trends(secid, date_str, force=False, **kw):
             stock_warmed.append((secid, force))
             return {"pre_close": 1.0, "points": [[1, 1.0]]}
 

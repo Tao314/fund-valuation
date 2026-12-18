@@ -75,7 +75,7 @@ class _MockTrends:
     def __enter__(self):
         self._saved = app.fetch_holding_trends
 
-        async def fake_trends(code, mmap, date_str, name=None, market=None):
+        async def fake_trends(code, mmap, date_str, name=None, market=None, **kw):
             return self.trends.get(code)
 
         app.fetch_holding_trends = fake_trends
@@ -102,7 +102,7 @@ class _MockFeeder:
         async def fake_idx(code):
             return {"index_name": "测试指数", "secid": self.secid}
 
-        async def fake_trends(secid, date_str):
+        async def fake_trends(secid, date_str, **kw):
             return {"pre_close": 100.0,
                     "points": [[ts, 100.0 + self.chg_pct]]}
 

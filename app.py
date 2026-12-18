@@ -5071,7 +5071,8 @@ async def _fetch_yahoo_trends(secid: str, date_str: str) -> Optional[dict]:
 
 
 async def _fetch_stock_trends_once(secid: str, date_str: str,
-                                   force: bool = False) -> Optional[dict]:
+                                   force: bool = False,
+                                   stale_ok: bool = False) -> Optional[dict]:
     """Minute closes for one stock: {"pre_close": float|None,
     "points": [[ts, close], ...]}. DB-cached per (secid, date); today's
     rows refresh after TRENDS_TTL, past dates never refetch. Returns None
@@ -5101,13 +5102,21 @@ async def _fetch_stock_trends_once(secid: str, date_str: str,
     force=True (rotation slice) bypasses the fresh-cache return so the
     secid actually refetches on its 10-minute turn; the per-secid
     failure backoff below still applies, so a throttled upstream is
-    never hammered by the rotation."""
+    never hammered by the rotation.
+
+    stale_ok=True (series compute): a same-date DB row is served
+    however old it is, with no upstream fetch -- the rotation owns
+    refreshing, and a cold _series_cache after restart must rebuild
+    the full-day base curve from DB in seconds instead of refetching
+    every holding through the per-source budget (2026-12-18: curves
+    showed only the own-points afternoon tail for minutes). Only a
+    missing row still fetches upstream."""
     today_str = datetime.now(CN_TZ).strftime("%Y-%m-%d")
     with db() as conn:
         row = conn.execute(
             "SELECT payload, fetched_at FROM stock_trends_cache WHERE secid=? AND date=?",
             (secid, date_str)).fetchone()
-    if row and not force and (date_str < today_str
+    if row and not force and (stale_ok or date_str < today_str
                               or time.time() - row["fetched_at"] < _trends_ttl()):
         return json.loads(row["payload"])
 
@@ -5205,7 +5214,8 @@ async def _fetch_stock_trends_once(secid: str, date_str: str,
 
 
 async def fetch_stock_trends(secid: str, date_str: str,
-                             force: bool = False) -> Optional[dict]:
+                             force: bool = False,
+                             stale_ok: bool = False) -> Optional[dict]:
     """Singleflight wrapper: concurrent page + rotation requests for
     the same (secid, date) share one upstream fetch instead of doubling
     Tencent load (2026-12-15 throttling fix). force is not part of the
@@ -5213,12 +5223,14 @@ async def fetch_stock_trends(secid: str, date_str: str,
     versa) gets the same upstream result either way."""
     return await _singleflight(
         f"trends:{secid}:{date_str}",
-        lambda: _fetch_stock_trends_once(secid, date_str, force=force))
+        lambda: _fetch_stock_trends_once(secid, date_str, force=force,
+                                         stale_ok=stale_ok))
 
 async def fetch_holding_trends(code: str, market_map: Optional[dict], date_str: str,
                                name: Optional[str] = None,
                                market: Optional[str] = None,
-                               force: bool = False) -> Optional[dict]:
+                               force: bool = False,
+                               stale_ok: bool = False) -> Optional[dict]:
     """Trends for one holding, trying secid candidates in order; remembers
     the working prefix per ticker and backs off TRENDS_TTL after a total
     failure so a bad code doesn't hammer upstream on every page refresh.
@@ -5226,12 +5238,13 @@ async def fetch_holding_trends(code: str, market_map: Optional[dict], date_str: 
     API instead (see resolve_em_secid); holdings with a known market
     (overseas archive) build the secid directly from code + market."""
     c = (code or "").strip().upper()
-    if not force and time.time() - _secid_fail_at.get(c, 0) < _trends_ttl():
+    if not force and not stale_ok and time.time() - _secid_fail_at.get(c, 0) < _trends_ttl():
         return None
     async with _trends_sem:
         secid = _direct_em_secid(c, market)
         if secid:
-            tr = await fetch_stock_trends(secid, date_str, force=force)
+            tr = await fetch_stock_trends(secid, date_str, force=force,
+                                          stale_ok=stale_ok)
             if tr and tr.get("points"):
                 return tr
             # Known market + exact code: never fall back to a name-prefix
@@ -5242,12 +5255,14 @@ async def fetch_holding_trends(code: str, market_map: Optional[dict], date_str: 
         if _em_want_types(c, market_map):
             secid = await resolve_em_secid(c, name, market_map)
             if secid:
-                tr = await fetch_stock_trends(secid, date_str, force=force)
+                tr = await fetch_stock_trends(secid, date_str, force=force,
+                                          stale_ok=stale_ok)
                 if tr and tr.get("points"):
                     return tr
         else:
             for secid in _secid_candidates(c, market_map):
-                tr = await fetch_stock_trends(secid, date_str, force=force)
+                tr = await fetch_stock_trends(secid, date_str, force=force,
+                                          stale_ok=stale_ok)
                 if tr and tr.get("points"):
                     _us_prefix_cache[c] = secid.split(".", 1)[0]
                     return tr
@@ -9279,7 +9294,7 @@ async def _compute_series(uid):
         for h in holdings:
             uniq.setdefault(h["code"], (mmap, h.get("name"), h.get("market")))
     fetched = await asyncio.gather(*[
-        fetch_holding_trends(c, mmap, date_str, n, mk)
+        fetch_holding_trends(c, mmap, date_str, n, mk, stale_ok=True)
         for c, (mmap, n, mk) in uniq.items()],
         return_exceptions=True)
     trends_by_code = {c: (None if isinstance(v, Exception) else v)
@@ -9350,7 +9365,8 @@ async def _compute_series(uid):
     # Pass 1c: batch the index-trend fetches (feeder secids + bond proxies).
     async def _fetch_tr(secid):
         async with _trends_sem:
-            return secid, await fetch_stock_trends(secid, date_str)
+            return secid, await fetch_stock_trends(secid, date_str,
+                                                   stale_ok=True)
 
     feeder_secid, bond_proxy = {}, {}
     trend_secids = set()

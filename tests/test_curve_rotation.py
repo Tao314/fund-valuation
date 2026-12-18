@@ -254,7 +254,7 @@ class _SeriesMocks:
             return 50.0
 
         async def fake_holding_trends(code, mmap, date_str, name=None,
-                                      market=None, force=False):
+                                      market=None, force=False, stale_ok=False):
             return trends
 
         async def fake_quotes(symbols):
@@ -452,6 +452,40 @@ class TestForceRefresh(unittest.IsolatedAsyncioTestCase):
                 "1.600519", today, force=True)
             self.assertEqual(out["points"], [[2000, 10.2]])
             self.assertEqual(calls, ["1.600519"])
+
+    async def test_stale_ok_serves_old_db_row_without_upstream(self):
+        # 2026-12-18 restart: series compute must rebuild the full-day
+        # base curve from DB however old the row is, never refetch
+        # every holding through the upstream budget.
+        _reset_points()
+        today = app.datetime.now(app.CN_TZ).strftime("%Y-%m-%d")
+        payload = {"pre_close": 10.0,
+                   "points": [[1000, 10.1], [2000, 10.2]]}
+        import json as _json
+        with app.db() as conn:
+            conn.execute(
+                "INSERT INTO stock_trends_cache VALUES('1.600519', ?,"
+                " ?, ?)", (today, _json.dumps(payload),
+                           time.time() - 3600))
+        calls = []
+
+        async def fake_tencent(secid, date_str):
+            calls.append(secid)
+            return {"pre_close": 10.0, "points": [[3000, 10.3]]}
+
+        app._trends_fail_until.clear()
+        app._secid_fail_at["600519"] = time.time()
+        try:
+            with patch.object(app, "_fetch_tencent_trends", fake_tencent):
+                out = await app.fetch_stock_trends(
+                    "1.600519", today, stale_ok=True)
+                self.assertEqual(out["points"], payload["points"])
+                out = await app.fetch_holding_trends(
+                    "600519", None, today, stale_ok=True)
+                self.assertEqual(out["points"], payload["points"])
+            self.assertEqual(calls, [])
+        finally:
+            app._secid_fail_at.pop("600519", None)
 
 
 class TestDetailFrontend(unittest.TestCase):

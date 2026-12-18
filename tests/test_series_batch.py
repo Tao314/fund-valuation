@@ -93,7 +93,7 @@ class TestComputeSeriesBatch(unittest.IsolatedAsyncioTestCase):
         async def fake_position(code):
             return 80.0 if code == "000001" else 0.0
 
-        async def fake_holding_trends(code, mmap, date_str, name):
+        async def fake_holding_trends(code, mmap, date_str, name, market=None, **kw):
             # Bond holdings have no minute trends (like the real feed).
             if code == "2600002":
                 return None
@@ -114,7 +114,7 @@ class TestComputeSeriesBatch(unittest.IsolatedAsyncioTestCase):
                 raise RuntimeError("index down")
             return {"secid": "1.000300", "index_name": "沪深300"}
 
-        async def fake_trends(secid, date_str):
+        async def fake_trends(secid, date_str, **kw):
             self._trend_calls.append(secid)
             return _pts()
 
