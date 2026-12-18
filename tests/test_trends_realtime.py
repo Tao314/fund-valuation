@@ -14,6 +14,7 @@ import asyncio
 import contextlib
 import io
 import json
+import os
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -26,6 +27,9 @@ _TMPDIR = None
 
 
 def setUpModule():
+    # 东财 trends2 兜底顺序测的是非静默期行为；push2 系静默
+    # （2026-12-18）本身见 test_upstream_registry。
+    os.environ["FUND_UPSTREAM_SILENCE_OFF"] = "1"
     global _TMPDIR
     _TMPDIR = tempfile.TemporaryDirectory()
     patch.object(app, "DB_PATH", Path(_TMPDIR.name) / "test.db").start()
@@ -33,6 +37,7 @@ def setUpModule():
 
 
 def tearDownModule():
+    os.environ.pop("FUND_UPSTREAM_SILENCE_OFF", None)
     patch.stopall()
     _TMPDIR.cleanup()
 
@@ -249,7 +254,8 @@ class TestTencentRateLimitRetry(unittest.TestCase):
 
         async def fake_get(url, **kw):
             calls.append(url)
-            raise RuntimeError("upstream suppressed: tencent circuit open")
+            raise app._upstream_reg.UpstreamSuppressed(
+                "tencent", "circuit open")
 
         with patch.object(app, "upstream_get", fake_get), \
                 patch.object(app, "_TENCENT_TRENDS_RETRY_BACKOFF", 0), \
@@ -260,29 +266,37 @@ class TestTencentRateLimitRetry(unittest.TestCase):
         self.assertEqual(len(calls), 1)
 
     def test_tencent_concurrency_capped_at_four(self):
+        # 并发上限在登记表 tencent 一行（4），由 upstream_get 统一放行；
+        # mock HTTP client 层才能测到真实 gate（mock upstream_get 会绕过）。
         today = _today()
         state = {"active": 0, "peak": 0}
+        app._upstream_manager.reset_for_tests()
 
-        async def fake_get(url, **kw):
-            code = url.split("code=", 1)[1]
-            state["active"] += 1
-            state["peak"] = max(state["peak"], state["active"])
-            await asyncio.sleep(0.05)
-            state["active"] -= 1
-            body = _tencent_body(code, today.replace("-", ""))
-            return FakeResp(text=body, content=body.encode())
+        class FakeClient:
+            async def get(self, url, headers=None, timeout=None):
+                code = url.split("code=", 1)[1]
+                state["active"] += 1
+                state["peak"] = max(state["peak"], state["active"])
+                await asyncio.sleep(0.05)
+                state["active"] -= 1
+                body = _tencent_body(code, today.replace("-", ""))
+                return FakeResp(text=body, content=body.encode())
 
         async def run_all():
             return await asyncio.gather(*[
                 app._fetch_tencent_trends(f"1.6005{i:02d}", today)
                 for i in range(12)])
 
-        with patch.object(app, "upstream_get", fake_get), \
-                contextlib.redirect_stdout(io.StringIO()):
-            outs = asyncio.run(run_all())
+        try:
+            with patch.object(app, "_http_client", lambda: FakeClient()), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                outs = asyncio.run(run_all())
+        finally:
+            app._upstream_manager.reset_for_tests()
         self.assertTrue(all(o and len(o["points"]) == 12 for o in outs))
         self.assertLessEqual(state["peak"], 4)
-        self.assertEqual(app._tencent_trends_sem._value, 4)
+        self.assertEqual(
+            app._upstream_reg.SPEC_BY_KEY["tencent"].concurrency, 4)
         self.assertEqual(app._trends_warm_sem._value, 4)
 
     def test_tencent_breaker_threshold_and_short_window(self):

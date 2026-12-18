@@ -896,6 +896,9 @@
         <h3>系统状态</h3>
         <div class="sub">各模块状态与顶部状态摘要同源，每 30 秒自动刷新；异常行带简短原因。</div>
         <div id="status-modules" style="margin-top:4px"><div class="muted">加载中…</div></div>
+        <h4>上游接口</h4>
+        <div class="sub">每个上游源统一登记管理：当前量/预算、健康、熔断/静默状态与最近失败原因；东财 push2 系静默 7 天后单发试探，通了低频接回。计数为进程内累计，重启清零（静默状态落库保留）。</div>
+        <div id="upstream-sources" style="margin-top:4px"><div class="muted">加载中…</div></div>
         <h4>持仓漂移监测</h4>
         <div class="sub">近 60 个净值日 TrueNAV 日涨幅与官方净值日涨幅的平均绝对偏差（β 回测 MAE，校准后优先）；超 1 个百分点标出。只读已存回测，不重新计算。</div>
         <div id="admin-drift-list" style="margin-top:4px"><div class="muted">加载中…</div></div>
@@ -2063,14 +2066,49 @@ async function loadDataSources() {
     const d = await api("/api/admin/data-sources");
     lastDataSources = d;
     renderModuleOverview();
+    renderUpstreamSources();
   } catch (e) { /* keep the last good cache; the overview keeps its prior rows */ }
+}
+/* ---- 上游接口统一管理 (admin only): one row per registered source ---- */
+function renderUpstreamSources() {
+  const box = $("upstream-sources");
+  if (!box) return;
+  const d = lastDataSources;
+  if (!d || !d.sources) { box.innerHTML = '<div class="muted">加载中…</div>'; return; }
+  const badgeCls = h => h === "正常" ? "success"
+    : (h === "静默" || h === "熔断" || h === "异常") ? "danger"
+    : (h === "无记录" || h === "未配置") ? "neutral" : "warning";
+  box.innerHTML = d.sources.map(src => {
+    const parts = [
+      "近1分钟 " + src.used_last_min + "/" + src.eff_per_min
+        + (src.eff_per_min !== src.budget_per_min ? "（预算 " + src.budget_per_min + "）" : ""),
+      "并发 " + src.in_flight + "/" + src.eff_concurrency,
+      "成功 " + src.success_count + " · 失败 " + src.fail_count
+        + (src.fail_rate_5m !== null && src.fail_rate_5m !== undefined
+           ? " · 近5分钟失败率 " + Math.round(src.fail_rate_5m * 100) + "%" : ""),
+    ];
+    if (src.silence_state === "silenced" && src.silence_until)
+      parts.push("静默至 " + fmtLocalTime(src.silence_until) + " 后单发试探");
+    else if (src.silence_state === "probation" && src.silence_until)
+      parts.push("低频接回至 " + fmtLocalTime(src.silence_until));
+    else if (src.silence_state === "probe_ready")
+      parts.push("静默到期，下一请求单发试探");
+    if (src.breaker_until) parts.push("熔断至 " + fmtLocalTime(src.breaker_until));
+    if (src.last_ok) parts.push("最近成功 " + fmtLocalTime(src.last_ok));
+    if (src.last_fail) parts.push("最近失败 " + fmtLocalTime(src.last_fail)
+      + (src.last_fail_error ? "：" + src.last_fail_error : ""));
+    return `<div class="ss-row"><div class="mod-head"><b>${esc(src.name)}</b>`
+      + `<span class="badge ${badgeCls(src.health)}">${esc(src.health)}</span></div>`
+      + `<div class="sub">${esc(src.provider)} · ${esc(src.role)} · ${esc(parts.join(" · "))}</div></div>`;
+  }).join("");
 }
 /* ---- system status (v1.4.3, admin only) ---- */
 let statusTimer = null;
 function startStatusTimer() {
   stopStatusTimer();
   loadSystemStatus();
-  statusTimer = setInterval(loadSystemStatus, 30000);
+  loadDataSources();
+  statusTimer = setInterval(() => { loadSystemStatus(); loadDataSources(); }, 30000);
 }
 function stopStatusTimer() {
   if (statusTimer) { clearInterval(statusTimer); statusTimer = null; }

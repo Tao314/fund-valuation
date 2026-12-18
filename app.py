@@ -46,6 +46,11 @@ from barometer import runner as _barometer_runner
 from barometer import store as _barometer_store
 from barometer.trading_calendar import is_trading_day as _barometer_is_trading_day
 
+# 上游接口统一管理（2026-12-18）：登记表/预算/熔断/静默/降速单一事实源
+# 在 upstream_registry.py；本文件所有上游调用经 _upstream_manager 放行。
+import upstream_registry as _upstream_reg
+_upstream_manager = _upstream_reg.manager
+
 # Some environments set NO_PROXY with IPv6 entries that crash httpx URL parsing;
 # normalize to a simple value (harmless where no proxy is configured).
 for _k in ("NO_PROXY", "no_proxy"):
@@ -127,16 +132,15 @@ NAV_HISTORY_TTL = 86400     # seconds, DB cache for detail-page NAV history (v1.
 SECTOR_FLOW_TTL = 60        # seconds, Eastmoney sector fund-flow board cache (v1.5.0)
 # Perf tier 1 (2026-11-27): shared HTTP pool / breaker / memos.
 _UPSTREAM_MAX_CONC = 20   # global cap on concurrent upstream HTTP calls
-_UPSTREAM_BREAKER_FAILS = 3  # consecutive failures before a source is suppressed
-_UPSTREAM_BREAKER_SECS = 60  # suppression window per source (seconds)
-# Tencent minute trends are the A/HK realtime primary and already have a
-# dedicated 4-wide semaphore + one retry (see _fetch_tencent_trends).
-# The generic 3-fail/60s breaker turned a brief WAF burst into a full
-# minute of guaranteed Yahoo fallback in production (2026-12-15), so
-# Tencent gets a higher trip threshold and a short suppression window:
-# a genuinely dead Tencent still backs off, but intermittent throttling
-# no longer self-amplifies into a 15-minute-delayed curve.
-_UPSTREAM_BREAKER_OVERRIDES = {"tencent": (12, 15)}
+# Per-source budget/concurrency/breaker/timeout live in
+# upstream_registry.SPECS (single source of truth, 2026-12-18). Tencent
+# keeps its 12-fail/15s breaker there: the generic 3-fail/60s breaker
+# turned a brief WAF burst into a full minute of Yahoo fallback in
+# production (2026-12-15).
+_UPSTREAM_BREAKER_OVERRIDES = {
+    spec.key: (spec.breaker_fails, spec.breaker_secs)
+    for spec in _upstream_reg.SPECS
+    if (spec.breaker_fails, spec.breaker_secs) != (3, 60)}
 _UPSTREAM_RETRY_BACKOFF = 0.5  # one retry (connect errors only), seconds
 _HOLDINGS_MEMO_TTL = 600     # in-memory holdings memo (DB cache behind it: 24h)
 _INDUSTRY_MEMO_TTL = 3600    # in-memory industry memo (DB cache behind it: 30d)
@@ -146,6 +150,8 @@ SESSION_DAYS = 30
 
 @asynccontextmanager
 async def lifespan(_app):
+    # 上游静默起算：部署后立即落库 7 天静默期，不等第一请求/看管理页。
+    _upstream_manager.snapshot()
     # Ranking caches warm in the background (see _rank_warm_loop); startup
     # itself never waits on upstream fetches. The quote warmer keeps the
     # in-memory quote cache hot so first page loads don't wait on Sina.
@@ -170,6 +176,27 @@ async def lifespan(_app):
 
 
 app = FastAPI(title="Fund Valuation MVP", lifespan=lifespan)
+
+
+# 上游静默状态落库（push2 系 7 天静默/试探/低频接回，重启不丢）。
+# registry 不碰 DB，由这里注入 persist 回调并在 init_db 时载入。
+def _persist_upstream_silence(state: dict) -> None:
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS upstream_state("
+            "key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        conn.execute(
+            "INSERT INTO upstream_state(key, value) VALUES('silence', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (json.dumps(state),))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+_upstream_manager.set_persist(_persist_upstream_silence)
+
 
 # ---------------------------------------------------------------- DB
 def init_db():
@@ -556,6 +583,17 @@ def init_db():
     # 细主题板块（2026-12-16）：sector_theme/stock_theme/fund_theme/
     # user_sector_watch + 种子与人工钉选同步（见细主题板块一节）。
     _ensure_sector_tables(conn)
+    # 上游接口统一管理：静默状态表 + 载入（push2 系静默期跨重启保留）。
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS upstream_state("
+        "key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    _sil_row = conn.execute(
+        "SELECT value FROM upstream_state WHERE key='silence'").fetchone()
+    if _sil_row:
+        try:
+            _upstream_manager.import_silence_state(json.loads(_sil_row[0]))
+        except Exception:
+            pass
     conn.commit()
     conn.close()
 
@@ -1162,7 +1200,10 @@ def _is_public_ip(ip: str) -> bool:
 def _fetch_ip_geo(ip: str):
     """One ip-api.com lookup (sync, 2s timeout). Returns (country, region,
     city) or None on failure."""
+    ticket = None
     try:
+        ticket = _upstream_manager.acquire_sync(
+            "ipapi", "http://ip-api.com/json/", max_wait=0)
         with httpx.Client(timeout=2.0) as client:
             resp = client.get(
                 f"http://ip-api.com/json/{ip}",
@@ -1170,16 +1211,20 @@ def _fetch_ip_geo(ip: str):
             )
             data = resp.json()
         if data.get("status") != "success":
-            _record_source("http://ip-api.com/json/", False,
-                           f"status={data.get('status')}")
+            _upstream_manager.record(
+                "ipapi", False, f"status={data.get('status')}", ticket)
             return None
-        _record_source("http://ip-api.com/json/", True)
+        _upstream_manager.record("ipapi", True, ticket=ticket)
         return (data.get("country") or "", data.get("regionName") or "",
                 data.get("city") or "")
+    except _upstream_reg.UpstreamSuppressed:
+        return None  # 熔断/预算抑制：不记失败，等下次登录再查
     except Exception as e:
-        _record_source("http://ip-api.com/json/", False,
-                       f"{type(e).__name__}: {e}")
+        _upstream_manager.record(
+            "ipapi", False, f"{type(e).__name__}: {e}", ticket)
         return None
+    finally:
+        _upstream_manager.release(ticket)
 
 
 def _ip_region(conn, ip: Optional[str]) -> str:
@@ -2060,203 +2105,23 @@ async def admin_restore_backup(name: str, body: RestoreBody = None,
 
 
 # ---------------------------------------------------------------- upstream
-# ------------------------------------------------- upstream source stats (v1.4.6)
-# In-memory per-interface success/failure tracking for the admin 数据接口
-# page and the 数据流异常 banner. Every upstream_get call is classified by
-# URL into one catalog entry; stats live in process memory only (a restart
-# zeroes them — the page says so). Success = the response actually
-# carries the data asked for (see _validate_upstream_payload): an
-# HTTP 200 with an empty body / null data — Eastmoney's soft-throttle
-# signature — counts as FAILURE, while legitimately-empty answers
-# (search with no hits, pre-open trends, ...) stay success.
-_SOURCE_CATALOG = [
-    # key, name, provider, purpose, role（主源/兜底）
-    ("em_search", "东财基金搜索", "东方财富",
-     "基金搜索、基金类型（FTYPE，QDII/债基判定）", "主源"),
-    ("em_nav", "东财官方净值 lsjz", "东方财富",
-     "基金官方净值与涨跌幅（含 β 回测净值历史）", "主源"),
-    ("em_holdings", "东财前十大持仓 jjcc", "东方财富",
-     "基金最新披露前十大重仓股与报告期", "主源"),
-    ("em_pingzhong", "东财 pingzhongdata", "东方财富",
-     "股票仓位（未披露补齐）、持仓市场映射", "主源"),
-    ("em_trends", "东财分时 trends2", "东方财富",
-     "股票分钟分时（估值曲线）；美/日/韩/台股主源，A/港股备用"
-     "（sj2 连不上 push2his、push2delay 502，2026-12-15 起降级）", "备用"),
-    ("em_ulist", "东财批量行情 ulist", "东方财富",
-     "日/韩股持仓批量行情（新浪不覆盖）", "主源"),
-    ("twse", "台湾证交所/柜买 OpenAPI", "台湾证交所",
-     "台股最新一日行情（TWSE 上市 + TPEx 上柜，零鉴权；QDII 台股持仓兜底）", "兜底"),
-    ("yahoo_quotes", "Yahoo 日韩行情", "Yahoo Finance",
-     "日/韩股最新一日行情（东财 ulist 失败时兜底，仅 176/177）", "兜底"),
-    ("em_f10", "东财 F10 行业", "东方财富",
-     "A股持仓行业（板块识别，证监会行业）", "主源"),
-    ("em_kline", "东财股票日线", "东方财富",
-     "股票日线收盘价（β 校准/可信度回测）", "主源"),
-    ("em_kline_his", "东财股票日线（历史主机）", "东方财富",
-     "股票日线 kline（push2his 主机；量潮成交额日更）", "主源"),
-    ("em_rank", "东财排行榜 rankhandler", "东方财富",
-     "全市场基金涨跌数据（涨幅榜/波动率榜池子）", "主源"),
-    ("em_suggest", "东财代码联想", "东方财富",
-     "指数与日/韩/台股代码解析", "主源"),
-    ("em_jbgk", "东财 F10 基金概况", "东方财富",
-     "联接基金跟踪标的、互认基金 ISIN 查询", "主源"),
-    ("sina", "新浪行情", "新浪",
-     "A/港/美股持仓实时行情（港股 rt_hk 实时前缀，含盘前盘后，估值核心）", "主源"),
-    ("yahoo_nav", "Yahoo 净值", "Yahoo Finance",
-     "香港互认基金净值（东财无此数据）", "主源"),
-    ("yahoo_trends", "Yahoo 分时", "Yahoo Finance",
-     "股票 1 分钟分时（最后兜底；A/港股延迟约 15 分钟）", "兜底"),
-    ("tencent", "腾讯分时", "腾讯",
-     "A/港股分钟分时实时主源（估值曲线，2026-12-15 起）", "主源"),
-    ("ipapi", "IP 归属地", "ip-api.com",
-     "登录 IP 省市（管理页用户列表）", "主源"),
-    ("fuyao_nav", "同花顺净值", "同花顺",
-     "基金官方净值（东财 lsjz 失败时兜底，涨跌幅按相邻净值自算）", "兜底"),
-    ("fuyao_holdings", "同花顺持仓", "同花顺",
-     "基金前十大持仓（东财 jjcc 失败时兜底）", "兜底"),
-    ("overseas_holdings", "天天基金海外档案", "天天基金",
-     "QDII 海外持仓（东财 jjcc 与同花顺均为空时兜底，仅试点基金）", "兜底"),
-    ("fuyao_asset", "同花顺资产配置", "同花顺",
-     "股票仓位（东财 pingzhongdata 失败时兜底）", "兜底"),
-    ("fuyao_kline", "同花顺日线", "同花顺",
-     "A股日线收盘价（东财日线失败时兜底，仅A股）", "兜底"),
-    ("fuyao_snapshot", "同花顺A股快照", "同花顺",
-     "A股实时行情（新浪失败时兜底，仅A股）", "兜底"),
-    ("fuyao_industry", "同花顺行业配置", "同花顺",
-     "基金行业配置（东财 F10 行业失败时兜底，基金层面口径）", "兜底"),
-    ("sse_shares", "上交所ETF份额", "上海证券交易所",
-     "宽基资金：沪市 ETF 每日基金份额（官方规模披露）", "主源"),
-    ("szse_shares", "深交所ETF份额", "深圳证券交易所",
-     "宽基资金：深市 ETF 每日基金份额（官方规模披露 xlsx）", "主源"),
-    ("sina_kline", "新浪K线", "新浪",
-     "宽基资金：沪深300日线收盘 + ETF 5分钟成交（尾盘占比/同进度倍数）", "主源"),
-    ("ths_bk", "同花顺板块指数", "同花顺",
-     "细主题板块指数实时+日线（bk today/last，涨跌与连涨天数）", "主源"),
-    ("ths_f10_concept", "同花顺F10概念", "同花顺",
-     "A股逐股概念标签（细主题股票映射回填，限速增量）", "主源"),
-    ("sina_sector", "新浪板块成分", "新浪",
-     "锂矿/CXO 节点成分股（细主题映射补充，同花顺无同名指数）", "主源"),
-]
-_SOURCE_KEYS = [c[0] for c in _SOURCE_CATALOG]
-# Data-type groups for the 数据接口 page (v1.4.7): each group shows its
-# primary + fallback sources together so missing fallbacks are visible.
-_SOURCE_GROUPS = [
-    ("基金净值", ["em_nav", "fuyao_nav", "yahoo_nav"]),
-    ("基金持仓", ["em_holdings", "fuyao_holdings", "overseas_holdings"]),
-    ("股票仓位", ["em_pingzhong", "fuyao_asset"]),
-    ("分时曲线", ["em_trends", "yahoo_trends", "tencent"]),
-    ("股票行情", ["sina", "em_ulist", "twse", "yahoo_quotes", "fuyao_snapshot"]),
-    ("股票日线", ["em_kline", "em_kline_his", "fuyao_kline"]),
-    ("宽基资金", ["sse_shares", "szse_shares", "sina_kline"]),
-    ("基金搜索", ["em_search"]),
-    ("排行榜", ["em_rank", "em_sector_flow"]),
-    ("行业板块", ["em_f10", "fuyao_industry", "ths_bk",
-                  "ths_f10_concept", "sina_sector"]),
-    ("其他", ["em_suggest", "em_jbgk", "ipapi"]),
-]
-# Core data paths for the 数据流异常判定： live quotes + official NAV +
-# holdings + intraday trends. Fallback sources (Yahoo/Tencent) don't count
-# here — the banner means "every primary path is blocked".
-_CRITICAL_SOURCES = ("sina", "em_nav", "em_holdings", "em_trends", "em_ulist")
-_FLOW_WINDOW = 600          # seconds, data-flow judgement window
-_FLOW_MIN_FAILS = 5         # failures in window (with zero successes) -> abnormal
-_FLOW_CONSEC_FAILS = 3      # consecutive failures on one critical source
-_source_stats: dict = {}    # key -> {ok, fail, last_ok, last_fail, last_error, consec_fail, events}
-
-
-def _classify_source(url: str) -> str:
-    u = url or ""
-    if "fundsuggest.eastmoney.com" in u:
-        return "em_search"
-    if "api.fund.eastmoney.com/f10/lsjz" in u:
-        return "em_nav"
-    if "FundArchivesDatas" in u:
-        return "em_holdings"
-    if "pingzhongdata" in u:
-        return "em_pingzhong"
-    if "trends2/get" in u:
-        return "em_trends"
-    if "ulist.np/get" in u:
-        return "em_ulist"
-    if "CompanySurvey" in u:
-        return "em_f10"
-    if "kline/get" in u:
-        if "push2his.eastmoney.com" in u:
-            return "em_kline_his"
-        return "em_kline"
-    if "rankhandler" in u:
-        return "em_rank"
-    if "clist/get" in u:
-        return "em_sector_flow"
-    if "searchapi.eastmoney.com" in u:
-        return "em_suggest"
-    if "jbgk_" in u:
-        return "em_jbgk"
-    if "hq.sinajs.cn" in u:
-        return "sina"
-    if "finance.yahoo.com" in u:
-        if "interval=1d" in u and urlparse(u).path.endswith((".T", ".KS")):
-            return "yahoo_quotes"  # JP/KR daily chart (ulist fallback)
-        return "yahoo_trends" if "interval=1m" in u else "yahoo_nav"
-    if "ifzq.gtimg.cn" in u:
-        return "tencent"
-    if "ip-api.com" in u:
-        return "ipapi"
-    if "fuyao.aicubes.cn" in u:
-        if "performance/nav" in u:
-            return "fuyao_nav"
-        if "portfolio/holdings" in u:
-            return "fuyao_holdings"
-        if "portfolio/asset-allocation" in u:
-            return "fuyao_asset"
-        if "prices/historical" in u:
-            return "fuyao_kline"
-        if "prices/snapshot" in u:
-            return "fuyao_snapshot"
-        if "portfolio/industry-allocation" in u:
-            return "fuyao_industry"
-        return "other"
-    if "overseas.1234567.com.cn" in u:
-        return "overseas_holdings"
-    if "openapi.twse.com.tw" in u or "www.tpex.org.tw/openapi" in u:
-        return "twse"
-    if "query.sse.com.cn" in u:
-        return "sse_shares"
-    if "szse.cn/api/report" in u:
-        return "szse_shares"
-    if "quotes.sina.cn" in u:
-        return "sina_kline"
-    if "d.10jqka.com.cn/v6/line/bk_" in u:
-        return "ths_bk"
-    if "basic.10jqka.com.cn" in u and "concept.html" in u:
-        return "ths_f10_concept"
-    if "vip.stock.finance.sina.com.cn" in u and "getHQNodeData" in u:
-        return "sina_sector"
-    return "other"
+# 上游接口统一管理（2026-12-18）：登记表（名称/用途/预算/并发/熔断/
+# 超时/静默组）在 upstream_registry.py 单一事实源；放行与记账走
+# _upstream_manager。以下别名供既有代码/测试兼容，值全部派生自登记表。
+_SOURCE_CATALOG = [(spec.key, spec.name, spec.provider, spec.purpose,
+                    spec.role) for spec in _upstream_reg.SPECS]
+_SOURCE_KEYS = list(_upstream_reg.SOURCE_KEYS)
+_SOURCE_GROUPS = list(_upstream_reg.SOURCE_GROUPS)
+_CRITICAL_SOURCES = _upstream_reg.CRITICAL_SOURCES
+_FLOW_WINDOW = _upstream_reg.FLOW_WINDOW
+_source_stats = _upstream_manager.stats  # 与 manager 同一 dict 对象
+_classify_source = _upstream_reg.classify
 
 
 def _record_source(url: str, ok: bool, err: Optional[str] = None):
-    """Record one upstream call outcome. Never raises."""
+    """Record one upstream call outcome via the registry. Never raises."""
     try:
-        key = _classify_source(url)
-        now = time.time()
-        st = _source_stats.setdefault(key, {
-            "ok": 0, "fail": 0, "last_ok": None, "last_fail": None,
-            "last_error": None, "consec_fail": 0, "events": []})
-        if ok:
-            st["ok"] += 1
-            st["last_ok"] = now
-            st["consec_fail"] = 0
-        else:
-            st["fail"] += 1
-            st["last_fail"] = now
-            st["consec_fail"] += 1
-            st["last_error"] = (err or "")[:300] or None
-        st["events"].append((now, ok))
-        # keep the event log bounded to roughly the judgement window
-        cutoff = now - _FLOW_WINDOW - 60
-        while st["events"] and st["events"][0][0] < cutoff:
-            st["events"].pop(0)
+        _upstream_manager.record(_classify_source(url), ok, err)
     except Exception:
         pass
 
@@ -2374,13 +2239,22 @@ def _validate_upstream_payload(url: str, resp, now: Optional[datetime] = None):
             if isinstance(data, dict) and "jbzl" in data:
                 return True, None  # industry field may legitimately be absent
             return False, _EMPTY_PAYLOAD_ERR
-        if key == "em_kline":
+        if key in ("em_kline", "em_kline_his"):
             data = _resp_json(resp)
             if data is _JSON_INVALID:
                 return False, _BAD_JSON_ERR
             klines = ((data or {}).get("data") or {}).get("klines") \
                 if isinstance(data, dict) else None
             if isinstance(klines, list) and klines:
+                return True, None
+            return False, _EMPTY_PAYLOAD_ERR
+        if key == "em_sector_flow":
+            data = _resp_json(resp)
+            if data is _JSON_INVALID:
+                return False, _BAD_JSON_ERR
+            diff = ((data or {}).get("data") or {}).get("diff") \
+                if isinstance(data, dict) else None
+            if isinstance(diff, list) and diff:
                 return True, None
             return False, _EMPTY_PAYLOAD_ERR
         if key == "em_rank":
@@ -2441,6 +2315,10 @@ def _validate_upstream_payload(url: str, resp, now: Optional[datetime] = None):
             if data is _JSON_INVALID:
                 return False, _BAD_JSON_ERR
             node = (data or {}).get("data") if isinstance(data, dict) else None
+            if "fqkline" in url:  # 日线兜底：data 下按 symbol 分节点
+                if isinstance(node, dict) and node:
+                    return True, None
+                return False, _EMPTY_PAYLOAD_ERR
             code = parse_qs(urlparse(url).query).get("code", [""])[0]
             if isinstance(node, dict) and isinstance(node.get(code), dict):
                 return True, None  # rows<10 (US placeholder) judged by caller
@@ -2513,33 +2391,10 @@ def _validate_upstream_payload(url: str, resp, now: Optional[datetime] = None):
 
 
 def _data_flow_ok() -> bool:
-    """False only when every critical data path looks blocked: within the
-    last 10 minutes the critical sources produced failures and zero
-    successes (>=5 failures total, or >=3 failures with one critical
-    source failing >=3 times in a row). A single success anywhere in the
-    window means data is flowing. No calls yet (fresh start) -> True."""
-    now = time.time()
-    fails = successes = 0
-    consec_bad = False
-    for key in _CRITICAL_SOURCES:
-        st = _source_stats.get(key)
-        if not st:
-            continue
-        if st["consec_fail"] >= _FLOW_CONSEC_FAILS:
-            consec_bad = True
-        for ts, ok in st["events"]:
-            if now - ts <= _FLOW_WINDOW:
-                if ok:
-                    successes += 1
-                else:
-                    fails += 1
-    if successes > 0:
-        return True
-    if fails >= _FLOW_MIN_FAILS:
-        return False
-    if consec_bad and fails >= _FLOW_CONSEC_FAILS:
-        return False
-    return True
+    """False only when every critical data path looks blocked (registry
+    judgement, unchanged口径: 10min window, zero successes + >=5 fails,
+    or >=3 fails with one critical source failing >=3 in a row)."""
+    return _upstream_manager.data_flow_ok()
 
 
 # Customer-facing service status (v1.4.9): the three business names a
@@ -2550,7 +2405,7 @@ def _data_flow_ok() -> bool:
 # still apply per call below.
 _shared_http_client: Optional[httpx.AsyncClient] = None
 _upstream_sem = asyncio.Semaphore(_UPSTREAM_MAX_CONC)
-_upstream_breaker: dict = {}  # source key -> {"fails": int, "open_until": float}
+_upstream_breaker = _upstream_manager.breaker  # 同一 dict 对象（兼容旧引用）
 
 
 def _http_client() -> httpx.AsyncClient:
@@ -2573,39 +2428,17 @@ async def _close_http_client() -> None:
         _shared_http_client = None
 
 
-# Per-source timeout caps (seconds): the caller's timeout is honoured up
-# to the cap, so a slow source can't stall a whole valuation.
-_UPSTREAM_TIMEOUT_CAPS = {
-    "sina": 10, "em_trends": 15, "em_ulist": 15, "twse": 15, "em_nav": 15,
-    "em_holdings": 15, "em_pingzhong": 30, "em_f10": 10, "em_kline": 15,
-    "em_kline_his": 15,
-    "em_rank": 30, "em_sector_flow": 15, "em_search": 10, "em_suggest": 10,
-    "em_jbgk": 15, "yahoo_nav": 15, "yahoo_trends": 15,
-    "yahoo_quotes": 15, "tencent": 10,
-    "fuyao_nav": 15, "fuyao_holdings": 15, "fuyao_asset": 15,
-    "fuyao_kline": 15, "fuyao_snapshot": 15, "fuyao_industry": 15,
-    "ipapi": 5, "ths_bk": 10, "ths_f10_concept": 10, "sina_sector": 10,
-}
+# Per-source timeout caps / breaker params: upstream_registry.SPECS.
+_UPSTREAM_TIMEOUT_CAPS = {spec.key: spec.timeout_cap
+                          for spec in _upstream_reg.SPECS}
 
 
 def _breaker_open(key: str) -> bool:
-    br = _upstream_breaker.get(key)
-    return bool(br and time.time() < br["open_until"])
+    return _upstream_manager.breaker_open(key)
 
 
 def _breaker_note(key: str, ok: bool) -> None:
-    """Success resets the failure count; N consecutive failures open the
-    breaker for _UPSTREAM_BREAKER_SECS (suppressed calls are never
-    recorded, so the breaker can't extend itself)."""
-    if ok:
-        _upstream_breaker.pop(key, None)
-        return
-    br = _upstream_breaker.setdefault(key, {"fails": 0, "open_until": 0.0})
-    br["fails"] += 1
-    fails_cap, secs = _UPSTREAM_BREAKER_OVERRIDES.get(
-        key, (_UPSTREAM_BREAKER_FAILS, _UPSTREAM_BREAKER_SECS))
-    if br["fails"] >= fails_cap:
-        br["open_until"] = time.time() + secs
+    _upstream_manager.note_breaker(key, ok)
 
 
 # ---------------------------------------------------------------- singleflight (perf tier 1)
@@ -2627,6 +2460,10 @@ async def _singleflight(key: str, factory):
 
 async def upstream_get(url: str, referer: Optional[str] = None, timeout: float = 10,
                        headers: Optional[dict] = None) -> httpx.Response:
+    """唯一上游 GET 入口：先经统一管理放行（静默/熔断快速失败，预算/
+    并发排队 pacing），再发请求并记账（健康/熔断/降速/静默试探）。
+    被抑制时抛 UpstreamSuppressed（RuntimeError 子类），不记失败、
+    不延长熔断，调用方按既有兜底链处理。"""
     hdrs = {"User-Agent": UA}
     if referer:
         hdrs["Referer"] = referer
@@ -2634,47 +2471,44 @@ async def upstream_get(url: str, referer: Optional[str] = None, timeout: float =
         hdrs.update(headers)
     key = _classify_source(url)
     eff_timeout = min(timeout, _UPSTREAM_TIMEOUT_CAPS.get(key, 15))
-    if _breaker_open(key):
-        # Fail fast without recording: a suppressed call must not extend
-        # the breaker, and callers already fall back on any exception.
-        raise RuntimeError(f"upstream suppressed: {key} circuit open")
-    resp = None
-    for attempt in (0, 1):
-        try:
-            async with _upstream_sem:
-                resp = await _http_client().get(url, headers=hdrs, timeout=eff_timeout)
-                resp.raise_for_status()
-            break
-        except (httpx.ConnectError, httpx.ConnectTimeout) as e:
-            # Transient connect failure only: one retry with backoff,
-            # then record once (a slow/read timeout is never retried).
-            if attempt == 0:
-                await asyncio.sleep(_UPSTREAM_RETRY_BACKOFF)
-                continue
-            _record_source(url, False, f"{type(e).__name__}: {e}")
-            log_error("upstream", f"{url.split('?')[0]} -> {type(e).__name__}: {e}")
-            _breaker_note(key, False)
-            raise
-        except Exception as e:
-            _record_source(url, False, f"{type(e).__name__}: {e}")
-            # Single choke point for upstream failures -> admin 系统状态
-            # error log (deduped inside log_error, so expected fallbacks
-            # like trends2 throttling don't flood it).
-            log_error("upstream", f"{url.split('?')[0]} -> {type(e).__name__}: {e}")
-            _breaker_note(key, False)
-            raise
-    # HTTP succeeded; the payload still has to carry data. A 200 with an
-    # empty/throttled payload records as failure for the 数据接口 page and
-    # the 数据流异常 judgement, but the response is returned unchanged —
-    # callers already handle empty payloads (fallback chains unchanged).
-    ok, err = _validate_upstream_payload(url, resp)
-    _record_source(url, ok, err)
-    if not ok:
-        log_error("upstream", f"{url.split('?')[0]} -> {err}")
-        _breaker_note(key, False)
-    else:
-        _breaker_note(key, True)
-    return resp
+    ticket = await _upstream_manager.acquire(key, url)
+    try:
+        resp = None
+        for attempt in (0, 1):
+            try:
+                async with _upstream_sem:
+                    resp = await _http_client().get(url, headers=hdrs, timeout=eff_timeout)
+                    resp.raise_for_status()
+                break
+            except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+                # Transient connect failure only: one retry with backoff,
+                # then record once (a slow/read timeout is never retried).
+                if attempt == 0:
+                    await asyncio.sleep(_UPSTREAM_RETRY_BACKOFF)
+                    continue
+                _upstream_manager.record(
+                    key, False, f"{type(e).__name__}: {e}", ticket)
+                log_error("upstream", f"{url.split('?')[0]} -> {type(e).__name__}: {e}")
+                raise
+            except Exception as e:
+                _upstream_manager.record(
+                    key, False, f"{type(e).__name__}: {e}", ticket)
+                # Single choke point for upstream failures -> admin 系统状态
+                # error log (deduped inside log_error, so expected fallbacks
+                # like trends2 throttling don't flood it).
+                log_error("upstream", f"{url.split('?')[0]} -> {type(e).__name__}: {e}")
+                raise
+        # HTTP succeeded; the payload still has to carry data. A 200 with an
+        # empty/throttled payload records as failure for the 上游接口 page
+        # and the 数据流异常 judgement, but the response is returned
+        # unchanged — callers already handle empty payloads.
+        ok, err = _validate_upstream_payload(url, resp)
+        _upstream_manager.record(key, ok, err, ticket)
+        if not ok:
+            log_error("upstream", f"{url.split('?')[0]} -> {err}")
+        return resp
+    finally:
+        _upstream_manager.release(ticket)
 
 
 def _is_fund_entry(d: dict) -> bool:
@@ -3801,21 +3635,9 @@ INDUSTRY_FAIL_TTL = 600          # seconds, retry delay after a failed lookup
 INDUSTRY_REF = "https://emweb.securities.eastmoney.com/"
 
 # F10 throttles/closes connections under parallel bursts (observed
-# 2026-11-21: live server sectors all null after a burst failed and got
-# cached). Serialize to 2 in flight with ~0.3s spacing between request
-# starts; retries back off outside the semaphore.
-_f10_sem = asyncio.Semaphore(2)
-_f10_lock = asyncio.Lock()
-_f10_last_start = 0.0
-
-
-async def _f10_throttle() -> None:
-    global _f10_last_start
-    async with _f10_lock:
-        wait = _f10_last_start + 0.3 - time.monotonic()
-        if wait > 0:
-            await asyncio.sleep(wait)
-        _f10_last_start = time.monotonic()
+# 2026-11-21). 并发 2 + 0.3s 间隔的礼貌抓取参数在登记表
+# （em_f10/ths_f10_concept 的 gate_group=f10 + min_interval），
+# 由 upstream_get 统一放行，不再本地信号量。
 
 # Manual sector table for overseas holdings (F10 has no US/HK industry
 # lookup). Keys: US tickers (uppercase) and HK 5-digit codes. Extend as
@@ -3966,15 +3788,13 @@ async def fetch_industry(code: str) -> Optional[str]:
         prefix = "SZ"
     industry = None
     # F10 endpoint is flaky under load (~50% connection-closed observed
-    # 2026-11-21, worse in parallel bursts): serialize via _f10_sem with
-    # request spacing, retry up to 5 times with backoff before giving up.
+    # 2026-11-21): 登记表限并发+间隔，retry up to 5 times with backoff;
+    # 熔断/预算抑制时立即放弃，不空转重试。
     for attempt, backoff in enumerate((0.5, 1, 2, 3, 0)):
         try:
-            async with _f10_sem:
-                await _f10_throttle()
-                resp = await upstream_get(
-                    f"https://emweb.securities.eastmoney.com/PC_HSF10/CompanySurvey/PageAjax?code={prefix}{code}",
-                    referer=INDUSTRY_REF, timeout=10)
+            resp = await upstream_get(
+                f"https://emweb.securities.eastmoney.com/PC_HSF10/CompanySurvey/PageAjax?code={prefix}{code}",
+                referer=INDUSTRY_REF, timeout=10)
             jbzl = resp.json().get("jbzl")
             if isinstance(jbzl, list):
                 jbzl = jbzl[0] if jbzl else None
@@ -3982,6 +3802,9 @@ async def fetch_industry(code: str) -> Optional[str]:
             raw = raw.strip()
             if raw:
                 industry = raw.split("-", 1)[1].strip() if "-" in raw else raw
+            break
+        except _upstream_reg.UpstreamSuppressed:
+            industry = None
             break
         except Exception:
             industry = None
@@ -4872,12 +4695,9 @@ TRENDS_HOSTS = [h.strip() for h in os.environ.get(
 # serial waves and the page took half a minute to draw curves. The
 # global upstream cap (_UPSTREAM_MAX_CONC=20) still bounds total HTTP.
 _trends_sem = asyncio.Semaphore(12)
-# Tencent minute API gets its own narrow gate: production 2026-12-15,
-# single calls succeeded but the 12-wide warm burst got WAF-throttled
-# to ~20% success (the rest fell back to 15min-delayed Yahoo). 4-wide
-# keeps a cold ~60-holding page at ~15 short waves instead of the old
-# half-minute, without presenting Tencent a 12-connection burst.
-_tencent_trends_sem = asyncio.Semaphore(4)
+# Tencent minute API narrow gate (4-wide, 120/分钟）参数在登记表
+# tencent 一行（2026-12-15 实测 12-wide 被 WAF 限到 ~20% 成功），
+# 由 upstream_get 统一放行。
 _TENCENT_TRENDS_ATTEMPTS = 2      # one retry on transient failure
 _TENCENT_TRENDS_RETRY_BACKOFF = 0.6  # seconds (+ jitter), sem released
 # Warm-loop tasks additionally cap at 4 concurrent so background warming
@@ -5182,9 +5002,7 @@ async def _fetch_tencent_trends(secid: str, date_str: str) -> Optional[dict]:
         return None
     for attempt in range(1, _TENCENT_TRENDS_ATTEMPTS + 1):
         try:
-            async with _tencent_trends_sem:
-                return await _fetch_tencent_trends_once(
-                    secid, date_str, tcode)
+            return await _fetch_tencent_trends_once(secid, date_str, tcode)
         except Exception as e:
             status = getattr(getattr(e, "response", None),
                              "status_code", None)
@@ -5194,7 +5012,7 @@ async def _fetch_tencent_trends(secid: str, date_str: str) -> Optional[dict]:
                   f"{f' status={status}' if status else ''}: {e}",
                   flush=True)
             if attempt >= _TENCENT_TRENDS_ATTEMPTS or \
-                    "circuit open" in str(e):
+                    isinstance(e, _upstream_reg.UpstreamSuppressed):
                 return None
             backoff = _TENCENT_TRENDS_RETRY_BACKOFF
             await asyncio.sleep(backoff + random.uniform(0, backoff / 2))
@@ -5318,6 +5136,9 @@ async def _fetch_stock_trends_once(secid: str, date_str: str,
         except Exception:
             payload = None
     for host in TRENDS_HOSTS if payload is None else ():
+        if _upstream_manager.is_silenced_url(
+                f"https://{host}.eastmoney.com/"):
+            continue  # push2 系静默中：不试、不重试，直接走 Yahoo/腾讯兜底
         try:
             resp = await upstream_get(
                 f"https://{host}.eastmoney.com/api/qt/stock/trends2/get"
@@ -8677,7 +8498,9 @@ async def _ocrspace_text(raw: bytes, filename: str, content_type: str) -> str:
     """Recognized text for an image via OCR.space, or 502 when the
     service errors / times out. Callers only ever see a short Chinese
     message, never the raw upstream error."""
+    ticket = None
     try:
+        ticket = await _upstream_manager.acquire("ocrspace", OCRSPACE_API_URL)
         resp = await _http_client().post(
             OCRSPACE_API_URL,
             data={"apikey": OCRSPACE_API_KEY, "language": "chs",
@@ -8685,16 +8508,28 @@ async def _ocrspace_text(raw: bytes, filename: str, content_type: str) -> str:
             files={"file": (filename or "upload.png", raw,
                             content_type or "application/octet-stream")},
             timeout=30.0)
-    except httpx.HTTPError:
+    except _upstream_reg.UpstreamSuppressed:
         raise HTTPException(502, "识别服务暂时不可用，请稍后再试")
+    except httpx.HTTPError as e:
+        _upstream_manager.record(
+            "ocrspace", False, f"{type(e).__name__}: {e}", ticket)
+        raise HTTPException(502, "识别服务暂时不可用，请稍后再试")
+    finally:
+        _upstream_manager.release(ticket)
     if resp.status_code != 200:
+        _upstream_manager.record(
+            "ocrspace", False, f"HTTP {resp.status_code}", ticket)
         raise HTTPException(502, "识别服务暂时不可用，请稍后再试")
     try:
         payload = resp.json()
     except ValueError:
+        _upstream_manager.record("ocrspace", False, "非 JSON 响应", ticket)
         raise HTTPException(502, "识别服务返回异常，请稍后再试")
     if payload.get("IsErroredOnProcessing"):
+        _upstream_manager.record("ocrspace", False, "IsErroredOnProcessing",
+                                 ticket)
         raise HTTPException(502, "识别失败，请换一张更清晰的截图再试")
+    _upstream_manager.record("ocrspace", True, ticket=ticket)
     results = payload.get("ParsedResults") or []
     if not results:
         return ""
@@ -10004,7 +9839,7 @@ BETA_WINDOW = 60        # NAV days per regression
 DRIFT_WINDOW_DAYS = BETA_WINDOW
 BETA_MIN_N = 20         # minimum pairs to calibrate
 BETA_TTL = 86400        # recompute at most once a day per fund
-_kline_sem = asyncio.Semaphore(5)
+# kline 并发 5 在登记表 em_kline_his 一行，upstream_get 统一放行。
 _beta_tasks: dict = {}  # fund_code -> asyncio.Task running compute_fund_beta
 _beta_fail_at: dict = {}  # fund_code -> last compute failure ts (600s backoff)
 _BETA_BACKFILL_BATCH = 60    # expired funds per backfill round
@@ -10633,6 +10468,8 @@ async def _fetch_em_index_amount(secid: str, beg: str, end: str) -> dict:
     when both hosts fail. A non-empty answer from the first host wins, so
     a slow host never blocks the other."""
     for host in _EM_KLINE_HOSTS:
+        if _upstream_manager.is_silenced_url(f"https://{host}/"):
+            continue  # push2 系静默中：量潮走 Baostock/新浪兜底
         for attempt in range(2):
             try:
                 resp = await upstream_get(
@@ -10708,12 +10545,23 @@ async def _fetch_baostock_amount(code: str, beg: str, end: str) -> dict:
     """Async wrapper for the sync Baostock query, bounded at 60s: a hung
     query must not stall the background refresh loop (the thread keeps
     running detached, the waiter moves on)."""
+    ticket = None
     try:
-        return await asyncio.wait_for(
+        ticket = await _upstream_manager.acquire("baostock", max_wait=5)
+        out = await asyncio.wait_for(
             asyncio.to_thread(_baostock_amount_sync, code, beg, end),
             timeout=60)
-    except Exception:
+        _upstream_manager.record(
+            "baostock", bool(out),
+            None if out else "empty result", ticket)
+        return out
+    except Exception as e:
+        if ticket is not None:
+            _upstream_manager.record(
+                "baostock", False, f"{type(e).__name__}: {e}", ticket)
         return {}
+    finally:
+        _upstream_manager.release(ticket)
 
 
 async def _fetch_sina_today_amount() -> dict:
@@ -11100,12 +10948,11 @@ async def fetch_daily_closes(secid: str, days: int = 240) -> dict:
         return cached
     fresh = {}
     try:
-        async with _kline_sem:
-            resp = await upstream_get(
-                "https://push2his.eastmoney.com/api/qt/stock/kline/get"
-                f"?secid={secid}&fields1=f1,f2,f3&fields2=f51,f52,f53"
-                f"&klt=101&fqt=1&beg={beg}&end=20500101",
-                referer=TRENDS_REF, timeout=15)
+        resp = await upstream_get(
+            "https://push2his.eastmoney.com/api/qt/stock/kline/get"
+            f"?secid={secid}&fields1=f1,f2,f3&fields2=f51,f52,f53"
+            f"&klt=101&fqt=1&beg={beg}&end=20500101",
+            referer=TRENDS_REF, timeout=15)
         klines = ((resp.json().get("data") or {}).get("klines")) or []
         for row in klines:
             f = row.split(",")
@@ -12333,35 +12180,57 @@ def _system_files() -> dict:
 
 @app.get("/api/admin/data-sources")
 def admin_data_sources(session: Optional[str] = Cookie(default=None)):
-    """Upstream interface catalog with last-call status for the admin
-    数据接口 page (v1.4.6; grouped by data type in v1.4.7). Stats are
-    in-memory since process start. Fuyao entries show 未配置 when no
-    FUYAO_API_KEY is set. `sources` (flat) is kept for compatibility."""
+    """上游接口统一管理状态（管理页「上游接口」区）：每源一行——当前量/
+    预算、有效预算/并发（降速/低频接回后）、健康、熔断/静默状态、
+    最近成功/失败与失败原因。登记表与状态同源 upstream_registry；
+    成功/失败计数为进程内累计（重启清零），静默状态落库跨重启。
+    `sources`（扁平）与 `groups` 旧字段保留兼容。"""
     require_admin(session)
+    snap = {row["key"]: row for row in _upstream_manager.snapshot()}
     by_key = {}
     items = []
-    for key, name, provider, purpose, role in _SOURCE_CATALOG:
-        st = _source_stats.get(key)
-        if key.startswith("fuyao_") and not FUYAO_ENABLED:
-            status, last_time, last_error = "未配置", None, None
-            ok_n = fail_n = 0
-        elif not st or (not st["ok"] and not st["fail"]):
-            status, last_time, last_error = "无记录", None, None
-            ok_n = fail_n = 0
+    for spec in _upstream_reg.SPECS:
+        row = snap[spec.key]
+        unconfigured = (spec.key.startswith("fuyao_") and not FUYAO_ENABLED) \
+            or (spec.key == "ocrspace" and not OCRSPACE_API_KEY)
+        if unconfigured:
+            status = "未配置"
+        elif not row["success_count"] and not row["fail_count"]:
+            status = "无记录"
+        elif (row["last_ok"] or 0) >= (row["last_fail"] or 0):
+            status = "成功"
         else:
-            ok_n, fail_n = st["ok"], st["fail"]
-            if (st["last_ok"] or 0) >= (st["last_fail"] or 0):
-                status, last_time, last_error = "成功", _iso(st["last_ok"]), None
-            else:
-                status, last_time = "失败", _iso(st["last_fail"])
-                last_error = st["last_error"]
+            status = "失败"
         item = {
-            "key": key, "name": name, "provider": provider,
-            "purpose": purpose, "role": role, "last_status": status,
-            "last_time": last_time, "last_error": last_error,
-            "success_count": ok_n, "fail_count": fail_n,
+            "key": spec.key, "name": spec.name, "provider": spec.provider,
+            "purpose": spec.purpose, "role": spec.role,
+            "last_status": status,
+            "last_time": _iso(max(row["last_ok"] or 0,
+                                  row["last_fail"] or 0) or None),
+            "last_error": row["last_error"] if status == "失败" else None,
+            "success_count": row["success_count"],
+            "fail_count": row["fail_count"],
+            # 统一管理字段
+            "health": "未配置" if unconfigured else row["health"],
+            "budget_per_min": row["budget_per_min"],
+            "eff_per_min": row["eff_per_min"],
+            "used_last_min": row["used_last_min"],
+            "concurrency": row["concurrency"],
+            "eff_concurrency": row["eff_concurrency"],
+            "in_flight": row["in_flight"],
+            "breaker_fails": row["breaker_fails"],
+            "breaker_secs": row["breaker_secs"],
+            "breaker_until": _iso(row["breaker_until"]),
+            "throttle_level": row["throttle_level"],
+            "silence_state": row["silence_state"],
+            "silence_until": _iso(row["silence_until"]),
+            "fail_rate_5m": row["fail_rate_5m"],
+            "consec_fail": row["consec_fail"],
+            "last_ok": _iso(row["last_ok"]),
+            "last_fail": _iso(row["last_fail"]),
+            "last_fail_error": row["last_error"],
         }
-        by_key[key] = item
+        by_key[spec.key] = item
         items.append(item)
     groups = []
     for gname, keys in _SOURCE_GROUPS:
@@ -13636,7 +13505,7 @@ def _is_transient_f10_error(e: Exception) -> bool:
     其余异常才记 fail（1 天后重试）。"""
     if isinstance(e, _ThrottledFetch):
         return True
-    if isinstance(e, RuntimeError) and "circuit open" in str(e):
+    if isinstance(e, _upstream_reg.UpstreamSuppressed):
         return True
     if isinstance(e, httpx.HTTPStatusError):
         status = e.response.status_code if e.response is not None else 0
@@ -13646,16 +13515,14 @@ def _is_transient_f10_error(e: Exception) -> bool:
 
 async def _fetch_stock_concepts(code: str) -> list:
     """同花顺 F10 逐股概念 -> [(theme_id, rank)]（与精选表 clid 交集）。
-    限速与东财 F10 共用信号量+间隔（礼貌抓取）；失败抛异常由调用方
-    按 _is_transient_f10_error 分类记 retry/fail，不重试轰炸。"""
-    async with _f10_sem:
-        if _breaker_open("ths_f10_concept"):
-            # 熔断已开：快速失败，别让整批任务排队等 0.3s 间隔空转。
-            raise _ThrottledFetch(f"ths f10 circuit open: {code}")
-        await _f10_throttle()
+    限速走登记表 gate_group=f10（与东财 F10 合并限流）；熔断/预算
+    抑制转 _ThrottledFetch，调用方按瞬时失败记 retry，不重试轰炸。"""
+    try:
         resp = await upstream_get(
             f"https://basic.10jqka.com.cn/{code}/concept.html",
             referer="https://basic.10jqka.com.cn/", timeout=10)
+    except _upstream_reg.UpstreamSuppressed as e:
+        raise _ThrottledFetch(f"ths f10 suppressed: {code}: {e}") from e
     text = resp.content.decode("gbk", "ignore") if resp.content else resp.text
     concepts = _parse_ths_f10_concepts(text)
     if not concepts:

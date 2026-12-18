@@ -10,6 +10,7 @@ upstream_get is mocked; DB writes go to a temp file.
 """
 import asyncio
 import json
+import os
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -29,6 +30,10 @@ _TMP_DB = None
 
 
 def setUpModule():
+    # 本文件测 push2his->push2 双主机兜底逻辑（非静默期行为）；
+    # 2026-12-18 起 push2 系默认静默 7 天，静默本身见
+    # test_upstream_registry，这里显式关闭静默测兜底链。
+    os.environ["FUND_UPSTREAM_SILENCE_OFF"] = "1"
     global _TMPDIR, _TMP_DB
     _TMPDIR = tempfile.TemporaryDirectory()
     _TMP_DB = Path(_TMPDIR.name) / "test.db"
@@ -45,6 +50,7 @@ def setUpModule():
 
 
 def tearDownModule():
+    os.environ.pop("FUND_UPSTREAM_SILENCE_OFF", None)
     patch.stopall()
     _TMPDIR.cleanup()
 

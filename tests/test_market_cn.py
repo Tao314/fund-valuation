@@ -10,6 +10,7 @@ All DB writes go to a temp file.
 """
 import asyncio
 import json
+import os
 import tempfile
 import unittest
 from datetime import date, datetime, timezone
@@ -30,6 +31,9 @@ SEED_VALUES = [float(r["amount_yi"]) for r in SEED]
 
 
 def setUpModule():
+    # 东财 kline 刷新测的是非静默期行为；push2 系静默（2026-12-18）
+    # 本身见 test_upstream_registry。
+    os.environ["FUND_UPSTREAM_SILENCE_OFF"] = "1"
     global _TMPDIR, _TMP_DB
     _TMPDIR = tempfile.TemporaryDirectory()
     _TMP_DB = Path(_TMPDIR.name) / "test.db"
@@ -46,6 +50,7 @@ def setUpModule():
 
 
 def tearDownModule():
+    os.environ.pop("FUND_UPSTREAM_SILENCE_OFF", None)
     patch.stopall()
     _TMPDIR.cleanup()
 

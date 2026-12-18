@@ -24,6 +24,10 @@
 东财10/新浪5/同花顺3/淘股吧6），UA 伪装、无 Cookie、不绕登录/验证码，
 与原脚本一致。论坛编号映射（SINA_BIDS/THS_CONFIG）由 store.py 从
 SQLite 载入/回写，不再落文件。
+
+上游统一管理（2026-12-18）：每次 HTTP 尝试经 upstream_registry
+manager 放行/记账（baro_* 登记：预算/并发/熔断/降速），与估值侧
+同一事实源；被抑制快速失败、不重试。
 """
 
 from __future__ import annotations
@@ -38,6 +42,8 @@ import urllib.request
 from collections import defaultdict
 from datetime import datetime, timedelta
 from typing import Dict, List, Mapping, Tuple
+
+import upstream_registry as _upstream_reg
 
 from . import common
 from .lexicon import *  # noqa: F401,F403
@@ -67,21 +73,34 @@ def request_text(
         "Accept-Encoding": "identity",
         "Connection": "close",
     }
+    source_key = _upstream_reg.classify(url)
     last_error: Exception | None = None
     for attempt in range(attempts):
+        ticket = None
         try:
+            ticket = _upstream_reg.manager.acquire_sync(
+                source_key, url, max_wait=30)
             request = urllib.request.Request(url, headers=headers)
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 body = response.read()
                 charset = response.headers.get_content_charset() or "utf-8"
                 try:
-                    return body.decode(charset)
+                    text = body.decode(charset)
                 except (LookupError, UnicodeDecodeError):
-                    return body.decode("utf-8", errors="replace")
+                    text = body.decode("utf-8", errors="replace")
+            _upstream_reg.manager.record(source_key, True, ticket=ticket)
+            return text
+        except _upstream_reg.UpstreamSuppressed as exc:
+            # 熔断/预算抑制：快速失败走 pipeline 的单源失败处理，不重试。
+            raise RuntimeError(f"读取失败：{url} ({exc})") from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            _upstream_reg.manager.record(
+                source_key, False, f"{type(exc).__name__}: {exc}", ticket)
             last_error = exc
             if attempt + 1 < attempts:
                 time.sleep(1.2 * (2 ** attempt))
+        finally:
+            _upstream_reg.manager.release(ticket)
     raise RuntimeError(f"读取失败：{url} ({last_error})")
 
 

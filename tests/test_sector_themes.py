@@ -409,8 +409,8 @@ class TestBackfill(unittest.TestCase):
                 "x", request=req,
                 response=httpx.Response(code, request=req))
         for e in (app._ThrottledFetch("empty"),
-                  RuntimeError("upstream suppressed: ths_f10_concept"
-                               " circuit open"),
+                  app._upstream_reg.UpstreamSuppressed(
+                      "ths_f10_concept", "circuit open"),
                   status_err(403), status_err(429),
                   status_err(500), status_err(503),
                   httpx.ConnectError("x", request=req),
@@ -422,18 +422,17 @@ class TestBackfill(unittest.TestCase):
             self.assertFalse(app._is_transient_f10_error(e), repr(e))
 
     def test_fetch_concepts_breaker_fast_fail_and_empty_throttled(self):
-        upstream = AsyncMock()
-        with patch.object(app, "_breaker_open", return_value=True), \
-                patch.object(app, "upstream_get", upstream):
+        # 熔断/预算抑制由统一管理抛 UpstreamSuppressed，转瞬时失败
+        suppressed = AsyncMock(side_effect=app._upstream_reg
+                               .UpstreamSuppressed("ths_f10_concept",
+                                                   "circuit open"))
+        with patch.object(app, "upstream_get", suppressed):
             with self.assertRaises(app._ThrottledFetch):
                 asyncio.run(app._fetch_stock_concepts("600519"))
-        upstream.assert_not_called()  # 熔断开时不发请求、不排队空转
 
         empty = AsyncMock(return_value=FakeResp(
             "<html></html>", content=b"<html></html>"))
-        with patch.object(app, "_breaker_open", return_value=False), \
-                patch.object(app, "_f10_throttle", AsyncMock()), \
-                patch.object(app, "upstream_get", empty):
+        with patch.object(app, "upstream_get", empty):
             with self.assertRaises(app._ThrottledFetch):
                 asyncio.run(app._fetch_stock_concepts("600519"))
 
