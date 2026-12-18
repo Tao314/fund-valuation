@@ -309,6 +309,20 @@ def init_db():
             mae_raw REAL,
             mae_cal REAL,
             updated_at REAL NOT NULL);
+        CREATE TABLE IF NOT EXISTS fund_benchmark(
+            fund_code TEXT PRIMARY KEY,
+            benchmark TEXT,
+            fund_name TEXT,
+            fetched_at REAL NOT NULL);
+        CREATE TABLE IF NOT EXISTS fund_bond_beta(
+            fund_code TEXT PRIMARY KEY,
+            alpha REAL,
+            beta REAL,
+            n INTEGER NOT NULL DEFAULT 0,
+            mae_raw REAL,
+            mae_cal REAL,
+            proxy_code TEXT,
+            updated_at REAL NOT NULL);
         CREATE TABLE IF NOT EXISTS fund_holders(
             fund_code TEXT PRIMARY KEY,
             holder_count INTEGER,
@@ -1945,6 +1959,12 @@ def admin_drift(threshold: float = DRIFT_THRESHOLD_PCT,
             names.setdefault(r["fund_code"], r["fund_code"])
         beta = {r["fund_code"]: dict(r) for r in conn.execute(
             "SELECT * FROM fund_beta").fetchall()}
+        try:
+            for r in conn.execute(
+                    "SELECT * FROM fund_bond_beta WHERE n>0").fetchall():
+                beta[r["fund_code"]] = dict(r)
+        except Exception:
+            pass
     rows = drift_rows(beta, names, threshold)
     over = sum(1 for r in rows if r["status"] == "over")
     unknown = sum(1 for r in rows if r["status"] == "unknown")
@@ -3622,7 +3642,12 @@ def _cache_holdings(code: str, parsed: dict, source: str, old_row=None) -> bool:
 def to_sina_symbol(code: str) -> Optional[str]:
     code = code.strip()
     if re.fullmatch(r"\d{6}", code):
-        return ("sh" if code[0] in "69" else "sz") + code
+        # SH: 6/9 stocks+B-shares, 5xxxxx ETF/LOF, 11xxxx convertibles.
+        # SZ: 0/3 stocks, 15/16xxxx ETF/LOF, 12xxxx convertibles.
+        # (11xxxx used to map to sz -- wrong market, no quote -- so SH
+        # convertibles never counted as quotable holdings.)
+        return ("sh" if code[0] in "69" or code.startswith(("5", "11"))
+                else "sz") + code
     if re.fullmatch(r"\d{5}", code):
         return "hk" + code
     if re.fullmatch(r"[A-Za-z][A-Za-z0-9.\-]*", code):
@@ -3782,7 +3807,7 @@ async def fetch_industry(code: str) -> Optional[str]:
             return None
     if code.startswith("92") or code[0] in "48":
         prefix = "BJ"
-    elif code[0] in "69":
+    elif code[0] in "695" or code.startswith("11"):
         prefix = "SH"
     else:
         prefix = "SZ"
@@ -4638,6 +4663,22 @@ TRENDS_FAIL_BACKOFF = 120   # seconds, per-secid upstream failure backoff
                             # (900 in v1.4.0; with a realtime primary a
                             # 15min blind spot after one transient
                             # failure recreates the delay being fixed)
+TRENDS_NO_DATA_BACKOFF = 24 * 3600
+                            # seconds, per-secid backoff after a
+                            # definitive short payload (Tencent
+                            # answered for today with 0-1 minute
+                            # points: convertible/pure bonds and other
+                            # securities with no minute data). Retrying
+                            # every 10-minute rotation turn (x2 attempts
+                            # plus Eastmoney/Yahoo fallbacks) was ~463
+                            # secids of pure load on 2026-12-18 and
+                            # helped trip Tencent WAF 501s; retry next
+                            # day instead (a halted stock resumes, a
+                            # bond stays excluded by code class below).
+_TRENDS_FUTURE_TOLERANCE = 120
+                            # seconds; a minute point stamped more
+                            # than this ahead of now is a pre-open
+                            # full-day template point, never real data
 
 
 def _in_trading_window(now: Optional[datetime] = None) -> bool:
@@ -4711,16 +4752,20 @@ _market_map_cache: dict = {}    # fund code -> (market map, ts)
 
 def _secid_candidates(code: str, market_map: Optional[dict]) -> list:
     """Ordered Eastmoney secid candidates for a holding code (verified
-    2026-11-20): SH 6xxxxx/900xxx B-shares -> 1.; SZ 0/3 -> 0.; BJ 4/8 and
-    920xxx -> 0.; HK 5-digit -> 116.; US alpha -> pingzhongdata prefix
-    (105 NASDAQ / 106 NYSE / 107 AMEX) or try 105, 106, 107 in order."""
+    2026-11-20): SH 6xxxxx/900xxx B-shares, 5xxxxx ETF/LOF and 11xxxx
+    convertibles -> 1.; SZ 0/3, 15/16xxxx ETF/LOF and 12xxxx
+    convertibles -> 0.; BJ 4/8 and 920xxx -> 0.; HK 5-digit -> 116.;
+    US alpha -> pingzhongdata prefix (105 NASDAQ / 106 NYSE / 107
+    AMEX) or try 105, 106, 107 in order."""
     c = (code or "").strip().upper()
     if re.fullmatch(r"\d{6}", c):
-        if c[0] == "6":
-            return [f"1.{c}"]
+        if c[0] in "65" or c.startswith("11"):
+            return [f"1.{c}"]  # SH stocks/ETF/convertibles
         if c[0] == "9":
             return [f"0.{c}", f"1.{c}"] if c.startswith("92") else [f"1.{c}"]
-        return [f"0.{c}"]  # 0/3 Shenzhen, 4/8 Beijing
+        # 0/3 Shenzhen stocks, 12xxxx convertibles, 15/16xxxx ETF/LOF,
+        # 4/8 Beijing
+        return [f"0.{c}"]
     if re.fullmatch(r"\d{5}", c):
         return [f"116.{c}"]
     if re.fullmatch(r"[A-Z][A-Z0-9.\-]*", c):
@@ -4883,6 +4928,150 @@ async def holding_quote_symbol(h: dict, market_map: Optional[dict]) -> Optional[
     return to_sina_symbol(h["code"])
 
 
+
+# A-share code classes that actually trade with minute data on
+# Tencent/Eastmoney: stocks (00/30/60/68, BJ 43/83/87/88/920, B-shares
+# 200/900), indexes (000/399) and exchange funds (15/16/18 SZ,
+# 50/51/56/58 SH incl. ETFs, LOFs and REITs 180/508). Everything else
+# in a holdings list -- pure bonds (01/02/10/12/13...), convertibles
+# (11 SH / 12 SZ), repos (20) and other bond-market codes -- has no
+# Tencent minute series: the minute query answers today with 0 points
+# every time. Those holdings must never enter the trends rotation
+# (2026-12-18: 463 such secids, 7570 short-payload logs, Tencent 501
+# circuit 15:47-16:12). Feeder tracking indexes and bond-proxy ETFs
+# are secid entries, not holdings, and are never filtered by this:
+# 511380/511260 etc. are 51-prefix ETFs with real minute data, and a
+# feeder index secid (1.000300, 2.xxxxxx CSI, 116.xxxxx) keeps its
+# fetch -- the short-payload backoff below bounds it if it truly has
+# no minute data (e.g. a bond index).
+_A_MINUTE_PREFIX2 = {"00", "15", "16", "18", "30", "43", "50", "51",
+                     "56", "58", "60", "68", "83", "87", "88"}
+_A_MINUTE_PREFIX3 = {"200", "302", "399", "900", "920"}
+
+
+def _a_share_code_has_minute_data(code: str) -> bool:
+    c = (code or "").strip().upper()
+    return bool(re.fullmatch(r"\d{6}", c)) and \
+        (c[:2] in _A_MINUTE_PREFIX2 or c[:3] in _A_MINUTE_PREFIX3)
+
+
+def _holding_has_minute_data(code: str, market_map: Optional[dict] = None,
+                             market: Optional[str] = None) -> bool:
+    """True when a holding can have a minute-trends series at all.
+
+    Known-market holdings (overseas archive) and JP/KR/TW candidates
+    resolve to exact listings with Eastmoney minute data; HK 5-digit
+    and US alpha tickers have Tencent/Yahoo minute data; A-share
+    6-digit codes only for the traded classes above. 7-digit bond
+    codes, bond/convertible 6-digit codes and unresolvable shapes
+    return False so no warm/rotation/series path ever spends an
+    upstream request on them."""
+    c = (code or "").strip().upper()
+    m = (market or "").strip().upper()
+    if m in ("JP", "KR", "TW", "HK", "US"):
+        return bool(c)
+    if m == "A":
+        return _a_share_code_has_minute_data(c)
+    if _em_want_types(c, market_map):
+        return True    # JP/KR/TW listing via Eastmoney secid
+    if re.fullmatch(r"\d{6}", c):
+        return _a_share_code_has_minute_data(c)
+    if re.fullmatch(r"\d{5}", c):
+        return True    # HK
+    if re.fullmatch(r"[A-Z][A-Z0-9.\-]*", c):
+        return True    # US ticker
+    return False
+
+
+def _holding_market(code: str, market_map: Optional[dict] = None,
+                    market: Optional[str] = None) -> Optional[str]:
+    """A/HK/US/JP/KR/TW for rotation session filtering, else None
+    (unknown markets stay in the pool -- fail open)."""
+    c = (code or "").strip().upper()
+    m = (market or "").strip().upper()
+    if m in ("A", "HK", "US", "JP", "KR", "TW"):
+        return m
+    want = _em_want_types(c, market_map)
+    if want:
+        return {"\u65e5\u80a1": "JP", "\u97e9\u80a1": "KR",
+                "\u53f0\u80a1": "TW"}.get(want[0])
+    if re.fullmatch(r"\d{6}", c):
+        return "A"
+    if re.fullmatch(r"\d{5}", c):
+        return "HK"
+    if re.fullmatch(r"[A-Z][A-Z0-9.\-]*", c):
+        return "US"
+    return None
+
+
+class _ShortTrendsPayload(RuntimeError):
+    """Tencent answered for today\'s session with 0-1 minute points:
+    definitive no-minute-data for this secid today (not a transient
+    failure). Never retried immediately; the caller backs the secid
+    off for TRENDS_NO_DATA_BACKOFF after the fallbacks also yield
+    nothing."""
+
+
+def _usable_trends_payload(secid: str, date_str: str,
+                           payload: Optional[dict],
+                           fetched_at: Optional[float] = None,
+                           now_ts: Optional[float] = None) -> Optional[dict]:
+    """Cleaned trends payload, or None when it cannot be date_str\'s
+    base curve.
+
+    2026-12-18: 14 rows fetched pre-open (04:47-04:59) held a
+    full-day template (lunch-break points, last point 15:00 in the
+    future); stale_ok served them all day, the future tail blocked
+    every own-minute-point merge, and the secids were not in the
+    rotation pool so nothing ever refreshed them. Guards, applied on
+    both write and read so existing poison rows self-clean:
+    - an A/HK/CSI row fetched before the 09:30 open on its own date
+      cannot contain that session\'s data -- reject it whole (the
+      trimmed morning template would otherwise pass as flat data);
+    - points stamped in the future (beyond tolerance) are template
+      points -- drop them;
+    - lunch-break points are fake (A 11:31-12:59, HK 12:01-12:59,
+      JP 10:31-11:29 Beijing; Yahoo forward-fills nulls across
+      lunch, Eastmoney templates fill it) -- drop them, keeping the
+      11:30/12:00 and 13:00 endpoints.
+    US/JP/KR/TW secids keep their own session shapes (future trim
+    only, plus JP lunch above)."""
+    if not payload or not payload.get("points"):
+        return None
+    prefix = (secid or "").split(".", 1)[0]
+    if fetched_at and prefix in ("0", "1", "2", "116"):
+        fetched_cn = datetime.fromtimestamp(fetched_at, CN_TZ)
+        if fetched_cn.strftime("%Y-%m-%d") == date_str and \
+                fetched_cn.weekday() < 5 and \
+                fetched_cn.hour * 60 + fetched_cn.minute < 570:
+            return None
+    now = time.time() if now_ts is None else now_ts
+    points = []
+    for pt in payload["points"]:
+        try:
+            ts, close = int(pt[0]), pt[1]
+        except (TypeError, ValueError, IndexError):
+            continue
+        if ts > now + _TRENDS_FUTURE_TOLERANCE:
+            continue
+        if prefix in ("0", "1", "2", "116", "176"):
+            cn_dt = datetime.fromtimestamp(ts, CN_TZ)
+            mins = cn_dt.hour * 60 + cn_dt.minute
+            if prefix == "116":
+                if 720 < mins < 780:
+                    continue
+            elif prefix == "176":
+                if 630 < mins < 690:
+                    continue
+            elif 690 < mins < 780:
+                continue
+        points.append([ts, close])
+    if not points:
+        return None
+    points.sort()
+    return {**payload, "points": points}
+
+
 def _tencent_code(secid: str) -> Optional[str]:
     """Tencent (gtimg) symbol for an Eastmoney secid, or None when Tencent
     has no equivalent (JP/KR/TW 176/177/178, CSI indices 2.)."""
@@ -4912,7 +5101,8 @@ def _yahoo_symbol(secid: str) -> Optional[str]:
         return code.lstrip("0").zfill(4) + ".HK"
     if prefix == "1":
         return code + ".SS"
-    if prefix == "0" and code[:1] in ("0", "3"):
+    if prefix == "0" and (code[:1] in ("0", "3")
+                           or code[:2] in ("12", "15", "16")):
         return code + ".SZ"
     return None
 
@@ -4967,7 +5157,7 @@ async def _fetch_tencent_trends_once(secid: str, date_str: str,
         # session, so serve it; rejecting <10 kept the curve empty for
         # the first ~10 minutes (2026-12-16). 0-1 points (convertible
         # bonds have no Tencent minute data) still falls back.
-        raise RuntimeError(
+        raise _ShortTrendsPayload(
             f"short tencent trends payload: {len(points)} points")
     points.sort()
     print(f"[trends] {secid} via tencent", flush=True)
@@ -4996,13 +5186,24 @@ async def _fetch_tencent_trends(secid: str, date_str: str) -> Optional[dict]:
     after a short jittered backoff (semaphore released while waiting),
     and one log line per failed attempt with exception type + HTTP
     status. Returns None after the final failure (caller falls back
-    to Eastmoney/Yahoo unchanged)."""
+    to Eastmoney/Yahoo unchanged), except a definitive short payload
+    (0-1 points for today), which raises _ShortTrendsPayload without
+    retrying so the caller can apply the 24h no-data backoff."""
     tcode = _tencent_code(secid)
     if not tcode:
         return None
     for attempt in range(1, _TENCENT_TRENDS_ATTEMPTS + 1):
         try:
             return await _fetch_tencent_trends_once(secid, date_str, tcode)
+        except _ShortTrendsPayload:
+            # Definitive no-minute-data today: a retry doubles the
+            # wasted request and cannot help. Propagate so the caller
+            # can apply the 24h no-data backoff once its fallbacks
+            # also yield nothing (2026-12-18: short payloads were
+            # retried, then Eastmoney/Yahoo, every rotation turn).
+            print(f"[trends] {secid} tencent short payload "
+                  f"(no minute data, not retried)", flush=True)
+            raise
         except Exception as e:
             status = getattr(getattr(e, "response", None),
                              "status_code", None)
@@ -5110,24 +5311,45 @@ async def _fetch_stock_trends_once(secid: str, date_str: str,
     the full-day base curve from DB in seconds instead of refetching
     every holding through the per-source budget (2026-12-18: curves
     showed only the own-points afternoon tail for minutes). Only a
-    missing row still fetches upstream."""
+    missing row still fetches upstream -- or a poison row (pre-open
+    template, see _usable_trends_payload), which is deleted and
+    refreshed instead of served, bounded by the failure backoff."""
     today_str = datetime.now(CN_TZ).strftime("%Y-%m-%d")
     with db() as conn:
         row = conn.execute(
             "SELECT payload, fetched_at FROM stock_trends_cache WHERE secid=? AND date=?",
             (secid, date_str)).fetchone()
-    if row and not force and (stale_ok or date_str < today_str
+    # Read-side sanity (see _usable_trends_payload): a pre-open
+    # template row is deleted, never served as today's base curve,
+    # and the fetch below refreshes it -- stale_ok included, since
+    # the row is fake however old it is. The per-secid failure
+    # backoff still bounds that refresh to once per backoff window.
+    cleaned_row = _usable_trends_payload(
+        secid, date_str, json.loads(row["payload"]),
+        fetched_at=row["fetched_at"]) if row else None
+    if row and cleaned_row is None:
+        with db() as conn:
+            conn.execute(
+                "DELETE FROM stock_trends_cache WHERE secid=? AND date=?",
+                (secid, date_str))
+        row = None
+    if cleaned_row and not force and (stale_ok or date_str < today_str
                               or time.time() - row["fetched_at"] < _trends_ttl()):
-        return json.loads(row["payload"])
+        return cleaned_row
 
     def _fallback():
-        if row:
-            return json.loads(row["payload"])
+        if cleaned_row:
+            return cleaned_row
         with db() as conn:
             latest = conn.execute(
-                "SELECT payload FROM stock_trends_cache WHERE secid=? "
-                "ORDER BY date DESC LIMIT 1", (secid,)).fetchone()
-        return json.loads(latest["payload"]) if latest else None
+                "SELECT payload, fetched_at, date FROM stock_trends_cache "
+                "WHERE secid=? ORDER BY date DESC LIMIT 1",
+                (secid,)).fetchone()
+        if not latest:
+            return None
+        return _usable_trends_payload(
+            secid, latest["date"], json.loads(latest["payload"]),
+            fetched_at=latest["fetched_at"])
 
     # Per-secid failure backoff (v1.4.0): after all upstreams fail, skip
     # upstream calls for TRENDS_FAIL_BACKOFF so the warm loop doesn't
@@ -5136,14 +5358,21 @@ async def _fetch_stock_trends_once(secid: str, date_str: str,
         return _fallback()
 
     payload = None
-    hard_fail = True   # stays True only if every Eastmoney host hard-fails
+    short_payload = False   # Tencent definitively has no minute data
     tencent_tried = False
     if date_str == today_str and secid.split(".", 1)[0] in ("0", "1", "116"):
         tencent_tried = True
         try:
             payload = await _fetch_tencent_trends(secid, date_str)
+        except _ShortTrendsPayload:
+            short_payload, payload = True, None
         except Exception:
             payload = None
+        # Write-side sanity: a pre-open/full-day template payload is
+        # discarded here so the fallbacks get their chance and the
+        # poison row is never cached in the first place.
+        payload = _usable_trends_payload(
+            secid, date_str, payload, fetched_at=time.time())
     for host in TRENDS_HOSTS if payload is None else ():
         if _upstream_manager.is_silenced_url(
                 f"https://{host}.eastmoney.com/"):
@@ -5157,7 +5386,6 @@ async def _fetch_stock_trends_once(secid: str, date_str: str,
             data = resp.json().get("data")
             if not data:
                 continue    # throttled/empty on this host: try the next
-            hard_fail = False   # host answered (points may still be empty)
             points = []
             for line in data.get("trends") or []:
                 parts = line.split(",")
@@ -5168,11 +5396,15 @@ async def _fetch_stock_trends_once(secid: str, date_str: str,
                 except (ValueError, IndexError):
                     continue
             if points:
-                payload = {"pre_close": _fnum(data.get("preClose")),
-                           "points": points}
-                if host != TRENDS_HOSTS[0]:
-                    print(f"[trends] {secid} via {host}", flush=True)
-                break
+                payload = _usable_trends_payload(
+                    secid, date_str,
+                    {"pre_close": _fnum(data.get("preClose")),
+                     "points": points}, fetched_at=time.time())
+                if payload:
+                    if host != TRENDS_HOSTS[0]:
+                        print(f"[trends] {secid} via {host}", flush=True)
+                    break
+                # Template-only payload from this host: try the next.
         except Exception:
             continue
 
@@ -5184,11 +5416,17 @@ async def _fetch_stock_trends_once(secid: str, date_str: str,
             payload = await _fetch_yahoo_trends(secid, date_str)
         except Exception:
             payload = None
+        payload = _usable_trends_payload(
+            secid, date_str, payload, fetched_at=time.time())
         if payload is None and not tencent_tried:
             try:
                 payload = await _fetch_tencent_trends(secid, date_str)
+            except _ShortTrendsPayload:
+                short_payload, payload = True, None
             except Exception:
                 payload = None
+            payload = _usable_trends_payload(
+                secid, date_str, payload, fetched_at=time.time())
 
     if payload and payload.get("points"):
         if not payload.get("pre_close") and \
@@ -5207,8 +5445,13 @@ async def _fetch_stock_trends_once(secid: str, date_str: str,
                 (secid, date_str, json.dumps(payload), time.time()))
         return payload
 
-    if hard_fail:
-        _trends_fail_until[secid] = time.time() + TRENDS_FAIL_BACKOFF
+    # Every total failure backs off: short payload (definitive
+    # no-minute-data) for 24h, anything else for TRENDS_FAIL_BACKOFF.
+    # The old hard-fail-only gate left a hole -- Eastmoney answering
+    # empty with Tencent/Yahoo also empty set no backoff at all, so
+    # stale_ok series computes refetched the secid on every pass.
+    _trends_fail_until[secid] = time.time() + (
+        TRENDS_NO_DATA_BACKOFF if short_payload else TRENDS_FAIL_BACKOFF)
     return _fallback()
 
 
@@ -5238,6 +5481,13 @@ async def fetch_holding_trends(code: str, market_map: Optional[dict], date_str: 
     API instead (see resolve_em_secid); holdings with a known market
     (overseas archive) build the secid directly from code + market."""
     c = (code or "").strip().upper()
+    if not _holding_has_minute_data(c, market_map, market):
+        # Bond/convertible/other no-minute-data code class: never
+        # spend an upstream request on it from any path (rotation,
+        # warm, prewarm, series). Bond funds ride their proxy ETF,
+        # feeder funds their tracking index -- neither goes through
+        # here as a holding.
+        return None
     if not force and not stale_ok and time.time() - _secid_fail_at.get(c, 0) < _trends_ttl():
         return None
     async with _trends_sem:
@@ -5529,49 +5779,499 @@ def _quoted_weight(holdings: list, syms: list, quotes: dict) -> float:
     return w
 
 
-# Bond-ETF proxies by fund subtype (live Sina quotes, same path as the
-# old single 511260 proxy; verified 2026-11-26). Keys are matched as
-# substrings of the Eastmoney FTYPE, first match wins.
-BOND_PROXIES = {
-    "可转债": ("1.511380", "sh511380", "可转债ETF博时"),
-    "中短债": ("1.511360", "sh511360", "短融ETF海富通"),
-    "短债": ("1.511360", "sh511360", "短融ETF海富通"),
-    "信用": ("1.511200", "sh511200", "信用债ETF华夏"),
-    "城投": ("1.511220", "sh511220", "城投债ETF海富通"),
-    "地方债": ("1.511060", "sh511060", "5年地方债ETF海富通"),
+# Bond-ETF proxy upgrade (2026-12-18 backtest, ~/truenav-backtest/
+# report-bond.md): proxy selection by fund name + performance-benchmark
+# component weights + explicit tenor (combined_proxy), plus a per-fund
+# alpha/beta duration scaling fitted on the selected proxy (see
+# _compute_bond_beta). The old FTYPE-substring table stays as the
+# no-information fallback: convertible/credit/chengtou fund FTYPEs are
+# mostly 债券型-混合二级/长债, so the subtype trigger alone never
+# reached those proxies. Branch: bond-type or 指数型-固收 funds with
+# no quotable holding (quoted_w == 0); money funds never enter.
+# code -> (trends secid, Sina symbol, display name); 159xxx are SZ
+# (sz/0.), the rest SH (sh/1.).
+BOND_PROXY_CATALOG = {
+    "511260": ("1.511260", "sh511260", "十年国债ETF国泰"),
+    "511010": ("1.511010", "sh511010", "5年国债ETF国泰"),
+    "511090": ("1.511090", "sh511090", "30年国债ETF鹏扬"),
+    "511520": ("1.511520", "sh511520", "政金债ETF富国"),
+    "159649": ("0.159649", "sz159649", "国开债ETF华安"),
+    "159650": ("0.159650", "sz159650", "国开债ETF博时"),
+    "511360": ("1.511360", "sh511360", "短融ETF海富通"),
+    "511200": ("1.511200", "sh511200", "信用债ETF华夏"),
+    "511030": ("1.511030", "sh511030", "公司债ETF平安"),
+    "511220": ("1.511220", "sh511220", "城投债ETF海富通"),
+    "511380": ("1.511380", "sh511380", "可转债ETF博时"),
+    "511060": ("1.511060", "sh511060", "5年地方债ETF海富通"),
+    "511270": ("1.511270", "sh511270", "10年地方债ETF海富通"),
+    "159816": ("0.159816", "sz159816", "0-4年地方债ETF鹏华"),
 }
-BOND_PROXY_DEFAULT = ("1.511260", "sh511260", "十年国债ETF国泰")
-BOND_PROXY_SYMBOLS = sorted(
-    {p[1] for p in BOND_PROXIES.values()} | {BOND_PROXY_DEFAULT[1]})
+# Legacy subtype table (fallback selection only), first match wins.
+BOND_PROXIES = {
+    "可转债": BOND_PROXY_CATALOG["511380"],
+    "中短债": BOND_PROXY_CATALOG["511360"],
+    "短债": BOND_PROXY_CATALOG["511360"],
+    "信用": BOND_PROXY_CATALOG["511200"],
+    "城投": BOND_PROXY_CATALOG["511220"],
+    "地方债": BOND_PROXY_CATALOG["511060"],
+}
+BOND_PROXY_DEFAULT = BOND_PROXY_CATALOG["511260"]
+BOND_PROXY_SYMBOLS = sorted(p[1] for p in BOND_PROXY_CATALOG.values())
+BOND_PROXY_SECIDS = sorted(p[0] for p in BOND_PROXY_CATALOG.values())
+# Credit proxy quote missing (511200 listed 2025-01, thin book) ->
+# fall back to the older company-bond ETF, same chain as the backtest.
+_BOND_PROXY_FALLBACK = {"511200": "511030"}
+FUND_BENCHMARK_TTL = 30 * 86400   # benchmark/name rarely change
+_BENCHMARK_FAIL_BACKOFF = 3600    # F10 retry delay after a failed fetch
+_benchmark_tasks: dict = {}       # fund_code -> refresh Task
+_benchmark_fail_at: dict = {}     # fund_code -> last failure ts
+_BOND_BETA_MIN_N = 40             # pairs needed to calibrate (backtest)
+_BOND_CREDIT_PAT = r"信用债|公司债|企业债|产业债|中高等级|高收益债|科创债|民企债|信用类"
 
 
-def _bond_proxy_for(fund_type: str):
-    """(trends secid, Sina symbol, display name) for a bond fund's
-    subtype. Duration-weighted holdings aren't feasible — holdings are
-    individual bonds with no live price (7-digit codes have no Sina
-    symbol, 6-digit come back 0.00%) and no duration in the F10
-    payload — so the proxy is chosen by subtype instead: convertibles
-    move with equities, short bonds barely move, credit and rates sit
-    in between. Long/mixed/unknown subtypes keep the old 511260."""
+def _is_bond_proxy_ftype(fund_type: Optional[str]) -> bool:
+    """Bond-proxy branch eligibility by FTYPE: bond funds and
+    指数型-固收 (which carries no 债券 substring and used to fall
+    through to a ~0 holdings estimate). Money funds are neither."""
     t = fund_type or ""
-    for key, proxy in BOND_PROXIES.items():
+    return "债券" in t or "指数型-固收" in t
+
+
+def _prod_bond_proxy_code(fund_type: str) -> str:
+    """Legacy FTYPE-substring selection (no name/benchmark info)."""
+    t = fund_type or ""
+    for key, code in (("可转债", "511380"), ("中短债", "511360"),
+                      ("短债", "511360"), ("信用", "511200"),
+                      ("城投", "511220"), ("地方债", "511060")):
         if key in t:
-            return proxy
-    return BOND_PROXY_DEFAULT
+            return code
+    return "511260"
 
 
-def _bond_proxy_change(quoted_w: float, fund_type: str, quotes: dict):
-    """Proxy-ETF daily change when a bond-type fund has no quotable holding.
+def _bench_components(benchmark: Optional[str]) -> list:
+    """[(component_text, weight_pct_or_None)] split on + (backtest)."""
+    if not benchmark:
+        return []
+    out = []
+    for part in re.split(r"[+＋]", benchmark):
+        m = re.search(r"[*×xX]\s*(\d+(?:\.\d+)?)\s*%", part)
+        out.append((part.strip(), float(m.group(1)) if m else None))
+    return out
 
-    Returns the change% or None (not a bond fund, some holding is
-    quotable, or the proxy quote is missing -- callers then keep the
-    holdings-based estimate).
-    """
-    if quoted_w == 0 and fund_type and "债券" in fund_type:
-        bq = quotes.get(_bond_proxy_for(fund_type)[1])
-        if bq and bq.get("change_pct") is not None:
-            return bq["change_pct"]
+
+def _bench_weight(benchmark: Optional[str], pattern: str) -> float:
+    """Total benchmark weight (%) of components matching pattern.
+    A single-component benchmark without an explicit weight is 100;
+    a weightless component of a multi-component benchmark counts 0,
+    so a minor sleeve never drives selection."""
+    comps = _bench_components(benchmark)
+    if not comps:
+        return 0.0
+    total = 0.0
+    for text, w in comps:
+        if re.search(pattern, text):
+            total += w if w is not None else (100.0 if len(comps) == 1
+                                              else 0.0)
+    return total
+
+
+def _tenor_of_text(text: Optional[str]) -> Optional[float]:
+    """Explicit tenor (years, range midpoint) in a name/benchmark
+    component, or None (backtest tenor_of_text)."""
+    if not text:
+        return None
+    if re.search(r"30\s*年|超长", text):
+        return 30.0
+    m = re.search(r"(\d+(?:\.\d+)?)\s*[-~—]\s*(\d+(?:\.\d+)?)\s*年", text)
+    if m:
+        return (float(m.group(1)) + float(m.group(2))) / 2
+    m = re.search(r"(\d+(?:\.\d+)?)\s*年期?(?:国债|政金|国开|地方|政策性|农发)",
+                  text)
+    if m:
+        return float(m.group(1))
+    if re.search(r"短债|中短|超短|短融|同业存单", text):
+        return 1.0
+    if "长债" in text:
+        return 8.0
     return None
+
+
+def _bond_tenor(fund_name: str, benchmark: Optional[str]) -> Optional[float]:
+    """Explicit tenor: fund name first, else the highest-weight
+    benchmark component's tenor (a minor component's tenor must not
+    drive selection). Weightless multi-components all count 0, so
+    the first tenor-bearing one wins; a single weightless component
+    is the whole benchmark."""
+    t = _tenor_of_text(fund_name)
+    if t is not None:
+        return t
+    comps = _bench_components(benchmark)
+    if not comps:
+        return None
+    weights = [(w if w is not None else (100.0 if len(comps) == 1 else 0.0))
+               for _text, w in comps]
+    top = max(weights)
+    for (text, _w), w in zip(comps, weights):
+        if w == top:
+            t = _tenor_of_text(text)
+            if t is not None:
+                return t
+    return None
+
+
+def _is_short_bond(fund_name: str, benchmark: Optional[str],
+                   fund_type: str) -> bool:
+    t = _bond_tenor(fund_name, benchmark)
+    return ((fund_type or "") == "债券型-中短债"
+            or bool(re.search(r"短债|中短|超短|短融|同业存单",
+                              fund_name or ""))
+            or (t is not None and t <= 2.5))
+
+
+def _is_rates_bond(fund_name: str, benchmark: Optional[str]) -> bool:
+    text = (fund_name or "") + " " + (benchmark or "")
+    return bool(re.search(
+        r"国债|政金|政策性金融|国开|农发|口行|地方政府债|地方债|利率债|同业存单",
+        text))
+
+
+def _bond_proxy_code_for(fund_name: str = "",
+                         benchmark: Optional[str] = None,
+                         fund_type: str = "") -> str:
+    """Combined proxy selection (backtest combined_proxy): convertible
+    / chengtou / local-gov / credit by name or dominant benchmark
+    weight first, then explicit-tenor rates buckets, else the legacy
+    FTYPE rule. Short explicit tenor keeps 短融 (swapping short funds
+    to 0-3y 国开 made backtest MAE worse); only an 指数型-固收 fund
+    with an explicit rates tenor uses 159650."""
+    name = fund_name or ""
+    bench = benchmark or ""
+    text = name + " " + bench
+    if re.search(r"转债|可转换", name) or \
+            _bench_weight(bench, r"转债|可转换") >= 40:
+        return "511380"
+    if "城投" in name or _bench_weight(bench, r"城投") >= 50:
+        return "511220"
+    if re.search(r"地方政府债|地方债", name) or \
+            _bench_weight(bench, r"地方政府债|地方债") >= 50:
+        t = _bond_tenor(name, bench)
+        if t is not None and t >= 8:
+            return "511270"
+        if t is not None and t <= 2.5:
+            return "159816"
+        return "511060"
+    if re.search(_BOND_CREDIT_PAT, name) or \
+            _bench_weight(bench, _BOND_CREDIT_PAT) >= 50:
+        return "511360" if _is_short_bond(name, bench, fund_type) \
+            else "511200"
+    t = _bond_tenor(name, bench)
+    if t is not None:
+        if t >= 15:
+            return "511090"
+        if t >= 6.5:
+            return "511520" if re.search(r"政金|政策性|国开", text) \
+                else "511260"
+        if t >= 4:
+            return "511010"
+        if t >= 2.5:
+            return "159649"
+        if "指数型-固收" in (fund_type or "") and \
+                _is_rates_bond(name, bench):
+            return "159650"
+        return "511360"
+    if _is_short_bond(name, bench, fund_type):
+        return "511360"
+    return _prod_bond_proxy_code(fund_type)
+
+
+def _bond_proxy_for(fund_type: str, fund_name: str = "",
+                    benchmark: Optional[str] = None):
+    """(trends secid, Sina symbol, display name) of the selected proxy."""
+    return BOND_PROXY_CATALOG[
+        _bond_proxy_code_for(fund_name, benchmark, fund_type)]
+
+
+def _clamp_bond_proxy_change(proxy_code: str, change_pct: float) -> float:
+    """Clamp the raw proxy move before alpha/beta: +/-1.0pp, or
+    +/-6pp for the convertible proxy. The backtest fitted on qfq
+    (dividend-adjusted) closes; live Sina quotes are unadjusted, so
+    an ETF ex-dividend day or a premium/discount spike would
+    otherwise pass straight into the estimate as a fake jump."""
+    limit = 6.0 if proxy_code == "511380" else 1.0
+    return min(limit, max(-limit, change_pct))
+
+
+def _a_share_session_progress(moment=None) -> float:
+    """Fraction of today's A-share session elapsed (09:30-11:30 /
+    13:00-15:00; lunch break holds at 0.5, after close 1, before
+    open 0). `moment` is a CN datetime or epoch seconds; default now.
+    Alpha (a full-day carry-like term) is scaled by this intraday."""
+    if moment is None:
+        moment = datetime.now(CN_TZ)
+    elif isinstance(moment, (int, float)):
+        moment = datetime.fromtimestamp(moment, CN_TZ)
+    mins = moment.hour * 60 + moment.minute + moment.second / 60
+    if mins <= 570:
+        return 0.0
+    if mins < 690:
+        return (mins - 570) / 240
+    if mins < 780:
+        return 0.5
+    if mins < 900:
+        return 0.5 + (mins - 780) / 240
+    return 1.0
+
+
+def _ols_bond_beta(pairs: list):
+    """OLS actual = alpha + beta*proxy for bond funds: beta clamped
+    to [0, 3], alpha (recomputed with the clamped beta) to +/-0.05pp.
+    The stock-beta clamps ([0.5, 1.5] / +/-0.5) are far too wide at
+    bond-fund MAE scale (backtest beta medians 0.2-0.7)."""
+    n = len(pairs)
+    mx = sum(p[0] for p in pairs) / n
+    my = sum(p[1] for p in pairs) / n
+    sxx = sum((p[0] - mx) ** 2 for p in pairs)
+    sxy = sum((p[0] - mx) * (p[1] - my) for p in pairs)
+    beta = sxy / sxx if sxx > 0 else 1.0
+    beta = min(3.0, max(0.0, beta))
+    alpha = min(0.05, max(-0.05, my - beta * mx))
+    return alpha, beta
+
+
+def _bond_beta_row(code: str) -> Optional[dict]:
+    try:
+        with db() as conn:
+            row = conn.execute(
+                "SELECT * FROM fund_bond_beta WHERE fund_code=?",
+                (code,)).fetchone()
+    except Exception:
+        return None
+    return dict(row) if row else None
+
+
+def _bond_beta_matches(row: Optional[dict], proxy_code: str) -> bool:
+    """True when a stored bond alpha/beta was fitted on this proxy
+    (511200/511030 count as one chain). A selection change (benchmark
+    arriving, name learned) must not apply the old proxy's beta."""
+    if not row or row.get("alpha") is None or row.get("beta") is None:
+        return False
+    fitted = row.get("proxy_code")
+    if not fitted or fitted == proxy_code:
+        return True
+    return {fitted, proxy_code} == {"511200", "511030"}
+
+
+def _apply_bond_beta(clamped_change: float, row: Optional[dict],
+                     progress: float = 1.0) -> float:
+    """alpha*progress + beta*clamped proxy change; unscaled when no
+    usable row (new fund <40 pairs, or proxy mismatch handled by the
+    caller passing row=None)."""
+    if row and row.get("alpha") is not None and row.get("beta") is not None:
+        return row["alpha"] * progress + row["beta"] * clamped_change
+    return clamped_change
+
+
+def _bond_credibility(row: Optional[dict]) -> Optional[str]:
+    """Bond credibility tier from stored MAE (calibrated preferred):
+    <=0.05 高, <=0.15 中, else 低 -- an order of magnitude tighter
+    than the stock tiers. None with no backtest data."""
+    if not row:
+        return None
+    mae = row.get("mae_cal")
+    if mae is None:
+        mae = row.get("mae_raw")
+    if mae is None:
+        return None
+    return "高" if mae <= 0.05 else ("中" if mae <= 0.15 else "低")
+
+
+def _bond_proxy_estimate(quoted_w: float, fund_type: str, quotes: dict,
+                         fund_name: str = "",
+                         benchmark: Optional[str] = None,
+                         beta_row: Optional[dict] = None,
+                         now_cn: Optional[datetime] = None):
+    """(proxy tuple, estimate%, clamped raw proxy change%) for a
+    bond-branch fund, or None (not eligible, a holding is quotable,
+    or the proxy quote -- and its 511030 fallback -- is missing).
+    Single live formula for card / detail / minute recorder / curve
+    final point: clamp, then alpha (session-progress scaled) + beta."""
+    if quoted_w != 0 or not _is_bond_proxy_ftype(fund_type):
+        return None
+    code = _bond_proxy_code_for(fund_name, benchmark, fund_type)
+    proxy = BOND_PROXY_CATALOG[code]
+    q = (quotes or {}).get(proxy[1])
+    if (not q or q.get("change_pct") is None) and \
+            code in _BOND_PROXY_FALLBACK:
+        code = _BOND_PROXY_FALLBACK[code]
+        proxy = BOND_PROXY_CATALOG[code]
+        q = (quotes or {}).get(proxy[1])
+    if not q or q.get("change_pct") is None:
+        return None
+    raw = _clamp_bond_proxy_change(code, q["change_pct"])
+    row = beta_row if _bond_beta_matches(beta_row, code) else None
+    est = _apply_bond_beta(raw, row, _a_share_session_progress(now_cn))
+    return proxy, est, raw
+
+
+def _bond_proxy_change(quoted_w: float, fund_type: str, quotes: dict,
+                       fund_name: str = "",
+                       benchmark: Optional[str] = None,
+                       beta_row: Optional[dict] = None,
+                       now_cn: Optional[datetime] = None):
+    """Bond-branch estimate% or None (see _bond_proxy_estimate)."""
+    got = _bond_proxy_estimate(quoted_w, fund_type, quotes, fund_name,
+                               benchmark, beta_row, now_cn)
+    return got[1] if got else None
+
+
+# ---- fund benchmark cache (F10 jbgk, 30d TTL, never blocks) ----
+_JBGK_LABELS = ("基金全称", "基金简称", "基金代码", "基金类型", "发行日期",
+                "成立日期/规模", "资产规模", "份额规模", "基金管理人",
+                "基金托管人", "基金经理人", "基金经理", "管理费率",
+                "托管费率", "销售服务费率", "最高认购费率", "最高申购费率",
+                "最高赎回费率", "业绩比较基准", "跟踪标的", "投资目标",
+                "投资理念", "投资范围", "投资策略", "分红政策",
+                "收益分配原则", "风险收益特征", "◆")
+
+
+def _parse_jbgk_benchmark(text: str) -> dict:
+    """{benchmark, fund_name} from an F10 jbgk page: 业绩比较基准 and
+    基金全称 (fallback 基金简称), each cut at the next known label."""
+    txt = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", text or ""))
+
+    def seg(label):
+        i = txt.find(label)
+        if i < 0:
+            return None
+        s = txt[i + len(label):].strip(" :：")
+        cuts = [s.find(l) for l in _JBGK_LABELS
+                if l != label and s.find(l) > 0]
+        if cuts:
+            s = s[:min(cuts)]
+        return s.strip()[:300] or None
+
+    return {"benchmark": seg("业绩比较基准"),
+            "fund_name": seg("基金全称") or seg("基金简称")}
+
+
+def _fund_benchmark_cached(code: str) -> Optional[dict]:
+    """fund_benchmark row dict or None (DB only, never upstream)."""
+    try:
+        with db() as conn:
+            row = conn.execute(
+                "SELECT * FROM fund_benchmark WHERE fund_code=?",
+                (code,)).fetchone()
+    except Exception:
+        return None
+    return dict(row) if row else None
+
+
+async def _refresh_fund_benchmark(code: str):
+    """Fetch + cache the F10 benchmark/name. Failure (or an empty
+    parse) keeps the old row and backs off; a partial parse never
+    overwrites a known field with NULL."""
+    try:
+        resp = await upstream_get(
+            f"https://fundf10.eastmoney.com/jbgk_{code}.html",
+            referer="https://fundf10.eastmoney.com/", timeout=15)
+        parsed = _parse_jbgk_benchmark(resp.text)
+        if parsed["benchmark"] or parsed["fund_name"]:
+            with db() as conn:
+                conn.execute(
+                    "INSERT INTO fund_benchmark"
+                    "(fund_code, benchmark, fund_name, fetched_at) "
+                    "VALUES(?,?,?,?) ON CONFLICT(fund_code) DO UPDATE SET "
+                    "benchmark=COALESCE(excluded.benchmark, "
+                    "fund_benchmark.benchmark), "
+                    "fund_name=COALESCE(excluded.fund_name, "
+                    "fund_benchmark.fund_name), "
+                    "fetched_at=excluded.fetched_at",
+                    (code, parsed["benchmark"], parsed["fund_name"],
+                     time.time()))
+            _benchmark_fail_at.pop(code, None)
+        else:
+            _benchmark_fail_at[code] = time.time()
+    except Exception:
+        _benchmark_fail_at[code] = time.time()
+    finally:
+        if _benchmark_tasks.get(code) is asyncio.current_task():
+            _benchmark_tasks.pop(code, None)
+
+
+def _ensure_fund_benchmark(code: str) -> Optional[dict]:
+    """Cached benchmark row (possibly stale/None) right away; a
+    missing/stale row schedules a background refresh. The estimate
+    path never waits on F10 -- selection falls back to name/FTYPE
+    until the row lands."""
+    cached = _fund_benchmark_cached(code)
+    fetched = cached.get("fetched_at") if cached else None
+    if isinstance(fetched, (int, float)):
+        age = time.time() - fetched
+        if age < FUND_BENCHMARK_TTL and cached.get("benchmark"):
+            return cached
+        if age < 86400 and not cached.get("benchmark"):
+            # Partial parse (name only): retry daily, not every
+            # estimate refresh, and not locked out for the full TTL.
+            return cached
+    if time.time() - _benchmark_fail_at.get(code, 0) < \
+            _BENCHMARK_FAIL_BACKOFF:
+        return cached
+    t = _benchmark_tasks.get(code)
+    if t is not None and not t.done():
+        return cached
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return cached
+    _benchmark_tasks[code] = loop.create_task(
+        _refresh_fund_benchmark(code))
+    return cached
+
+
+def _bond_context(code: str, fund_name: str = ""):
+    """(name for selection, benchmark) for a bond-branch fund: the
+    caller's fund name (watchlist/detail) wins, else the cached F10
+    full name; benchmark from cache, refresh scheduled in background."""
+    cached = _ensure_fund_benchmark(code)
+    name = fund_name if fund_name and fund_name != code else \
+        ((cached or {}).get("fund_name") or fund_name or "")
+    return name, (cached or {}).get("benchmark")
+
+
+def _ftype_cached(code: str) -> str:
+    """FTYPE from fund_type_cache only (any age; '' when unknown)."""
+    try:
+        with db() as conn:
+            row = conn.execute(
+                "SELECT ftype FROM fund_type_cache WHERE fund_code=?",
+                (code,)).fetchone()
+    except Exception:
+        return ""
+    return (row["ftype"] if row else "") or ""
+
+
+def _fund_name_cached(code: str) -> str:
+    """A watchlist name for the fund (any user), '' when none."""
+    try:
+        with db() as conn:
+            row = conn.execute(
+                "SELECT fund_name FROM user_funds WHERE fund_code=? "
+                "AND fund_name<>'' AND fund_name<>fund_code LIMIT 1",
+                (code,)).fetchone()
+    except Exception:
+        return ""
+    return row["fund_name"] if row else ""
+
+
+def _bond_selection_cached(code: str, fund_name: str = "",
+                           fund_type: Optional[str] = None) -> str:
+    """Selected proxy code from DB caches only (no upstream, no
+    refresh scheduling) -- for freshness/mismatch checks."""
+    cached = _fund_benchmark_cached(code) or {}
+    name = fund_name if fund_name and fund_name != code else \
+        (cached.get("fund_name") or _fund_name_cached(code) or "")
+    ftype = _ftype_cached(code) if fund_type is None else fund_type
+    return _bond_proxy_code_for(name, cached.get("benchmark"), ftype)
 
 
 def _index_latest_chg(tr: Optional[dict]) -> Optional[float]:
@@ -6560,21 +7260,28 @@ def _fund_index_cached(code: str) -> Optional[dict]:
     return None
 
 
-def _merge_own_points(base_pts: list, own_pts: list) -> list:
+def _merge_own_points(base_pts: list, own_pts: list,
+                      now_ts: Optional[float] = None) -> list:
     """Base curve + own minute points strictly after its last point.
 
     The base (Tencent/Eastmoney/Yahoo trends) is authoritative where
     it exists: own points at or before the base tail are dropped, so
     a rotation refresh naturally supersedes the own tail it covers
     and no timestamp is ever duplicated. With no base, the own
-    points are the curve (restart / rotation not caught up yet)."""
+    points are the curve (restart / rotation not caught up yet).
+    Base points stamped in the future (pre-open template tail, e.g.
+    15:00 at 10:00) are dropped first when now_ts is given -- a
+    future tail would otherwise swallow every own point all day
+    (2026-12-18 poison rows; payload cleaning is the primary guard,
+    this covers a cached series computed before the fix)."""
+    base = [list(p) for p in (base_pts or [])
+            if now_ts is None or p[0] <= now_ts + _TRENDS_FUTURE_TOLERANCE]
     if not own_pts:
-        return list(base_pts or [])
-    if not base_pts:
+        return base
+    if not base:
         return [list(p) for p in own_pts]
-    tail_ts = base_pts[-1][0]
-    return [list(p) for p in base_pts] + \
-        [list(p) for p in own_pts if p[0] > tail_ts]
+    tail_ts = base[-1][0]
+    return base + [list(p) for p in own_pts if p[0] > tail_ts]
 
 
 def _prune_fund_minute_points(now_ts: Optional[float] = None) -> int:
@@ -6695,7 +7402,7 @@ async def _record_fund_minute_points(per_fund: list, quotes: dict,
             if not any(_market_trading_now(m, now_cn)
                        for m in _holding_markets(holdings)):
                 # Bond fund: proxy-ETF (A-share) session decides.
-                if not ("债券" in (ftypes.get(f["code"]) or "")
+                if not (_is_bond_proxy_ftype(ftypes.get(f["code"]))
                         and _market_trading_now("A", now_cn)):
                     continue
         else:
@@ -6714,6 +7421,12 @@ async def _record_fund_minute_points(per_fund: list, quotes: dict,
         betas = {r["fund_code"]: dict(r) for r in conn.execute(
             f"SELECT * FROM fund_beta WHERE fund_code IN ({marks})",
             codes).fetchall()}
+        try:
+            bond_betas = {r["fund_code"]: dict(r) for r in conn.execute(
+                f"SELECT * FROM fund_bond_beta WHERE fund_code IN ({marks})",
+                codes).fetchall()}
+        except Exception:
+            bond_betas = {}
         main_themes = _stock_main_themes(
             conn, sorted({h["code"] for f, _, _ in cands
                           for h in (f.get("holdings") or [])
@@ -6750,11 +7463,16 @@ async def _record_fund_minute_points(per_fund: list, quotes: dict,
                 try:
                     with db() as conn:
                         row = conn.execute(
-                            "SELECT payload FROM stock_trends_cache "
+                            "SELECT payload, fetched_at FROM "
+                            "stock_trends_cache "
                             "WHERE secid=? AND date=?",
                             (f.get("index_secid"),
                              now_cn.strftime("%Y-%m-%d"))).fetchone()
-                    tr = json.loads(row["payload"]) if row else None
+                    tr = _usable_trends_payload(
+                        f.get("index_secid"),
+                        now_cn.strftime("%Y-%m-%d"),
+                        json.loads(row["payload"]),
+                        fetched_at=row["fetched_at"]) if row else None
                 except Exception:
                     tr = None
                 chg = _index_latest_chg(tr)
@@ -6764,15 +7482,22 @@ async def _record_fund_minute_points(per_fund: list, quotes: dict,
             est_pct, _ = _live_est_pct(
                 holdings, syms, quotes, spos.get(code),
                 theme_change=theme_change.get(code))
-            bond_chg = _bond_proxy_change(
-                _quoted_weight(holdings, syms, quotes), ftype, quotes)
-            if bond_chg is not None:
+            bond_got = None
+            if _is_bond_proxy_ftype(ftype):
+                _bname, _bbench = _bond_context(code, f.get("name") or "")
+                bond_got = _bond_proxy_estimate(
+                    _quoted_weight(holdings, syms, quotes), ftype, quotes,
+                    _bname, _bbench, bond_betas.get(code), now_cn=now_cn)
+            if bond_got is not None:
                 # Bond-proxy point only in the A session (the proxy
                 # ETF's market); a bond fund whose holdings somehow
                 # put it in another session records nothing then.
+                # Value is the calibrated estimate (clamp + alpha
+                # progress + beta), same as the card at this minute.
                 if not _market_trading_now("A", now_cn):
                     continue
-                est_pct, bond_applied = bond_chg, True
+                est_pct, bond_applied = bond_got[1], True
+                _ensure_beta(code)
             if est_pct is not None and f.get("source") == "overseas" \
                     and not bond_applied:
                 quoted_w = sum(
@@ -6822,13 +7547,58 @@ def _own_minute_points(codes: list, start_ts: int) -> dict:
 _trends_rotation_cursor = 0   # next rotation slice index (mod slices)
 
 
+def _rotation_market_active(market: Optional[str], now_cn: datetime) -> bool:
+    """True while a market's minute trends can still move (session
+    plus a post-close grace so the final points get captured).
+    Rotating a closed market every 10 minutes is pure white-hit
+    load and, pre-open, is how full-day template rows got cached:
+    the US-session window (21:00-05:00 Beijing) used to rotate every
+    A/HK holding all night, and the CN window rotated US holdings
+    all day. Their DB rows stay served stale_ok meanwhile; only the
+    upstream refresh waits for the market. Unknown market: active
+    (fail open)."""
+    if not market:
+        return True
+    mins = now_cn.hour * 60 + now_cn.minute
+    if market == "A":
+        return _is_cn_trading_day(now_cn.date()) and 570 <= mins <= 990
+    if market == "HK":
+        return now_cn.weekday() < 5 and 570 <= mins <= 990
+    if market == "US":
+        now_et = now_cn.astimezone(ET_TZ)
+        if not _is_us_trading_day(now_et.date()):
+            return False
+        emins = now_et.hour * 60 + now_et.minute
+        return 570 <= emins <= _us_close_mins(now_et.date()) + 60
+    spec = _MINUTE_POINT_SESSIONS.get(market)   # JP/KR/TW
+    if spec:
+        local = now_cn.astimezone(ZoneInfo(spec[0]))
+        if local.weekday() >= 5:
+            return False
+        lmins = local.hour * 60 + local.minute
+        return spec[1][0][0] - 15 <= lmins <= spec[1][-1][1] + 45
+    return True
+
+
+def _secid_market(secid: str) -> Optional[str]:
+    """Market of a feeder-index / bond-proxy secid for rotation
+    session filtering (None = unknown, stays in the pool)."""
+    prefix = (secid or "").split(".", 1)[0]
+    return {"0": "A", "1": "A", "2": "A", "116": "HK", "105": "US",
+            "106": "US", "107": "US", "176": "JP", "177": "KR",
+            "178": "TW"}.get(prefix)
+
+
 async def _trends_warm_once(now: Optional[datetime] = None):
     """One trends-rotation tick (extracted for benchmarking/testing).
 
     Scope is every tracked fund (watchlist union holdings, all
     users): the pool is the deduped holding codes plus feeder
     tracking-index and bond-proxy secids, sorted for a stable
-    stride. Each tick force-refreshes one strided 1/10 slice
+    stride, minus no-minute-data code classes (bonds/convertibles)
+    and markets whose session is closed (their rows serve stale_ok;
+    refreshing them is white-hit load and pre-open template risk).
+    Each tick force-refreshes one strided 1/10 slice
     (pool[cursor::10]) through the existing gates (_trends_warm_sem
     4-wide, Tencent's own 4-wide semaphore + retry + breaker,
     per-secid failure backoff), so every secid is refreshed about
@@ -6854,6 +7624,8 @@ async def _trends_warm_once(now: Optional[datetime] = None):
     active_uids, _n_sessions = _active_uids()
     n = 0
     pool = []
+    excluded_no_minute = 0    # bond/convertible code classes
+    excluded_off_session = 0  # market closed: refresh cannot move
     slice_idx = _trends_rotation_cursor % _TRENDS_ROTATION_SLICES
     if rows:
         date_str = now_cn.strftime("%Y-%m-%d")
@@ -6863,21 +7635,36 @@ async def _trends_warm_once(now: Optional[datetime] = None):
             hold = await fetch_holdings(r["fund_code"])
             mmap = await fetch_stock_market_map(r["fund_code"])
             for h in hold["holdings"]:
-                if h["weight"]:
-                    uniq.setdefault(h["code"], (mmap, h.get("name"), h.get("market")))
+                if h["weight"] and h["code"] not in uniq:
+                    if not _holding_has_minute_data(
+                            h["code"], mmap, h.get("market")):
+                        excluded_no_minute += 1
+                        continue
+                    if not _rotation_market_active(
+                            _holding_market(h["code"], mmap,
+                                            h.get("market")), now_cn):
+                        excluded_off_session += 1
+                        continue
+                    uniq[h["code"]] = (mmap, h.get("name"), h.get("market"))
             if _is_feeder(r["fund_name"], hold["holdings"]):
                 feeder_codes.append(r["fund_code"])
         # Pool entries: ("holding", code, mmap, name, market) for
         # stocks, ("secid", secid) for feeder indexes / bond proxies.
         pool = [("holding", c, m, nm, mk)
                 for c, (m, nm, mk) in uniq.items()]
-        secids = {pr[0] for pr in BOND_PROXIES.values()} | \
-            {BOND_PROXY_DEFAULT[0]}
+        secids = set(BOND_PROXY_SECIDS)
         for fc in feeder_codes:
             idx = await resolve_fund_index(fc)
             if idx and idx.get("secid"):
                 secids.add(idx["secid"])
-        pool += [("secid", secid) for secid in secids]
+        # Feeder indexes / bond-proxy ETFs are never code-class
+        # filtered (they are the minute-data source for their funds);
+        # only the session filter applies, by secid market.
+        active_secids = [secid for secid in secids
+                         if _rotation_market_active(
+                             _secid_market(secid), now_cn)]
+        excluded_off_session += len(secids) - len(active_secids)
+        pool += [("secid", secid) for secid in active_secids]
         pool.sort(key=lambda e: (e[0], e[1]))
         chunk = pool[slice_idx::_TRENDS_ROTATION_SLICES]
         _trends_rotation_cursor += 1
@@ -6899,16 +7686,22 @@ async def _trends_warm_once(now: Optional[datetime] = None):
         _wstat("trends_warm", last_run=time.time(),
                last_result=(f"rotation slice {slice_idx + 1}/"
                             f"{_TRENDS_ROTATION_SLICES}: refreshed {n}/"
-                            f"{len(pool)} secids for {len(rows)} funds"))
+                            f"{len(pool)} secids for {len(rows)} funds "
+                            f"(excluded {excluded_no_minute} no-minute, "
+                            f"{excluded_off_session} off-session)"))
         print(f"[trends-warm] rotation slice {slice_idx + 1}/"
               f"{_TRENDS_ROTATION_SLICES}: refreshed {n}/{len(pool)} "
-              f"secids for {len(rows)} funds", flush=True)
+              f"secids for {len(rows)} funds "
+              f"(excluded {excluded_no_minute} no-minute, "
+              f"{excluded_off_session} off-session)", flush=True)
     else:
         _wstat("trends_warm", last_run=time.time(),
                last_result="no tracked funds")
     return {"funds": len(rows), "secids": n, "total_secids": len(pool),
             "skipped": False, "active_users": len(active_uids),
-            "slice": slice_idx}
+            "slice": slice_idx,
+            "excluded_no_minute": excluded_no_minute,
+            "excluded_off_session": excluded_off_session}
 
 
 async def _trends_warm_loop():
@@ -7532,15 +8325,23 @@ async def _compute_estimates(uid):
         # proxy chosen by subtype (see _bond_proxy_for), like other apps'
         # bond-index estimates. Money-market funds stay NAV-only (different semantics).
         bond_applied = False
+        bond_row = None
         ftype0 = fund_types.get(r["fund_code"]) or ""
-        bond_proxy = _bond_proxy_for(ftype0)
-        bond_chg = _bond_proxy_change(
-            _quoted_weight(hold["holdings"], syms, quotes), ftype0, quotes)
-        if bond_chg is not None and not feeder_applied:
+        bond_proxy = BOND_PROXY_DEFAULT
+        bond_got = None
+        if not feeder_applied and _is_bond_proxy_ftype(ftype0):
+            _bname, _bbench = _bond_context(r["fund_code"],
+                                            r["fund_name"])
+            bond_row = _bond_beta_row(r["fund_code"])
+            bond_got = _bond_proxy_estimate(
+                _quoted_weight(hold["holdings"], syms, quotes), ftype0,
+                quotes, _bname, _bbench, bond_row)
+        if bond_got is not None:
+            bond_proxy, bond_est, bond_raw = bond_got
             bond_applied = True
-            est_pct = bond_chg
+            est_pct = bond_est
             detail = [{"code": bond_proxy[1][2:], "name": bond_proxy[2], "weight": 100.0,
-                       "change_pct": round(bond_chg, 2), "change_pct_ext": None}]
+                       "change_pct": round(bond_raw, 2), "change_pct_ext": None}]
             skipped = []
             quote_time = quotes[bond_proxy[1]]["quote_time"]
         # Main sector: group top-10 holdings by industry/sector, take the
@@ -7666,10 +8467,16 @@ async def _compute_estimates(uid):
             "prev_nav_date": nav.get("prev_nav_date"), "prev_dwjz": nav.get("prev_dwjz"), "prev_jzzzl": nav.get("prev_jzzzl"),
             "est_nav": round(est_nav, 4) if est_nav else None,
             "est_change_pct": round(est_pct, 2) if est_pct is not None else None,
-            "credibility": _credibility(beta_row) if not (
-                feeder_applied or bond_applied or no_stock_holdings or is_mrf) else None,
-            "beta": round(beta_row["beta"], 3) if (
-                beta_applied and beta_row and beta_row.get("beta") is not None) else None,
+            "credibility": (_bond_credibility(bond_row) if bond_applied
+                            else _credibility(beta_row) if not (
+                                feeder_applied or no_stock_holdings
+                                or is_mrf) else None),
+            "beta": (round(bond_row["beta"], 3) if (
+                        bond_applied and est_pct is not None
+                        and _bond_beta_matches(bond_row, bond_proxy[1][2:]))
+                     else round(beta_row["beta"], 3) if (
+                        beta_applied and beta_row
+                        and beta_row.get("beta") is not None) else None),
             "est_nav_ext": round(est_nav_ext, 4) if est_nav_ext else None,
             "est_change_pct_ext": round(est_pct_ext, 2) if show_ext else None,
             "coverage_pct": round(coverage, 2),
@@ -9353,14 +10160,32 @@ async def _compute_series(uid):
             return_exceptions=True)
         feeder_idx = {c: (v if isinstance(v, dict) else None)
                       for c, v in zip(feeder_codes, got)}
+    # FTYPE from cache for every fund, upstream only for the
+    # no-curve/feeder funds (as before): a bond fund whose holdings
+    # trends happen to yield a curve still belongs to the proxy
+    # branch when nothing is quotable, so selection cannot be
+    # limited to the no-curve funds -- but the series path must not
+    # start fetching FTYPE for every equity fund either.
     ftype_codes = sorted(set(bond_codes) | set(feeder_codes))
     bond_ftype = {}
+    _all_codes = [code for code, *_ in per_fund]
+    if _all_codes:
+        _marks = ",".join("?" * len(_all_codes))
+        try:
+            with db() as conn:
+                bond_ftype = {r["fund_code"]: r["ftype"] or ""
+                              for r in conn.execute(
+                                  f"SELECT fund_code, ftype FROM "
+                                  f"fund_type_cache WHERE fund_code IN "
+                                  f"({_marks})", _all_codes).fetchall()}
+        except Exception:
+            bond_ftype = {}
     if ftype_codes:
         got = await asyncio.gather(
             *[fetch_fund_type(c) for c in ftype_codes],
             return_exceptions=True)
-        bond_ftype = {c: (v if isinstance(v, str) else "")
-                      for c, v in zip(ftype_codes, got)}
+        bond_ftype.update({c: (v if isinstance(v, str) else "")
+                           for c, v in zip(ftype_codes, got)})
 
     # Pass 1c: batch the index-trend fetches (feeder secids + bond proxies).
     async def _fetch_tr(secid):
@@ -9368,7 +10193,7 @@ async def _compute_series(uid):
             return secid, await fetch_stock_trends(secid, date_str,
                                                    stale_ok=True)
 
-    feeder_secid, bond_proxy = {}, {}
+    feeder_secid, bond_proxy, bond_ctx, bond_beta = {}, {}, {}, {}
     trend_secids = set()
     for code in feeder_codes:
         idx = feeder_idx.get(code)
@@ -9383,11 +10208,22 @@ async def _compute_series(uid):
                 feeder_secid[code] = idx["secid"]
                 trend_secids.add(idx["secid"])
     for code in ftype_codes:
-        if "债券" in (bond_ftype.get(code) or ""):
-            # Bond fund: curve from its subtype proxy's minute trends,
-            # same weight-100% machinery as feeder index curves.
-            bond_proxy[code] = _bond_proxy_for(bond_ftype.get(code) or "")[:2]
+        if _is_bond_proxy_ftype(bond_ftype.get(code)) and \
+                not state[code]["terminal"] and not state[code]["failed"]:
+            # Bond fund: curve from its selected proxy's minute
+            # trends, same weight-100% machinery as feeder curves,
+            # calibrated per bucket in pass 2.
+            _bname, _bbench = _bond_context(
+                code, state[code]["fund_name"])
+            bond_ctx[code] = (_bname, _bbench)
+            bond_proxy[code] = _bond_proxy_for(
+                bond_ftype.get(code) or "", _bname, _bbench)
+            bond_beta[code] = _bond_beta_row(code)
+            _ensure_beta(code)
             trend_secids.add(bond_proxy[code][0])
+            _fb = _BOND_PROXY_FALLBACK.get(bond_proxy[code][1][2:])
+            if _fb:
+                trend_secids.add(BOND_PROXY_CATALOG[_fb][0])
     index_trends = {}
     if trend_secids:
         got = await asyncio.gather(
@@ -9435,13 +10271,37 @@ async def _compute_series(uid):
         try:
             holdings, syms = st["holdings"], st["syms"]
             stock_position, fund_name = st["stock_position"], st["fund_name"]
-            pts = st["pts"]
-            if pts is None:
-                if code in feeder_secid:
-                    # ETF feeder fund: curve from its tracking index (weight 100%).
-                    pts = _index_curve(index_trends.get(feeder_secid[code]), start_ts)
-                if not pts and code in bond_proxy:
-                    pts = _index_curve(index_trends.get(bond_proxy[code][0]), start_ts)
+            quoted_w = _quoted_weight(holdings, syms, quotes)
+            raw_pts = st["pts"]
+            pts = None
+            bond_curve = False
+            if code in feeder_secid:
+                # ETF feeder fund: curve from its tracking index (weight 100%).
+                pts = _index_curve(index_trends.get(feeder_secid[code]), start_ts)
+            if not pts and code in bond_proxy and quoted_w == 0:
+                # Bond base curve: proxy bucket changes, each bucket
+                # clamped then alpha(session progress at the bucket)
+                # + beta -- the card formula at that minute. Own
+                # minute points already carry the calibration and
+                # are merged afterwards, never re-transformed.
+                _pcode = bond_proxy[code][1][2:]
+                pts = _index_curve(
+                    index_trends.get(bond_proxy[code][0]), start_ts)
+                if not pts and _pcode in _BOND_PROXY_FALLBACK:
+                    _pcode = _BOND_PROXY_FALLBACK[_pcode]
+                    pts = _index_curve(index_trends.get(
+                        BOND_PROXY_CATALOG[_pcode][0]), start_ts)
+                if pts:
+                    bond_curve = True
+                    _brow = bond_beta.get(code)
+                    _brow = _brow if _bond_beta_matches(_brow, _pcode) \
+                        else None
+                    pts = [[ts, round(_apply_bond_beta(
+                        _clamp_bond_proxy_change(_pcode, v), _brow,
+                        _a_share_session_progress(ts)), 2)]
+                        for ts, v in pts]
+            if not pts:
+                pts = raw_pts
             own = [] if st["skip_fallback"] else \
                 (own_by_code.get(code) or [])
             if not pts and not own and not st["skip_fallback"]:
@@ -9459,10 +10319,10 @@ async def _compute_series(uid):
                 # Final point = live estimate from the same quotes/formula as
                 # /api/estimates (feeder funds: tracking index latest change).
                 feeder_tr = index_trends.get(feeder_secid[code]) if code in feeder_secid else None
-                bond_tr = index_trends.get(bond_proxy[code][0]) if code in bond_proxy else None
                 est_pct, coverage = _live_est_pct(
                     holdings, syms, quotes, stock_position,
                     theme_change=_theme_change.get(code))
+                feeder_final = False
                 if coverage == 0 and _is_feeder(fund_name, holdings):
                     # Batch-quote index change first (minute-fresh,
                     # same source as the recorder's feeder point),
@@ -9474,15 +10334,35 @@ async def _compute_series(uid):
                         _index_latest_chg(feeder_tr)
                     if chg is not None:
                         est_pct = chg
+                        feeder_final = True
                 bond_final = False
-                if bond_tr is not None and _quoted_weight(holdings, syms, quotes) == 0:
-                    # Bond fund final point = proxy quote change (same source
-                    # as the card estimate), falling back to trends latest.
-                    bq = quotes.get(bond_proxy[code][1]) if code in bond_proxy else None
-                    chg = bq["change_pct"] if bq else _index_latest_chg(bond_tr)
-                    if chg is not None:
-                        est_pct = chg
+                if not feeder_final and code in bond_proxy and quoted_w == 0:
+                    # Bond fund final point = card formula on the
+                    # proxy quote (clamp + alpha progress + beta),
+                    # falling back to the proxy trends latest.
+                    _bname, _bbench = bond_ctx.get(code, (fund_name, None))
+                    bond_got = _bond_proxy_estimate(
+                        0, bond_ftype.get(code) or "", quotes,
+                        _bname, _bbench, bond_beta.get(code))
+                    if bond_got is not None:
+                        est_pct = bond_got[1]
                         bond_final = True
+                    else:
+                        _pcode = bond_proxy[code][1][2:]
+                        chg = _index_latest_chg(
+                            index_trends.get(bond_proxy[code][0]))
+                        if chg is None and _pcode in _BOND_PROXY_FALLBACK:
+                            _pcode = _BOND_PROXY_FALLBACK[_pcode]
+                            chg = _index_latest_chg(index_trends.get(
+                                BOND_PROXY_CATALOG[_pcode][0]))
+                        if chg is not None:
+                            _brow = bond_beta.get(code)
+                            _brow = _brow if _bond_beta_matches(
+                                _brow, _pcode) else None
+                            est_pct = _apply_bond_beta(
+                                _clamp_bond_proxy_change(_pcode, chg),
+                                _brow, _a_share_session_progress())
+                            bond_final = True
                 if coverage > 0 and not bond_final:
                     # Holdings-based estimate: same P1 β calibration as the
                     # card (feeder/bond overrides above only fire at
@@ -9495,7 +10375,8 @@ async def _compute_series(uid):
                 # calibrated 4.11% in the reported case). Own points
                 # were recorded already calibrated, so calibration
                 # applies to the base only, before the merge.
-                if st["holdings_curve"] and coverage > 0 and pts:
+                if st["holdings_curve"] and not bond_curve and \
+                        pts is raw_pts and coverage > 0 and pts:
                     row = _beta_row(code)
                     if row and row.get("alpha") is not None and \
                             row.get("beta") is not None:
@@ -9504,7 +10385,7 @@ async def _compute_series(uid):
                 # Merge: base authoritative, own points only after
                 # its last point (strictly greater ts, no dupes);
                 # own-only when the base has not landed yet.
-                pts = _merge_own_points(pts or [], own)
+                pts = _merge_own_points(pts or [], own, now_ts=now_ts)
                 val = round(est_pct, 2)
                 if now_ts > pts[-1][0]:
                     pts.append([now_ts, val])
@@ -9566,11 +10447,17 @@ async def history_today(session: Optional[str] = Cookie(default=None)):
         tails = [pts[-1][0] for pts in series.values()
                  if isinstance(pts, list) and pts]
         if tails:
+            # Own points from the session-window start, not from the
+            # base tail: a future template tail (15:00 at 10:00) must
+            # not hide the own points that fill the real tail.
             own = _own_minute_points(
-                [c for c, pts in series.items() if pts], min(tails))
+                [c for c, pts in series.items() if pts],
+                _series_window_start(datetime.now(CN_TZ)))
             if any(own.values()):
+                merge_now = int(time.time())
                 series = {
-                    c: (_merge_own_points(pts, own.get(c) or [])
+                    c: (_merge_own_points(pts, own.get(c) or [],
+                                          now_ts=merge_now)
                         if pts else pts)
                     for c, pts in series.items()}
         return {"series": series, "age_s": int(age),
@@ -9845,10 +10732,13 @@ async def fetch_stock_position(code: str) -> Optional[float]:
 # actual = α + β·est. Live estimates are corrected as α + β·est_raw to
 # absorb manager trading / weight drift since the last disclosure.
 # Holdings are the CURRENT disclosed top-10 applied to the whole window
-# (same look-ahead limitation as tools/backtest.py). Bond/money/MRF and
+# (same look-ahead limitation as tools/backtest.py). Money/MRF and
 # feeder funds are skipped (their estimates have other anchors); a row
-# with n=0 is still stored as a negative cache. P4 credibility tiers
-# come from the stored MAE (calibrated when available, else raw).
+# with n=0 is still stored as a negative cache. Bond / 指数型-固收
+# funds fit their own alpha/beta against the selected bond-ETF proxy
+# into fund_bond_beta (2026-12-18, see _compute_bond_beta) and keep
+# the fund_beta n=0 negative cache. P4 credibility tiers come from
+# the stored MAE (calibrated when available, else raw).
 BETA_WINDOW = 60        # NAV days per regression
 # Drift monitor v1 (2026-12-03): window = the beta backtest
 # window (60 NAV days, not 30 — see drift_rows).
@@ -10945,6 +11835,10 @@ async def _fetch_tencent_daily_closes(secid: str, days: int = 240) -> dict:
         return {}
 
 
+_daily_fail_until: dict = {}   # secid -> ts; no daily closes anywhere
+DAILY_NO_DATA_BACKOFF = 24 * 3600
+
+
 async def fetch_daily_closes(secid: str, days: int = 240) -> dict:
     """{date: close} daily closes for one secid from the Eastmoney kline
     API (klt=101, fqt=1), DB-cached in stock_daily_cache. A cache younger
@@ -10961,6 +11855,12 @@ async def fetch_daily_closes(secid: str, days: int = 240) -> dict:
     beg = (datetime.now(CN_TZ) - timedelta(days=days + 30)).strftime("%Y%m%d")
     if rows and time.time() - max(r["fetched_at"] for r in rows) < BETA_TTL \
             and min(cached) <= beg:
+        return cached
+    if time.time() < _daily_fail_until.get(secid, 0):
+        # Every source (Eastmoney/Tencent/fuyao/Yahoo) already came
+        # back empty for this secid and nothing is cached: bond and
+        # other no-kline holdings must not re-run the 4-source
+        # fallback chain on every beta/prewarm pass. Retry tomorrow.
         return cached
     fresh = {}
     try:
@@ -10996,6 +11896,7 @@ async def fetch_daily_closes(secid: str, days: int = 240) -> dict:
         except Exception:
             fresh = {}
     if fresh:
+        _daily_fail_until.pop(secid, None)
         now = time.time()
         with db() as conn:
             conn.executemany(
@@ -11004,6 +11905,8 @@ async def fetch_daily_closes(secid: str, days: int = 240) -> dict:
                 "close=excluded.close, fetched_at=excluded.fetched_at",
                 [(secid, d, c, now) for d, c in fresh.items()])
         cached.update(fresh)
+    elif not cached:
+        _daily_fail_until[secid] = time.time() + DAILY_NO_DATA_BACKOFF
     return cached
 
 
@@ -11153,9 +12056,80 @@ def _apply_beta(est_pct: float, row: Optional[dict]) -> float:
     return est_pct
 
 
+async def _compute_bond_beta(code: str, ftype: str, store_stock) -> dict:
+    """Fit + store the bond alpha/beta for one bond / 指数型-固收 fund.
+
+    Replay: selected proxy ETF daily change (qfq closes via
+    fetch_daily_closes, 511200 dates before its listing filled from
+    511030) vs official NAV daily change, last 60 NAV days, min 40
+    pairs; OLS beta clamped [0, 3], alpha +/-0.05pp. Below 40 pairs
+    (new fund) alpha/beta stay NULL and the live estimate uses the
+    unscaled (clamped) proxy. Also writes the fund_beta n=0 negative
+    cache via store_stock so the stock path never refits this fund.
+    Background-only: may wait on the F10 benchmark refresh so the
+    selection (and therefore the fitted proxy) is the live one."""
+    store_stock(None, None, 0, None, None)
+
+    def _store(alpha, beta, n, mae_raw, mae_cal, proxy_code):
+        row = {"fund_code": code, "alpha": alpha, "beta": beta, "n": n,
+               "mae_raw": mae_raw, "mae_cal": mae_cal,
+               "proxy_code": proxy_code, "updated_at": time.time()}
+        with db() as conn:
+            conn.execute(
+                "INSERT INTO fund_bond_beta(fund_code, alpha, beta, n, "
+                "mae_raw, mae_cal, proxy_code, updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(fund_code) DO UPDATE "
+                "SET alpha=excluded.alpha, beta=excluded.beta, "
+                "n=excluded.n, mae_raw=excluded.mae_raw, "
+                "mae_cal=excluded.mae_cal, "
+                "proxy_code=excluded.proxy_code, "
+                "updated_at=excluded.updated_at",
+                (code, alpha, beta, n, mae_raw, mae_cal, proxy_code,
+                 row["updated_at"]))
+        return row
+
+    cached = _fund_benchmark_cached(code)
+    fetched = cached.get("fetched_at") if cached else None
+    if not (isinstance(fetched, (int, float))
+            and time.time() - fetched < FUND_BENCHMARK_TTL):
+        t = _benchmark_tasks.get(code)
+        try:
+            if t is not None and not t.done():
+                await t
+            else:
+                await _refresh_fund_benchmark(code)
+        except Exception:
+            pass    # stale/empty benchmark -> name/FTYPE selection
+        cached = _fund_benchmark_cached(code)
+    name = _fund_name_cached(code) or (cached or {}).get("fund_name") or ""
+    proxy_code = _bond_proxy_code_for(
+        name, (cached or {}).get("benchmark"), ftype)
+    secid = BOND_PROXY_CATALOG[proxy_code][0]
+    changes = _daily_changes(await fetch_daily_closes(secid))
+    fallback = _BOND_PROXY_FALLBACK.get(proxy_code)
+    if fallback:
+        merged = _daily_changes(await fetch_daily_closes(
+            BOND_PROXY_CATALOG[fallback][0]))
+        merged.update(changes)    # selected proxy wins where it exists
+        changes = merged
+    nav_rows = await fetch_nav_history(code, BETA_WINDOW)
+    pairs = [(changes[d], official) for d, official in nav_rows
+             if d in changes]
+    n = len(pairs)
+    if n == 0:
+        return _store(None, None, 0, None, None, proxy_code)
+    mae_raw = sum(abs(x - y) for x, y in pairs) / n
+    if n < _BOND_BETA_MIN_N:
+        return _store(None, None, n, mae_raw, None, proxy_code)
+    alpha, beta = _ols_bond_beta(pairs)
+    mae_cal = sum(abs(alpha + beta * x - y) for x, y in pairs) / n
+    return _store(alpha, beta, n, mae_raw, mae_cal, proxy_code)
+
+
 async def compute_fund_beta(code: str) -> Optional[dict]:
-    """Fit and store α/β for one fund. Ineligible funds (MRF, bond/money
-    type, no stock holdings) store an n=0 row as a daily negative cache.
+    """Fit and store α/β for one fund. Ineligible funds (MRF, money
+    type, no stock holdings) store an n=0 row as a daily negative
+    cache; bond / 指数型-固收 funds fit fund_bond_beta instead.
     Returns the stored row dict, or None for ineligible funds."""
     def _store(alpha, beta, n, mae_raw, mae_cal):
         row = {"fund_code": code, "alpha": alpha, "beta": beta, "n": n,
@@ -11174,9 +12148,11 @@ async def compute_fund_beta(code: str) -> Optional[dict]:
         _store(None, None, 0, None, None)
         return None
     ftype = await fetch_fund_type(code) or ""
-    if "债券" in ftype or "货币" in ftype:
+    if "货币" in ftype:
         _store(None, None, 0, None, None)
         return None
+    if _is_bond_proxy_ftype(ftype):
+        return await _compute_bond_beta(code, ftype, _store)
     hold = await fetch_holdings(code)
     holdings = hold["holdings"]
     coverage = sum(h["weight"] for h in holdings)
@@ -11282,10 +12258,24 @@ def _ensure_beta(code: str):
     older than a day. Never blocks the caller; estimates use the raw
     value until the row lands (next 30s cache refresh picks it up).
     Failures back off 600s so an upstream outage doesn't retry every
-    estimates refresh."""
-    ts = _beta_updated_ts(_beta_row(code))
-    if ts is not None and time.time() - ts < BETA_TTL:
-        return
+    estimates refresh. Bond / 指数型-固收 funds judge freshness on
+    fund_bond_beta (their fund_beta row is a permanent n=0 negative
+    cache -- judging on it would either refit daily forever or, once
+    fresh, never fit the bond beta at all); a fresh bond row fitted
+    on a different proxy than today's selection also refits now."""
+    if _is_bond_proxy_ftype(_ftype_cached(code)):
+        row = _bond_beta_row(code)
+        ts = _beta_updated_ts(row)
+        if ts is not None and time.time() - ts < BETA_TTL:
+            fitted = (row or {}).get("proxy_code")
+            sel = _bond_selection_cached(code)
+            if not fitted or fitted == sel or \
+                    {fitted, sel} == {"511200", "511030"}:
+                return
+    else:
+        ts = _beta_updated_ts(_beta_row(code))
+        if ts is not None and time.time() - ts < BETA_TTL:
+            return
     if time.time() - _beta_fail_at.get(code, 0) < 600:
         return
     t = _beta_tasks.get(code)
@@ -11312,7 +12302,9 @@ async def _beta_loop():
                 await asyncio.sleep(random.uniform(0, 300))  # after-close work, no rush
                 with db() as conn:
                     codes = [r[0] for r in conn.execute(
-                        "SELECT DISTINCT fund_code FROM user_funds").fetchall()]
+                        "SELECT fund_code FROM user_funds "
+                        "UNION SELECT fund_code FROM user_holdings"
+                        ).fetchall()]
                 for code in codes:
                     # Register in _beta_tasks so lazy _ensure_beta and
                     # the backfill loop dedupe against the daily run
@@ -11409,6 +12401,16 @@ async def _beta_backfill_one(code: str, sem: asyncio.Semaphore) -> bool:
             new = _beta_row(code)
             if (new and not (new.get("n") or 0)
                     and old and (old.get("n") or 0) > 0):
+                # Bond / money / MRF funds keep a permanent fund_beta
+                # n=0 (bond alpha/beta lives in fund_bond_beta, just
+                # refit by the compute above): converge on the fresh
+                # n=0 instead of restoring the old row as expired and
+                # recomputing this fund in every backfill round.
+                _ft = _ftype_cached(code)
+                if _is_mrf_code(code) or "货币" in _ft or \
+                        _is_bond_proxy_ftype(_ft):
+                    _beta_fail_at.pop(code, None)
+                    return True
                 # Structurally unquotable holdings (bonds/UST etc. with
                 # no daily-change source) can never reach the 50%
                 # quoted-weight gate, however often we retry: keep the
@@ -11990,10 +12992,16 @@ async def _prewarm_one(code: str):
     # so treat it as a failure and retry with backoff instead of
     # marking the fund done with no credibility forever.
     coverage = sum(h["weight"] for h in hold["holdings"])
-    definitive_skip = (_is_mrf_code(code) or "债券" in ftype
-                       or "货币" in ftype or coverage <= 0)
+    is_bond = _is_bond_proxy_ftype(ftype)
+    definitive_skip = (_is_mrf_code(code) or "货币" in ftype
+                       or (coverage <= 0 and not is_bond))
 
     def _beta_usable(row):
+        if is_bond:
+            # Bond done criterion: a fresh fund_bond_beta row (any n;
+            # <40 pairs stores alpha/beta NULL by design).
+            ts = _beta_updated_ts(_bond_beta_row(code))
+            return ts is not None and time.time() - ts < BETA_TTL
         ts = _beta_updated_ts(row)
         return (ts is not None and time.time() - ts < BETA_TTL
                 and (row["n"] > 0 or definitive_skip))
@@ -12017,6 +13025,11 @@ async def _prewarm_one(code: str):
         await fetch_fund_holders(code)
     except Exception:
         pass
+    if is_bond:
+        if _bond_beta_row(code) is None:
+            raise RuntimeError(
+                f"bond beta row missing after compute for {code}")
+        return
     row = _beta_row(code)
     if row is None:
         raise RuntimeError(f"beta row missing after compute for {code}")
@@ -12293,6 +13306,8 @@ def admin_system_status(session: Optional[str] = Cookie(default=None)):
             "nav_cached": one("SELECT COUNT(*) FROM nav_cache"),
             "beta_ok": one("SELECT COUNT(*) FROM fund_beta WHERE n>0"),
             "beta_skip": one("SELECT COUNT(*) FROM fund_beta WHERE n=0"),
+            "bond_beta_ok": one(
+                "SELECT COUNT(*) FROM fund_bond_beta WHERE n>0"),
             "beta_last_at": _iso(one(
                 "SELECT MAX(updated_at) FROM fund_beta")),
             "stock_position_cached": one(
@@ -12733,10 +13748,17 @@ async def _estimate_one(code: str, fund_name: str = "") -> dict:
                 chg = _index_latest_chg(tr)
             if chg is not None:
                 feeder_applied, est_pct, coverage = True, chg, 100.0
-    bond_chg = _bond_proxy_change(
-        _quoted_weight(hold["holdings"], syms, quotes), ftype, quotes)
-    if bond_chg is not None and not feeder_applied:
-        bond_applied, est_pct = True, bond_chg
+    bond_row = None
+    bond_proxy = BOND_PROXY_DEFAULT
+    if not feeder_applied and _is_bond_proxy_ftype(ftype):
+        _bname, _bbench = _bond_context(code, fund_name)
+        bond_row = _bond_beta_row(code)
+        bond_got = _bond_proxy_estimate(
+            _quoted_weight(hold["holdings"], syms, quotes), ftype,
+            quotes, _bname, _bbench, bond_row)
+        if bond_got is not None:
+            bond_proxy = bond_got[0]
+            bond_applied, est_pct = True, bond_got[1]
     if cn_preopen or us_holiday or cn_closed:
         est_pct = None
     # QDII overseas fallback (TrueNAV 1.2 QDII 适配): same quality gate
@@ -12759,8 +13781,13 @@ async def _estimate_one(code: str, fund_name: str = "") -> dict:
         # same way; the detail frontend keeps its no_stock_holdings
         # guard as a fallback).
         est_pct = None
+    beta_row = _beta_row(code)
+    _ensure_beta(code)
+    beta_applied = False
     if est_pct is not None and not feeder_applied and not bond_applied and not no_stock and not is_mrf:
-        est_pct = _apply_beta(est_pct, _beta_row(code))
+        cal = _apply_beta(est_pct, beta_row)
+        if cal != est_pct:
+            beta_applied, est_pct = True, cal
     # Ext estimate only when the fund holds US stocks with valid ext data
     # (change_pct_ext is None during US regular hours -> null then too).
     show_ext = has_us and has_ext and degraded_reason is None
@@ -12779,7 +13806,17 @@ async def _estimate_one(code: str, fund_name: str = "") -> dict:
             "coverage_pct": round(coverage, 2),
             "fund_type": ftype, "is_mrf": is_mrf,
             "bond_est": bond_applied, "no_stock_holdings": no_stock,
-            "bond_proxy_name": _bond_proxy_for(ftype)[2] if bond_applied else None,
+            "bond_proxy_name": bond_proxy[2] if bond_applied else None,
+            "credibility": (_bond_credibility(bond_row) if bond_applied
+                            else _credibility(beta_row) if not (
+                                feeder_applied or no_stock or is_mrf)
+                            else None),
+            "beta": (round(bond_row["beta"], 3) if (
+                        bond_applied and est_pct is not None
+                        and _bond_beta_matches(bond_row, bond_proxy[1][2:]))
+                     else round(beta_row["beta"], 3) if (
+                        beta_applied and beta_row
+                        and beta_row.get("beta") is not None) else None),
             "us_holiday": us_holiday,
             "cn_preopen": cn_preopen,
             "cn_closed": cn_closed,

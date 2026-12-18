@@ -502,5 +502,323 @@ class TestDetailFrontend(unittest.TestCase):
         self.assertIn("est_change_pct: d.est_change_pct", sector[:2000])
 
 
+
+class TestNoMinuteCodeClass(unittest.IsolatedAsyncioTestCase):
+    """2026-12-18 fix 1: bond/convertible holdings have no Tencent
+    minute data; they must never enter the rotation or any other
+    trends fetch path. Feeder indexes / bond-proxy ETFs are secid
+    entries and keep their fetch."""
+
+    def test_classifier(self):
+        for code in ("600519", "000001", "300308", "688981", "920001",
+                     "511380", "511260", "159915", "180101", "508001",
+                     "399006", "00700", "NVDA"):
+            self.assertTrue(app._holding_has_minute_data(code), code)
+        for code in ("113050", "123456",    # convertibles SH/SZ
+                     "019547", "102401",    # pure bonds
+                     "204001",              # repo
+                     "2600002", ""):        # 7-digit bond / empty
+            self.assertFalse(app._holding_has_minute_data(code), code)
+        # KR bare code disambiguated by the market map, TW by market.
+        self.assertTrue(app._holding_has_minute_data(
+            "005930", {"005930": None}))
+        self.assertEqual(app._holding_market(
+            "005930", {"005930": None}), "KR")
+        self.assertTrue(app._holding_has_minute_data(
+            "2330", {}, "TW"))
+        self.assertFalse(app._holding_has_minute_data(
+            "113050", {}, "A"))
+
+    async def test_holding_fetch_never_hits_upstream_for_bonds(self):
+        calls = []
+
+        async def fake_stock_trends(secid, date_str, force=False,
+                                    stale_ok=False):
+            calls.append(secid)
+            return {"pre_close": 1.0, "points": [[1, 1.0]]}
+
+        with patch.object(app, "fetch_stock_trends", fake_stock_trends):
+            for code in ("113050", "019547", "2600002"):
+                out = await app.fetch_holding_trends(
+                    code, None, "2026-12-18", force=True)
+                self.assertIsNone(out, code)
+        self.assertEqual(calls, [])
+
+    async def test_short_payload_not_retried_and_backs_off_a_day(self):
+        import json as _json
+        _reset_points()
+        today = app.datetime.now(app.CN_TZ).strftime("%Y-%m-%d")
+        secid = "1.688999"
+        app._trends_fail_until.pop(secid, None)
+        body = _json.dumps({"code": 0, "data": {"sh688999": {
+            "data": {"data": [], "date": today.replace("-", "")},
+            "qt": {"sh688999": ["1", "x", "688999", "0", "10.0"]
+                   + ["0"] * 26}}}})
+        calls = []
+
+        async def fake_get(url, **kw):
+            calls.append(url)
+            if "ifzq" in url:
+                from tests._common import FakeResp
+                return FakeResp(text=body, content=body.encode())
+            raise RuntimeError("down")
+
+        try:
+            with patch.object(app, "upstream_get", fake_get), \
+                    patch.object(app._upstream_manager,
+                                 "is_silenced_url", lambda url: False):
+                out = await app.fetch_stock_trends(secid, today)
+                self.assertIsNone(out)
+                # Tencent once (no retry), then fallbacks; the secid
+                # is now backed off ~24h, so a forced rotation turn
+                # spends zero upstream requests.
+                self.assertEqual(
+                    sum("ifzq" in u for u in calls), 1, calls)
+                self.assertGreater(
+                    app._trends_fail_until[secid] - time.time(),
+                    23 * 3600)
+                n_calls = len(calls)
+                out = await app.fetch_stock_trends(
+                    secid, today, force=True)
+                self.assertIsNone(out)
+                self.assertEqual(len(calls), n_calls)
+        finally:
+            app._trends_fail_until.pop(secid, None)
+
+
+class TestPreopenPoisonPayload(unittest.IsolatedAsyncioTestCase):
+    """2026-12-18 fix 2: pre-open template rows (lunch points, 15:00
+    future tail) must not serve as the day's base curve or block the
+    own-point merge, and must self-clean on read."""
+
+    def _ts(self, day, hh, mm):
+        return int(day.replace(hour=hh, minute=mm).timestamp())
+
+    def test_usable_payload_guards(self):
+        day = cn(2026, 12, 11)   # Friday
+        pts = [[self._ts(day, 9, 30), 10.0],
+               [self._ts(day, 11, 30), 10.1],
+               [self._ts(day, 12, 0), 10.1],    # A lunch fake
+               [self._ts(day, 13, 0), 10.2],
+               [self._ts(day, 15, 0), 10.3]]
+        payload = {"pre_close": 10.0, "points": pts}
+        # Fetched 04:47 pre-open: rejected whole.
+        self.assertIsNone(app._usable_trends_payload(
+            "1.600519", "2026-12-11", payload,
+            fetched_at=self._ts(day, 4, 47),
+            now_ts=self._ts(day, 10, 0)))
+        # Fetched in session, read at 10:00: lunch + future dropped.
+        out = app._usable_trends_payload(
+            "1.600519", "2026-12-11", payload,
+            fetched_at=self._ts(day, 9, 35),
+            now_ts=self._ts(day, 10, 0))
+        self.assertEqual([p[0] for p in out["points"]],
+                         [self._ts(day, 9, 30)])
+        # Read after close: lunch dropped, endpoints kept.
+        out = app._usable_trends_payload(
+            "1.600519", "2026-12-11", payload,
+            fetched_at=self._ts(day, 15, 5),
+            now_ts=self._ts(day, 16, 0))
+        self.assertEqual(
+            [p[0] for p in out["points"]],
+            [self._ts(day, 9, 30), self._ts(day, 11, 30),
+             self._ts(day, 13, 0), self._ts(day, 15, 0)])
+        # HK lunch is 12:01-12:59; 12:00 endpoint kept.
+        hk = {"pre_close": 1.0, "points": [
+            [self._ts(day, 12, 0), 1.0], [self._ts(day, 12, 30), 1.0],
+            [self._ts(day, 13, 0), 1.0]]}
+        out = app._usable_trends_payload(
+            "116.00700", "2026-12-11", hk,
+            fetched_at=self._ts(day, 13, 5),
+            now_ts=self._ts(day, 14, 0))
+        self.assertEqual(len(out["points"]), 2)
+
+    async def test_poison_row_deleted_not_served_stale_ok(self):
+        import json as _json
+        _reset_points()
+        day = cn(2026, 12, 11)
+        payload = {"pre_close": 10.0, "points": [
+            [self._ts(day, 9, 30), 10.0], [self._ts(day, 12, 0), 10.0],
+            [self._ts(day, 15, 0), 10.0]]}
+        with app.db() as conn:
+            conn.execute(
+                "INSERT INTO stock_trends_cache VALUES('1.600519',"
+                " '2026-12-11', ?, ?)",
+                (_json.dumps(payload), self._ts(day, 4, 47)))
+        app._trends_fail_until.pop("1.600519", None)
+
+        async def fake_get(url, **kw):
+            raise RuntimeError("down")
+
+        try:
+            with patch.object(app, "upstream_get", fake_get), \
+                    patch.object(app._upstream_manager,
+                                 "is_silenced_url", lambda url: False):
+                out = await app.fetch_stock_trends(
+                    "1.600519", "2026-12-11", stale_ok=True)
+            self.assertIsNone(out)   # poison never served
+            with app.db() as conn:
+                row = conn.execute(
+                    "SELECT COUNT(*) FROM stock_trends_cache"
+                    " WHERE secid='1.600519'"
+                    " AND date='2026-12-11'").fetchone()
+            self.assertEqual(row[0], 0)   # and it self-cleaned
+        finally:
+            app._trends_fail_until.pop("1.600519", None)
+
+    async def test_future_template_never_cached(self):
+        _reset_points()
+        today = app.datetime.now(app.CN_TZ).strftime("%Y-%m-%d")
+        secid = "1.688998"
+        app._trends_fail_until.pop(secid, None)
+        now = int(time.time())
+
+        async def fake_tencent(s, d):
+            return {"pre_close": 10.0,
+                    "points": [[now + 3600, 10.0], [now + 7200, 10.0]]}
+
+        async def fake_get(url, **kw):
+            raise RuntimeError("down")
+
+        try:
+            with patch.object(app, "_fetch_tencent_trends",
+                              fake_tencent), \
+                    patch.object(app, "upstream_get", fake_get), \
+                    patch.object(app._upstream_manager,
+                                 "is_silenced_url", lambda url: False):
+                out = await app.fetch_stock_trends(secid, today)
+            self.assertIsNone(out)
+            with app.db() as conn:
+                row = conn.execute(
+                    "SELECT COUNT(*) FROM stock_trends_cache"
+                    " WHERE secid=?", (secid,)).fetchone()
+            self.assertEqual(row[0], 0)
+        finally:
+            app._trends_fail_until.pop(secid, None)
+
+    def test_merge_drops_future_base_tail(self):
+        base = [[1000, 0.5], [19000, 0.9]]   # 15:00 template tail
+        own = [[1600, 0.6], [2200, 0.7]]
+        self.assertEqual(
+            app._merge_own_points(base, own, now_ts=2500),
+            [[1000, 0.5], [1600, 0.6], [2200, 0.7]])
+
+
+class TestRotationPoolFiltering(unittest.IsolatedAsyncioTestCase):
+    """Rotation pool: no-minute code classes out, closed markets
+    out, feeder/bond-proxy secids in during their session."""
+
+    async def _run_rotation(self, now):
+        _reset_points()
+        with app.db() as conn:
+            conn.execute("DELETE FROM user_funds")
+            conn.execute("DELETE FROM user_holdings")
+            conn.execute("DELETE FROM users")
+            conn.execute(
+                "INSERT INTO users(id, username, password_hash,"
+                " created_at) VALUES(1, 'u1', 'x', '2026-01-01')")
+            conn.execute(
+                "INSERT INTO user_funds(user_id, fund_code, fund_name,"
+                " sort_order, created_at)"
+                " VALUES(1, '000001', '混合基金', 0, '2026-01-01')")
+        warmed, stock_warmed = [], []
+
+        async def fake_holdings(code):
+            return {"holdings": [
+                {"code": "600519", "name": "贵州茅台", "weight": 10.0},
+                {"code": "113050", "name": "某转债", "weight": 10.0},
+                {"code": "019547", "name": "某国债", "weight": 10.0},
+                {"code": "NVDA", "name": "英伟达", "weight": 10.0}]}
+
+        async def fake_mmap(code):
+            return {}
+
+        async def fake_holding_trends(code, mmap, date_str, name,
+                                      market, force=False):
+            warmed.append(code)
+            return {"pre_close": 1.0, "points": [[1, 1.0]]}
+
+        async def fake_stock_trends(secid, date_str, force=False,
+                                    **kw):
+            stock_warmed.append(secid)
+            return {"pre_close": 1.0, "points": [[1, 1.0]]}
+
+        saved = app._trends_rotation_cursor
+        app._trends_rotation_cursor = 0
+        try:
+            with patch.object(app, "_in_trading_window",
+                              lambda now=None: True), \
+                    patch.object(app, "fetch_holdings", fake_holdings), \
+                    patch.object(app, "fetch_stock_market_map",
+                                 fake_mmap), \
+                    patch.object(app, "fetch_holding_trends",
+                                 fake_holding_trends), \
+                    patch.object(app, "fetch_stock_trends",
+                                 fake_stock_trends):
+                outs = [await app._trends_warm_once(now=now)
+                        for _ in range(app._TRENDS_ROTATION_SLICES)]
+        finally:
+            app._trends_rotation_cursor = saved
+            with app.db() as conn:
+                conn.execute("DELETE FROM user_funds")
+                conn.execute("DELETE FROM users")
+        return warmed, stock_warmed, outs
+
+    async def test_cn_session_pool(self):
+        warmed, stock_warmed, outs = await self._run_rotation(
+            cn(2026, 11, 24, 10, 0))   # Tue CN session, US closed
+        self.assertEqual(warmed, ["600519"])
+        # Bond-proxy ETFs (511380 convertible proxy etc.) still ride.
+        self.assertIn("1.511380", stock_warmed)
+        self.assertIn("1.511260", stock_warmed)
+        self.assertTrue(all(o["excluded_no_minute"] == 2
+                            for o in outs))
+        self.assertTrue(all(o["excluded_off_session"] >= 1
+                            for o in outs))   # NVDA
+
+    async def test_us_session_pool(self):
+        warmed, stock_warmed, outs = await self._run_rotation(
+            cn(2026, 11, 24, 22, 30))  # Tue night Beijing, US open
+        self.assertEqual(warmed, ["NVDA"])
+        # A-share bond proxies wait for the CN session.
+        self.assertNotIn("1.511260", stock_warmed)
+        self.assertTrue(all(o["excluded_no_minute"] == 2
+                            for o in outs))
+
+
+class TestDailyNoDataBackoff(unittest.IsolatedAsyncioTestCase):
+    """Daily-closes fallback chain: a secid with no closes anywhere
+    and nothing cached backs off 24h instead of re-running
+    Eastmoney/Tencent/fuyao/Yahoo on every beta/prewarm pass."""
+
+    async def test_empty_daily_backs_off(self):
+        secid = "1.113050"
+        with app.db() as conn:
+            conn.execute(
+                "DELETE FROM stock_daily_cache WHERE secid=?",
+                (secid,))
+        app._daily_fail_until.pop(secid, None)
+        calls = []
+
+        async def fake_get(url, **kw):
+            calls.append(url)
+            raise RuntimeError("down")
+
+        try:
+            with patch.object(app, "upstream_get", fake_get), \
+                    patch.object(app, "FUYAO_ENABLED", False), \
+                    patch.object(app, "_fetch_yahoo_daily_closes",
+                                 AsyncMock(return_value={})):
+                self.assertEqual(
+                    await app.fetch_daily_closes(secid, days=5), {})
+                n = len(calls)
+                self.assertGreater(n, 0)
+                self.assertEqual(
+                    await app.fetch_daily_closes(secid, days=5), {})
+                self.assertEqual(len(calls), n)   # no re-hammering
+        finally:
+            app._daily_fail_until.pop(secid, None)
+
+
 if __name__ == "__main__":
     unittest.main()

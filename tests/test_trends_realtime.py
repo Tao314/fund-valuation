@@ -409,8 +409,9 @@ class TestTrendsRotationScope(unittest.TestCase):
                     patch.object(app, "fetch_stock_trends",
                                  fake_stock_trends), \
                     contextlib.redirect_stdout(io.StringIO()):
-                outs = [asyncio.run(app._trends_warm_once())
-                        for _ in range(app._TRENDS_ROTATION_SLICES)]
+                outs = [asyncio.run(
+                    app._trends_warm_once(now=cn(2026, 11, 24, 10, 0)))
+                    for _ in range(app._TRENDS_ROTATION_SLICES)]
         finally:
             app._trends_rotation_cursor = saved_cursor
             with app.db() as conn:

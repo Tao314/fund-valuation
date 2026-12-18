@@ -146,7 +146,8 @@ class TestEstimateOneBond(unittest.IsolatedAsyncioTestCase):
         self._saved = {}
         for name in ("fetch_nav", "fetch_holdings", "fetch_stock_market_map",
                      "holding_quote_symbol", "fetch_stock_position",
-                     "fetch_quotes", "fetch_fund_type"):
+                     "fetch_quotes", "fetch_fund_type",
+                     "_refresh_fund_benchmark"):
             self._saved[name] = getattr(app, name)
 
         async def fake_nav(code, *a):
@@ -182,6 +183,12 @@ class TestEstimateOneBond(unittest.IsolatedAsyncioTestCase):
         app.fetch_stock_position = fake_position
         app.fetch_quotes = fake_quotes
         app.fetch_fund_type = fake_ftype
+
+        async def fake_benchmark_refresh(code):
+            return None
+        app._refresh_fund_benchmark = fake_benchmark_refresh
+        app._benchmark_tasks.clear()
+        app._benchmark_fail_at.clear()
 
     async def asyncTearDown(self):
         self._time_patch.stop()

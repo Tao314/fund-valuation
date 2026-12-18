@@ -64,7 +64,8 @@ class TestComputeSeriesBatch(unittest.IsolatedAsyncioTestCase):
                      "holding_quote_symbol", "fetch_stock_position",
                      "fetch_holding_trends", "fetch_quotes",
                      "fetch_fund_type", "resolve_fund_index",
-                     "fetch_stock_trends", "_ensure_beta", "_beta_row"):
+                     "fetch_stock_trends", "_ensure_beta", "_beta_row",
+                     "_refresh_fund_benchmark"):
             self._saved[name] = getattr(app, name)
         self._trend_calls = []
         self._fail_index = False
@@ -129,6 +130,12 @@ class TestComputeSeriesBatch(unittest.IsolatedAsyncioTestCase):
         app.fetch_stock_trends = fake_trends
         app._ensure_beta = lambda code: None
         app._beta_row = lambda code: None
+
+        async def fake_benchmark_refresh(code):
+            return None
+        app._refresh_fund_benchmark = fake_benchmark_refresh
+        app._benchmark_tasks.clear()
+        app._benchmark_fail_at.clear()
 
     async def asyncTearDown(self):
         self._dt_patch.stop()
