@@ -1,7 +1,7 @@
 """Base-curve rotation + own minute points mechanism (2026-12-18).
 
 Tristan定案: Tencent minute trends are the base curve, refreshed for
-every tracked fund (watchlist union holdings) by a 10-minute staggered
+every tracked fund (watchlist union holdings) by a staggered
 rotation; between rotation turns the fund's own per-minute estimate
 points (batch quotes, fund_minute_points) fill the tail after the
 base curve's last point. Opening the page must show a curve whose

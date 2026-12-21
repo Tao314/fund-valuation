@@ -4653,22 +4653,25 @@ def quotes_stale() -> bool:
 # computed from holdings' minute closes (replaces snapshot recording,
 # v1.2.0). Verified 2026-11-20: data.preClose present; rows are
 # "YYYY-MM-DD HH:MM,open,close,high,low,vol,amount,avg" in Beijing time.
-TRENDS_TTL = 600            # seconds, DB cache for today's session.
+TRENDS_TTL = 900            # seconds, DB cache for today's session.
                             # Base-curve mechanism (2026-12-18, Tristan):
                             # the background rotation refreshes every
                             # tracked holding's minute trends once per
-                            # 10 minutes (1/10 slice per minute tick,
+                            # 15 minutes (1/15 slice per minute tick,
+                            # slices 10->15 on 2026-12-21 to cut the
+                            # Tencent rate ~70 -> ~53/min; own points
+                            # fill the longer tail),
                             # see _trends_warm_once), and the recorder
                             # stores a fund-level estimate point every
                             # minute from the batch quotes
                             # (fund_minute_points) to fill the tail
                             # after the base curve's last point. Page
                             # reads therefore serve the DB cache for
-                            # up to 10 minutes instead of refetching
+                            # up to 15 minutes instead of refetching
                             # one Tencent request per holding on open;
                             # the merged series (base + own tail +
                             # live final point) stays minute-fresh.
-_TRENDS_ROTATION_SLICES = 10   # one slice per tick -> full cycle 10min
+_TRENDS_ROTATION_SLICES = 15   # one slice per tick -> full cycle 15min
 _TRENDS_ROTATION_TICK = 60     # seconds between rotation slices
 _FUND_MINUTE_POINT_KEEP_DAYS = 5  # own points kept ~5 days, then pruned
 TRENDS_TTL_OFF = 1800       # seconds, DB cache outside trading windows (v1.4.0)
@@ -4682,7 +4685,7 @@ TRENDS_NO_DATA_BACKOFF = 24 * 3600
                             # answered for today with 0-1 minute
                             # points: convertible/pure bonds and other
                             # securities with no minute data). Retrying
-                            # every 10-minute rotation turn (x2 attempts
+                            # every rotation turn (x2 attempts
                             # plus Eastmoney/Yahoo fallbacks) was ~463
                             # secids of pure load on 2026-12-18 and
                             # helped trip Tencent WAF 501s; retry next
@@ -4723,19 +4726,19 @@ def _in_trading_window(now: Optional[datetime] = None) -> bool:
 
 
 def _trends_ttl(now: Optional[datetime] = None) -> int:
-    """Trends cache TTL: 600s in trading windows (the rotation cycle;
+    """Trends cache TTL: 900s in trading windows (the rotation cycle;
     own minute points fill the tail), 1800s outside."""
     return TRENDS_TTL if _in_trading_window(now) else TRENDS_TTL_OFF
 
 
 def _warm_interval(now: Optional[datetime] = None) -> int:
-    """Trends rotation tick: 60s in trading windows (one 1/10 slice of
+    """Trends rotation tick: 60s in trading windows (one 1/15 slice of
     all tracked holdings per tick, so each secid is force-refreshed
-    about every 10 minutes = TRENDS_TTL), 900s outside. This replaces
+    about every 15 minutes = TRENDS_TTL), 900s outside. This replaces
     the old active-users-only 60s warm: covering everyone every minute
     burst Tencent into WAF throttling, while the slice rotation plus
     per-minute own points keeps every fund's curve minute-fresh at a
-    bounded upstream rate (~1/10 of holdings per minute, 4-wide)."""
+    bounded upstream rate (~1/15 of holdings per minute, 4-wide)."""
     return _TRENDS_ROTATION_TICK if _in_trading_window(now) else 900
 TRENDS_REF = "https://quote.eastmoney.com/"
 # Eastmoney trends2 hosts tried in order (v1.4.4): push2his primary,
@@ -5314,7 +5317,7 @@ async def _fetch_stock_trends_once(secid: str, date_str: str,
     Tencent (Tencent US minute data is a single placeholder row).
 
     force=True (rotation slice) bypasses the fresh-cache return so the
-    secid actually refetches on its 10-minute turn; the per-secid
+    secid actually refetches on its rotation turn; the per-secid
     failure backoff below still applies, so a throttled upstream is
     never hammered by the rotation.
 
@@ -7208,7 +7211,7 @@ def _prune_trends_cache():
 # holdings, all users) must open with a curve whose tail is minute-
 # fresh, without one Tencent request per holding on page open.
 #   base curve   holdings' minute trends, force-refreshed by the
-#                rotation below once per 10 minutes per secid;
+#                rotation below once per 15 minutes per secid;
 #   own points   fund-level estimate recorded every minute from the
 #                batch quotes (fund_minute_points, same SQLite),
 #                filling only the tail after the base curve's last
@@ -7563,7 +7566,7 @@ _trends_rotation_cursor = 0   # next rotation slice index (mod slices)
 def _rotation_market_active(market: Optional[str], now_cn: datetime) -> bool:
     """True while a market's minute trends can still move (session
     plus a post-close grace so the final points get captured).
-    Rotating a closed market every 10 minutes is pure white-hit
+    Rotating a closed market every rotation turn is pure white-hit
     load and, pre-open, is how full-day template rows got cached:
     the US-session window (21:00-05:00 Beijing) used to rotate every
     A/HK holding all night, and the CN window rotated US holdings
@@ -7611,12 +7614,12 @@ async def _trends_warm_once(now: Optional[datetime] = None):
     stride, minus no-minute-data code classes (bonds/convertibles)
     and markets whose session is closed (their rows serve stale_ok;
     refreshing them is white-hit load and pre-open template risk).
-    Each tick force-refreshes one strided 1/10 slice
-    (pool[cursor::10]) through the existing gates (_trends_warm_sem
+    Each tick force-refreshes one strided 1/15 slice
+    (pool[cursor::15]) through the existing gates (_trends_warm_sem
     4-wide, Tencent's own 4-wide semaphore + retry + breaker,
     per-secid failure backoff), so every secid is refreshed about
-    every 10 minutes at a bounded rate -- roughly 100 requests per
-    minute at ~1000 holdings, never the all-at-once burst that got
+    every 15 minutes at a bounded rate -- roughly 53 requests per
+    minute at ~780 holdings, never the all-at-once burst that got
     Tencent WAF-throttled on 2026-12-15. This replaces the old
     active-users-only warm: idle users' base curves stay fresh too,
     and the per-minute own points fill each fund's tail between
@@ -7637,8 +7640,11 @@ async def _trends_warm_once(now: Optional[datetime] = None):
     active_uids, _n_sessions = _active_uids()
     n = 0
     pool = []
-    excluded_no_minute = 0    # bond/convertible code classes
-    excluded_off_session = 0  # market closed: refresh cannot move
+    # Deduped by code: the same excluded holding appears in many
+    # funds, and occurrence counting inflated the log (241 vs 149
+    # unique on 2026-12-21) and misled the pool-size estimate.
+    excluded_no_minute_codes = set()    # bond/convertible classes
+    excluded_off_session_codes = set()  # market closed
     slice_idx = _trends_rotation_cursor % _TRENDS_ROTATION_SLICES
     if rows:
         date_str = now_cn.strftime("%Y-%m-%d")
@@ -7651,12 +7657,12 @@ async def _trends_warm_once(now: Optional[datetime] = None):
                 if h["weight"] and h["code"] not in uniq:
                     if not _holding_has_minute_data(
                             h["code"], mmap, h.get("market")):
-                        excluded_no_minute += 1
+                        excluded_no_minute_codes.add(h["code"])
                         continue
                     if not _rotation_market_active(
                             _holding_market(h["code"], mmap,
                                             h.get("market")), now_cn):
-                        excluded_off_session += 1
+                        excluded_off_session_codes.add(h["code"])
                         continue
                     uniq[h["code"]] = (mmap, h.get("name"), h.get("market"))
             if _is_feeder(r["fund_name"], hold["holdings"]):
@@ -7676,7 +7682,9 @@ async def _trends_warm_once(now: Optional[datetime] = None):
         active_secids = [secid for secid in secids
                          if _rotation_market_active(
                              _secid_market(secid), now_cn)]
-        excluded_off_session += len(secids) - len(active_secids)
+        excluded_off_session_codes |= secids - set(active_secids)
+        excluded_no_minute = len(excluded_no_minute_codes)
+        excluded_off_session = len(excluded_off_session_codes)
         pool += [("secid", secid) for secid in active_secids]
         pool.sort(key=lambda e: (e[0], e[1]))
         chunk = pool[slice_idx::_TRENDS_ROTATION_SLICES]
@@ -7718,11 +7726,11 @@ async def _trends_warm_once(now: Optional[datetime] = None):
 
 
 async def _trends_warm_loop():
-    """Keep stock_trends_cache hot by rotation: one 1/10 slice of all
+    """Keep stock_trends_cache hot by rotation: one 1/15 slice of all
     tracked holdings per minute tick (see _trends_warm_once), so the
-    base curve of every fund is at most ~10 minutes old and the own
+    base curve of every fund is at most ~15 minutes old and the own
     minute points fill the tail. The sleep is net of the slice's own
-    duration, keeping the full cycle at ~10 minutes even when a slice
+    duration, keeping the full cycle at ~15 minutes even when a slice
     takes most of its tick; a slice that overruns simply starts the
     next one sooner (concurrency gates still bound the rate).
     Startup is never blocked; errors are logged and skipped."""
@@ -8170,7 +8178,7 @@ async def _compute_estimates(uid):
     # Feeder funds: tracking-index symbols join the same batch so the
     # card estimate is quote-fresh (same source as the recorder's
     # feeder minute point and the curve final point), instead of
-    # waiting on the 10-minute trends rotation.
+    # waiting on the trends rotation.
     feeder_idx_by_code = {}
     feeder_cands = [r["fund_code"] for r, _nav, hold, _syms, _sp in per_fund
                     if sum(h["weight"] for h in hold["holdings"]) == 0

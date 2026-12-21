@@ -158,12 +158,12 @@ class TestTrendsSourceOrder(unittest.TestCase):
         self.assertFalse(any("ifzq" in u for u in calls))
 
     def test_trends_ttl_is_rotation_cycle(self):
-        # 2026-12-18 mechanism: base trends refresh by 10-minute
-        # rotation (1/10 slice per 60s tick) and own minute points
+        # 2026-12-18 mechanism: base trends refresh by rotation
+        # (1/15 slice per 60s tick since 2026-12-21) and own minute points
         # fill the tail, so the DB cache TTL is the rotation cycle
         # itself -- page reads never refetch per holding on open.
-        self.assertEqual(app.TRENDS_TTL, 600)
-        self.assertEqual(app._trends_ttl(cn(2026, 12, 15, 10, 0)), 600)
+        self.assertEqual(app.TRENDS_TTL, 900)
+        self.assertEqual(app._trends_ttl(cn(2026, 12, 15, 10, 0)), 900)
         self.assertEqual(app._warm_interval(cn(2026, 12, 15, 10, 0)), 60)
         self.assertEqual(
             app._warm_interval(cn(2026, 12, 15, 10, 0))
@@ -342,9 +342,9 @@ class TestTencentRateLimitRetry(unittest.TestCase):
 class TestTrendsRotationScope(unittest.TestCase):
     def test_rotation_covers_all_tracked_funds_in_slices(self):
         # 2026-12-18: the active-users-only warm is replaced by a
-        # 10-minute rotation over every tracked fund (watchlist union
+        # rotation over every tracked fund (watchlist union
         # holdings, idle users included). One tick force-refreshes
-        # one strided 1/10 slice; ten ticks cover the whole pool.
+        # one strided slice; _TRENDS_ROTATION_SLICES ticks cover it.
         now = datetime.now(timezone.utc)
         with app.db() as conn:
             conn.execute("DELETE FROM sessions")
@@ -425,8 +425,8 @@ class TestTrendsRotationScope(unittest.TestCase):
             self.assertEqual(out["funds"], 3)
             self.assertFalse(out["skipped"])
             self.assertLessEqual(out["secids"], out["total_secids"])
-        self.assertEqual([o["slice"] for o in outs], list(range(10)))
-        # Ten ticks cover each holding exactly once, always forced.
+        self.assertEqual([o["slice"] for o in outs], list(range(app._TRENDS_ROTATION_SLICES)))
+        # All ticks cover each holding exactly once, always forced.
         self.assertEqual(sorted(c for c, _f in warmed),
                          ["000001", "000002", "600519"])
         self.assertTrue(all(f for _c, f in warmed))
