@@ -129,7 +129,8 @@ HOLDINGS_TTL = 86400    # seconds, DB cache
 FUND_TYPE_TTL = 30 * 86400  # seconds, DB cache (fund type rarely changes)
 HOLDER_TTL = 7 * 86400       # seconds, DB cache for fund holder counts (v1.5.0)
 NAV_HISTORY_TTL = 86400     # seconds, DB cache for detail-page NAV history (v1.5.0)
-SECTOR_FLOW_TTL = 60        # seconds, Eastmoney sector fund-flow board cache (v1.5.0)
+SECTOR_FLOW_TTL = 60        # seconds, sector fund-flow board cache (v1.5.0; 东财主源/腾讯兜底)
+STOCK_FLOW_TTL = 300        # seconds, Tencent stock fund-flow board cache (全市场分页快照，低频)
 # Perf tier 1 (2026-11-27): shared HTTP pool / breaker / memos.
 _UPSTREAM_MAX_CONC = 20   # global cap on concurrent upstream HTTP calls
 # Per-source budget/concurrency/breaker/timeout live in
@@ -2275,6 +2276,18 @@ def _validate_upstream_payload(url: str, resp, now: Optional[datetime] = None):
             diff = ((data or {}).get("data") or {}).get("diff") \
                 if isinstance(data, dict) else None
             if isinstance(diff, list) and diff:
+                return True, None
+            return False, _EMPTY_PAYLOAD_ERR
+        if key in ("tx_sector_flow", "tx_stock_flow"):
+            data = _resp_json(resp)
+            if data is _JSON_INVALID or not isinstance(data, dict):
+                return False, _BAD_JSON_ERR
+            if data.get("code") != 0:
+                return False, (f"tencent rank code={data.get('code')} "
+                               f"{data.get('msg') or ''}").strip()
+            node = data.get("data")
+            rows = node.get("rank_list") if isinstance(node, dict) else None
+            if isinstance(rows, list) and rows:
                 return True, None
             return False, _EMPTY_PAYLOAD_ERR
         if key == "em_rank":
@@ -12716,7 +12729,8 @@ _RANK_ETA = {"returns_all": 100, "vol_top_v2": 200, "qdii_us_v3": 240,
              "vol_zs_v1": 200, "vol_qdii_v1": 200, "vol_fof_v1": 200,
              "vol3_top": 200, "vol3_gp": 200, "vol3_hh": 200, "vol3_zq": 200,
              "vol3_zs": 200, "vol3_qdii": 200, "vol3_fof": 200,
-             "sector_flow": 30}
+             "sector_flow": 30, "sector_flow_concept": 30,
+             "stock_flow": 30}
 # In-memory per-board compute state: {"state": "computing", "started_at": epoch}
 _rank_state: dict = {}
 _rank_tasks: dict = {}
@@ -14006,21 +14020,40 @@ async def fund_detail(code: str, session: Optional[str] = Cookie(default=None)):
     }
 
 
-async def _compute_sector_flow() -> dict:
-    """Sector fund-flow board (v1.5.0): Eastmoney push2 clist, industry
-    boards (m:90 t:2) sorted by 主力净流入 (f62). One request per refresh,
-    60s cache. fuyao capital-flow is AI-client-only (code 2004) and is
-    deliberately NOT used."""
-    resp = await upstream_get(
-        "https://push2.eastmoney.com/api/qt/clist/get?pn=1&pz=50&po=1&np=1"
-        "&ut=bd1d9ddb04089700cf9c27f6f742628&fltt=2&invt=2&fid=f62&fs=m:90+t:2"
-        "&fields=f12,f14,f3,f62,f184,f66,f69,f72",
-        referer="https://quote.eastmoney.com/", timeout=15)
-    diff = ((resp.json().get("data") or {}).get("diff")) or []
+# 板块资金流双源（2026-12-21，Tristan 批准接入腾讯）：东财 push2 为主源，
+# 静默/失败时腾讯 proxy.finance.qq.com getRank 兜底。两口径板块划分与
+# 主力定义都不同（东财行业/超大单+大单分档 vs 腾讯申万行业/单笔
+# ≥20万元或≥6万股），数值不可混比：payload 带 source/source_label/
+# caliber，整榜原子替换、从不把两源行拼进同一榜，页面按标签标注切换。
+# 腾讯 sort_type 不支持按 zljlr 排序（2026-12-21 实测 sort_type error），
+# 故分页取全（行业 31 个 1 页、概念约 811 个 5 页/200条）后本地按
+# 主力净流入排序取前 50；60s 缓存 + 注册表预算（tx_sector_flow
+# 12/分钟、并发 2、腾讯榜单组 30/分钟）克制刷新。个股榜同理：
+# getBoardRankList 全市场约 5580 只 28 页/200条，300s 缓存。
+_SECTOR_FLOW_KINDS = {
+    "industry": {"em_fs": "m:90+t:2", "tx_board": "hy",
+                 "em_label": "东方财富·东财行业", "tx_label": "腾讯·申万"},
+    "concept": {"em_fs": "m:90+t:3", "tx_board": "gn",
+                "em_label": "东方财富·东财概念", "tx_label": "腾讯·概念板块"},
+}
+_EM_FLOW_CALIBER = "主力=超大单+大单净流入（东财分档）"
+_TX_FLOW_CALIBER = "主力=单笔≥20万元或≥6万股（腾讯口径，与东财数值不可直接比较）"
+_TX_RANK_PAGE = 200          # 腾讯榜单单页上限（实测 count=1000 参数错误）
+_TX_SECTOR_MAX_PAGES = 8     # 概念约 811 个=5 页；超限不拿截断榜冒充全榜
+_TX_STOCK_MAX_PAGES = 32     # 全市场约 5580 只=28 页
+
+
+def _wan_to_yi(v):
+    """腾讯榜单金额单位为万元 -> 亿元（2 位）；缺失/非数返回 None。"""
+    n = _fnum(v)
+    return round(n / 10000, 2) if n is not None else None
+
+
+def _parse_em_sector_rows(diff) -> list:
     items = []
-    for d in diff:
+    for d in diff or []:
         # clist fields: f12 = 板块代码, f14 = 板块名称, f3 = 涨跌幅%,
-        # f62 = 主力净流入(元), f184 = 超大单净流入, f66 = 大单净流入.
+        # f62 = 主力净流入(元), f184/f66 = 超大单/大单净流入(元，旧口径保留)。
         if not isinstance(d, dict) or d.get("f14") is None:
             continue
         items.append({
@@ -14030,10 +14063,176 @@ async def _compute_sector_flow() -> dict:
             "main_net": round((d.get("f62") or 0) / 1e8, 2),
             "super_net": round((d.get("f184") or 0) / 1e8, 2),
             "big_net": round((d.get("f66") or 0) / 1e8, 2),
+            "main_net_5d": None, "main_net_20d": None,
+            "up_count": None, "total_count": None,
+            "leader_name": None, "leader_change_pct": None,
         })
+    return items
+
+
+def _parse_tx_sector_rows(rows) -> list:
+    """腾讯 getRank 行 -> 与东财同形 items（金额万元->亿元）。按 code
+    去重：分页期间实时排序变动可能让同一板块跨页重复出现。"""
+    items, seen = [], set()
+    for d in rows or []:
+        if not isinstance(d, dict) or not d.get("name"):
+            continue
+        code = d.get("code")
+        if code in seen:
+            continue
+        seen.add(code)
+        up = total = None
+        m = re.fullmatch(r"(\d+)/(\d+)", str(d.get("zgb") or ""))
+        if m:
+            up, total = int(m.group(1)), int(m.group(2))
+        leader = d.get("lzg") if isinstance(d.get("lzg"), dict) else {}
+        items.append({
+            "code": code,
+            "name": d["name"],
+            "change_pct": _fnum(d.get("zdf")),
+            "main_net": _wan_to_yi(d.get("zljlr")),
+            "super_net": None, "big_net": None,
+            "main_net_5d": _wan_to_yi(d.get("zljlr_d5")),
+            "main_net_20d": _wan_to_yi(d.get("zljlr_d20")),
+            "up_count": up, "total_count": total,
+            "leader_name": leader.get("name"),
+            "leader_change_pct": _fnum(leader.get("zdf")),
+        })
+    return [x for x in items if x["main_net"] is not None]
+
+
+def _parse_tx_stock_rows(rows) -> list:
+    """腾讯 getBoardRankList 行 -> 个股 items（金额万元->亿元）。
+    5 日主力净流入无现成字段，用 zllr_d5-zllc_d5（主力流入-流出）算。"""
+    items, seen = [], set()
+    for d in rows or []:
+        if not isinstance(d, dict) or not d.get("name") or not d.get("code"):
+            continue
+        code = re.sub(r"^(sh|sz|bj)", "", str(d["code"]), flags=re.I)
+        if code in seen:
+            continue
+        seen.add(code)
+        in5, out5 = _fnum(d.get("zllr_d5")), _fnum(d.get("zllc_d5"))
+        items.append({
+            "code": code,
+            "name": d["name"],
+            "change_pct": _fnum(d.get("zdf")),
+            "price": _fnum(d.get("zxj")),
+            "main_net": _wan_to_yi(d.get("zljlr")),
+            "main_net_5d": (round((in5 - out5) / 10000, 2)
+                            if in5 is not None and out5 is not None else None),
+            "turnover_yi": _wan_to_yi(d.get("turnover")),
+        })
+    return [x for x in items if x["main_net"] is not None]
+
+
+async def _tx_rank_rows(url_for_offset, max_pages: int) -> tuple:
+    """分页取全腾讯榜单，返回 (total, rows)。所有请求经 upstream_get
+    统一放行记账；分批 4 页并发（注册表并发上限 2 实际限流），避免
+    一次 gather 28 页时后排请求等放行超过预算等待上限被抑制。"""
+    async def one(offset):
+        resp = await upstream_get(url_for_offset(offset),
+                                  referer="https://gu.qq.com/", timeout=10)
+        data = resp.json()
+        if not isinstance(data, dict) or data.get("code") != 0:
+            raise ValueError(f"tencent rank code={(data or {}).get('code')}")
+        node = data.get("data") or {}
+        rows = node.get("rank_list")
+        if not isinstance(rows, list) or not rows:
+            raise ValueError("empty tencent rank page")
+        total = _fnum(node.get("total"))
+        return (int(total) if total is not None else None), rows
+
+    total, rows = await one(0)
+    if total is None:
+        total = len(rows)
+    offsets = list(range(_TX_RANK_PAGE, total, _TX_RANK_PAGE))
+    if len(offsets) + 1 > max_pages:
+        raise ValueError(
+            f"tencent rank total {total} exceeds {max_pages} pages")
+    for i in range(0, len(offsets), 4):
+        batch = await asyncio.gather(*(one(o) for o in offsets[i:i + 4]))
+        for _t, page_rows in batch:
+            rows.extend(page_rows)
+    return total, rows
+
+
+async def _compute_sector_flow_em(kind: str) -> dict:
+    """东财 push2 clist 行业/概念板块（m:90 t:2/t:3）按主力净流入
+    (f62) 前 50。静默期 upstream_get 直接抛 UpstreamSuppressed，
+    不发请求、不重试，调用方切腾讯。"""
+    cfg = _SECTOR_FLOW_KINDS[kind]
+    resp = await upstream_get(
+        "https://push2.eastmoney.com/api/qt/clist/get?pn=1&pz=50&po=1&np=1"
+        "&ut=bd1d9ddb04089700cf9c27f6f742628&fltt=2&invt=2&fid=f62&fs="
+        + cfg["em_fs"] + "&fields=f12,f14,f3,f62,f184,f66,f69,f72",
+        referer="https://quote.eastmoney.com/", timeout=15)
+    diff = ((resp.json().get("data") or {}).get("diff")) or []
+    items = _parse_em_sector_rows(diff)
     if not items:
         raise ValueError("empty sector flow")
-    return {"items": items, "updated_at": now_iso()}
+    return {"items": items, "updated_at": now_iso(), "kind": kind,
+            "source": "eastmoney", "source_label": cfg["em_label"],
+            "caliber": _EM_FLOW_CALIBER, "fallback": False,
+            "total_boards": None}
+
+
+async def _compute_sector_flow_tx(kind: str) -> dict:
+    cfg = _SECTOR_FLOW_KINDS[kind]
+    total, rows = await _tx_rank_rows(
+        lambda offset: (
+            "https://proxy.finance.qq.com/cgi/cgi-bin/rank/pt/getRank"
+            f"?board_type={cfg['tx_board']}&sort_type=priceRatio"
+            f"&direct=down&offset={offset}&count={_TX_RANK_PAGE}"),
+        _TX_SECTOR_MAX_PAGES)
+    items = sorted(_parse_tx_sector_rows(rows),
+                   key=lambda x: x["main_net"], reverse=True)[:50]
+    if not items:
+        raise ValueError("empty tencent sector flow")
+    return {"items": items, "updated_at": now_iso(), "kind": kind,
+            "source": "tencent", "source_label": cfg["tx_label"],
+            "caliber": _TX_FLOW_CALIBER, "fallback": True,
+            "total_boards": total}
+
+
+async def _compute_sector_flow(kind: str = "industry") -> dict:
+    """Sector fund-flow board (v1.5.0 东财单源；2026-12-21 加腾讯兜底):
+    东财优先，静默/失败切腾讯申万/概念口径并在 payload 标注来源；
+    两源都失败则抛错，_board_payload 继续 serving 上一份已标注来源的
+    缓存（不空白、不拼口径）。fuyao capital-flow is AI-client-only
+    (code 2004) and is deliberately NOT used."""
+    if kind not in _SECTOR_FLOW_KINDS:
+        kind = "industry"
+    try:
+        return await _compute_sector_flow_em(kind)
+    except Exception as em_err:
+        try:
+            return await _compute_sector_flow_tx(kind)
+        except Exception as tx_err:
+            raise RuntimeError(
+                f"sector flow unavailable: em={em_err!r} tx={tx_err!r}"
+            ) from tx_err
+
+
+async def _compute_stock_flow() -> dict:
+    """个股主力净流入榜（2026-12-21 腾讯 getBoardRankList 全市场快照）：
+    sort_type 不支持 zljlr，分页取全约 5580 只本地排序前 50，
+    300s 缓存 + tx_stock_flow 预算 30/分钟、并发 2。"""
+    total, rows = await _tx_rank_rows(
+        lambda offset: (
+            "https://proxy.finance.qq.com/cgi/cgi-bin/rank/hs/"
+            "getBoardRankList?_appver=11.17.0&board_code=aStock"
+            f"&sort_type=turnover&direct=down&offset={offset}"
+            f"&count={_TX_RANK_PAGE}"),
+        _TX_STOCK_MAX_PAGES)
+    items = sorted(_parse_tx_stock_rows(rows),
+                   key=lambda x: x["main_net"], reverse=True)[:50]
+    if not items:
+        raise ValueError("empty tencent stock flow")
+    return {"items": items, "updated_at": now_iso(), "kind": "stock",
+            "source": "tencent", "source_label": "腾讯·个股",
+            "caliber": _TX_FLOW_CALIBER, "fallback": False,
+            "total_boards": total}
 
 
 # ------------------------------------------------- 细主题板块（2026-12-16）
@@ -14903,16 +15102,48 @@ def market_barometer(session: Optional[str] = Cookie(default=None)):
         return _barometer_store.api_payload(conn, datetime.now(CN_TZ))
 
 
+def _flow_board_response(payload: dict, stale: bool, kind: str) -> dict:
+    """资金流榜统一响应：来源/口径随 payload 原子切换并明确标注。
+    旧缓存（双源接入前落库、无 source 字段）是东财口径，按东财标注。"""
+    cfg = _SECTOR_FLOW_KINDS.get(kind) or {}
+    return {"updated_at": payload["updated_at"],
+            "total": len(payload["items"]), "stale": stale,
+            "kind": payload.get("kind", kind),
+            "source": payload.get("source", "eastmoney"),
+            "source_label": payload.get(
+                "source_label", cfg.get("em_label", "东方财富")),
+            "caliber": payload.get("caliber", _EM_FLOW_CALIBER),
+            "fallback": bool(payload.get("fallback")),
+            "total_boards": payload.get("total_boards"),
+            "items": [{"rank": i + 1, **x}
+                      for i, x in enumerate(payload["items"])]}
+
+
 @app.get("/api/rank/sector-flow")
-async def rank_sector_flow(session: Optional[str] = Cookie(default=None)):
+async def rank_sector_flow(kind: str = "industry",
+                           session: Optional[str] = Cookie(default=None)):
     current_user_id(session)
-    got = await _board_payload("sector_flow", SECTOR_FLOW_TTL, _compute_sector_flow)
+    if kind not in _SECTOR_FLOW_KINDS:
+        raise HTTPException(400, "kind 不支持")
+    # 行业/概念分开缓存：两类板块与两源口径都不混在同一 payload 里。
+    key = "sector_flow" if kind == "industry" else "sector_flow_concept"
+    got = await _board_payload(
+        key, SECTOR_FLOW_TTL, lambda kind=kind: _compute_sector_flow(kind))
     if got is None:
-        return _warming_response("sector_flow")
+        return _warming_response(key)
     payload, stale = got
-    return {"updated_at": payload["updated_at"], "total": len(payload["items"]),
-            "stale": stale,
-            "items": [{"rank": i + 1, **x} for i, x in enumerate(payload["items"])]}
+    return _flow_board_response(payload, stale, kind)
+
+
+@app.get("/api/rank/stock-flow")
+async def rank_stock_flow(session: Optional[str] = Cookie(default=None)):
+    current_user_id(session)
+    got = await _board_payload("stock_flow", STOCK_FLOW_TTL,
+                               _compute_stock_flow)
+    if got is None:
+        return _warming_response("stock_flow")
+    payload, stale = got
+    return _flow_board_response(payload, stale, "stock")
 
 
 @app.get("/api/rank/returns")

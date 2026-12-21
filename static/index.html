@@ -794,6 +794,7 @@
           <button class="chip" data-board="vol">波动率</button>
           <button class="chip" data-board="ratio">收益波动比</button>
           <button class="chip" data-board="flow">板块资金流</button>
+          <button class="chip" data-board="stockflow">个股资金流</button>
         </div>
         <div class="chip-row" id="rank-cats">
           <button class="chip active" data-cat="all">全部</button>
@@ -818,6 +819,10 @@
           <button class="chip" data-window="3m">近3月</button>
           <button class="chip" data-window="6m">近6月</button>
           <button class="chip active" data-window="1y">近1年</button>
+        </div>
+        <div class="chip-row" id="rank-flow-kinds" style="display:none">
+          <button class="chip active" data-flow-kind="industry">行业</button>
+          <button class="chip" data-flow-kind="concept">概念</button>
         </div>
         <div class="rk-note" id="rank-note"></div>
         <div class="rk-explain" id="rank-explain"></div>
@@ -2531,14 +2536,15 @@ $("admin-add-user-btn").onclick = async () => {
   } catch (e) { setAdminErr(friendlyError(e)); }
 };
 /* ---- ranking view (v1.2.0) ---- */
-let rankBoard = "returns", rankPeriod = "1y", rankCat = "all", rankWindow = "1y";
+let rankBoard = "returns", rankPeriod = "1y", rankCat = "all", rankWindow = "1y", rankFlowKind = "industry";
 const CAT_LABELS = { all: "全部", gp: "股票型", hh: "混合型", zq: "债券型", zs: "指数型", qdii: "QDII", fof: "FOF" };
 const WINDOW_LABELS = { "1m": "近1月", "3m": "近3月", "6m": "近6月", "1y": "近1年" };
 const BOARD_EXPLAINS = {
   returns: "数据来自东方财富全市场基金排行，按所选周期涨幅从高到低取前 30（选了分类就只在该分类内排），每 12 小时更新。用法：找近期强势的方向和品种；注意涨幅榜是事后排名，涨得多的未必能继续涨，适合用来发现候选、再结合波动率和收益波动比筛选。",
   us: "池子是全部 QDII 基金（约 216 只），逐只取最新披露的前十大持仓，把其中美股持仓的权重加总就是美股占比（占基金净值），从高到低取前 30，每 7 天更新。用法：想配美股敞口时按占比选；只算前十大持仓，实际美股仓位可能更高。",
   vol: "池子是所选分类涨幅榜 7 个周期前 30 合并去重（约 100–150 只），用每只基金的历史净值算日涨跌幅的标准差、年化（×√250）得到波动率，从低到高取前 30，每日更新；每个窗口有最低样本门槛（近1年至少 120 天）。用法：在涨得好的基金里挑拿得住的；债券型天然低、股票型天然高，同分类内比较才有意义；近1月窗口噪音大，长期性格看近1年。收益率按复权净值计算（含分红再投）；标“未含分红”的行是历史净值取不到时用单位净值算的，未含分红。",
-  flow: "行业板块（申万/东财行业口径，约 100 个板块）按当日主力净流入（超大单+大单主动性净额）从高到低取前 50，每 60 秒更新。用法：看钱在往哪些板块流、从哪些板块出；流入不等于会涨，单日读数要连着看几天。数据来自东方财富板块资金流。",
+  flow: "行业/概念板块按当日主力净流入从高到低取前 50，每 60 秒更新。东财为主源，静默/失败时自动切腾讯（行业为申万口径）；两源板块划分与主力定义不同，数值不可直接比较，榜单上方标注当前来源与口径。用法：看钱在往哪些板块流、从哪些板块出；流入不等于会涨，单日读数要连着看几天。",
+  stockflow: "全市场个股按当日主力净流入从高到低取前 50，每 5 分钟更新。腾讯主力=单笔≥20万元或≥6万股，与东财分档口径不同、数值不可直接比较。用法：配合板块资金流看钱最终落到哪些股票；单日大额流入也可能是对倒或拉高出货，要连着看几天。",
   ratio: "与波动率榜同一池子：区间涨幅 ÷ 同期年化波动率，从高到低取前 30，每日更新。衡量每承担一份波动换来多少收益（类似夏普比率，越高越好）。用法：找涨得又好又稳的基金；注意只看过去、不代表未来，窗口越短越容易被单段行情带偏。收益率按复权净值计算（含分红再投）；标“未含分红”的行未含分红。",
 };
 const rankMem = {};  // in-memory cache per board+period for this session
@@ -2599,7 +2605,8 @@ async function rankAdd(code, btn) {
   }
 }
 const RANK_NOTES = {
-  flow: "行业板块按当日主力净流入从高到低取前 50（亿元）",
+  flow: "板块按当日主力净流入从高到低取前 50（亿元）",
+  stockflow: "全市场个股按当日主力净流入从高到低取前 50（亿元）",
   returns: "东方财富全市场基金（约 2 万只），按所选周期涨幅从高到低取前 30",
   us: "QDII 基金中，按最新披露前十大持仓的美股权重占基金净值比例从高到低取前 30；前十大覆盖率低于 5% 的不入榜",
 };
@@ -2616,11 +2623,25 @@ function updateRankNote(data) {
   } else if (rankBoard === "returns" && rankCat !== "all") {
     const total = data && data.total != null ? "共 " + data.total + " 只，" : "";
     note = CAT_LABELS[rankCat] + "基金" + total + "按所选周期涨幅从高到低取前 30";
+  } else if ((rankBoard === "flow" || rankBoard === "stockflow") && data && data.source_label) {
+    // 来源只在榜单上方标注一次（腾讯·申万/东方财富·东财行业等），
+    // 口径定义放说明区；两源数值不混比，切换时整榜换标签。
+    const scope = rankBoard === "stockflow" ? "全市场个股"
+      : (data.kind === "concept" ? "概念板块" : "行业板块");
+    const total = data.total_boards != null
+      ? "（共 " + data.total_boards + (rankBoard === "stockflow" ? " 只" : " 个") + "）" : "";
+    note = data.source_label + " · " + scope + total
+      + "按当日主力净流入从高到低"
+      + (data.total_boards != null && data.total_boards <= 50
+         ? "全部显示（亿元）" : "取前 50（亿元）");
   } else {
     note = RANK_NOTES[rankBoard] || "";
   }
   $("rank-note").textContent = note;
-  $("rank-explain").textContent = BOARD_EXPLAINS[rankBoard] || "";
+  $("rank-explain").textContent = (rankBoard === "flow" && data && data.caliber)
+    ? data.caliber + (data.kind === "concept" ? "。概念板块彼此重叠、同一股票可计入多个概念，金额不可相加" : "")
+      + "。用法：看钱在往哪些板块流、从哪些板块出；流入不等于会涨，单日读数要连着看几天。"
+    : (BOARD_EXPLAINS[rankBoard] || "");
 }
 function renderRank(data) {
   updateRankNote(data);
@@ -2635,10 +2656,23 @@ function renderRank(data) {
       if (it.date) parts.push(it.date);
       return rankRow(it, fmtPct(it[key]), parts.join(" · "));
     }).join("");
-  } else if (rankBoard === "flow") {
-    html = items.map(it => `<div class="flow-row"><div class="rk-num${it.rank <= 3 ? " top" : ""}">${it.rank}</div>`
-      + `<div class="rk-main"><div class="rk-name">${esc(it.name)}</div><div class="rk-sub">当日涨跌 ${fmtDiff(it.change_pct)}</div></div>`
-      + `<div class="rk-val">${it.main_net != null ? (it.main_net > 0 ? "+" : "") + it.main_net.toFixed(2) + "亿" : "-"}<small>主力净流入</small></div></div>`).join("");
+  } else if (rankBoard === "flow" || rankBoard === "stockflow") {
+    const fmtYi = v => v == null ? "-" : (v > 0 ? "+" : "") + v.toFixed(2) + "亿";
+    const clsYi = v => v == null || v === 0 ? "flat" : (v > 0 ? "up" : "down");
+    html = items.map(it => {
+      const parts = ["当日涨跌 " + fmtDiff(it.change_pct)];
+      if (rankBoard === "stockflow") {
+        if (it.code) parts.unshift(esc(it.code));
+        if (it.turnover_yi != null) parts.push("成交额 " + it.turnover_yi.toFixed(2) + "亿");
+      } else {
+        if (it.up_count != null && it.total_count != null) parts.push("上涨 " + it.up_count + "/" + it.total_count);
+        if (it.leader_name) parts.push("领涨 " + esc(it.leader_name) + " " + fmtDiff(it.leader_change_pct));
+      }
+      if (it.main_net_5d != null) parts.push("5日主力 " + fmtYi(it.main_net_5d));
+      return `<div class="flow-row"><div class="rk-num${it.rank <= 3 ? " top" : ""}">${it.rank}</div>`
+        + `<div class="rk-main"><div class="rk-name">${esc(it.name)}</div><div class="rk-sub">${parts.join(" · ")}</div></div>`
+        + `<div class="rk-val"><span class="${clsYi(it.main_net)}">${fmtYi(it.main_net)}</span><small>主力净流入</small></div></div>`;
+    }).join("");
   } else if (rankBoard === "us") {
     html = items.map(it => {
       const parts = [];
@@ -2660,35 +2694,48 @@ function renderRank(data) {
     }).join("");
   }
   $("rank-list").innerHTML = html || '<div class="muted">暂无数据</div>';
-  $("rank-updated").textContent = "数据来源：东方财富 · 更新于 " + fmtLocalTime(data.updated_at) + (data.stale ? " · 数据更新中" : "");
+  // 资金流榜来源已在榜单上方标注，此处只给更新时间，不重复。
+  $("rank-updated").textContent = (rankBoard === "flow" || rankBoard === "stockflow")
+    ? "更新于 " + fmtLocalTime(data.updated_at) + (data.stale ? " · 数据更新中" : "")
+    : "数据来源：东方财富 · 更新于 " + fmtLocalTime(data.updated_at) + (data.stale ? " · 数据更新中" : "");
 }
 let rankPollTimer = null, rankPollCount = 0;
 function stopRankPoll() { if (rankPollTimer) { clearTimeout(rankPollTimer); rankPollTimer = null; } rankPollCount = 0; }
 function etaText(sec) { return sec < 60 ? "不到 1 分钟" : "约 " + Math.ceil(sec / 60) + " 分钟"; }
+function updateRankControls() {
+  $("rank-periods").style.display = rankBoard === "returns" ? "" : "none";
+  $("rank-windows").style.display = (rankBoard === "vol" || rankBoard === "ratio") ? "" : "none";
+  $("rank-cats").style.display = (rankBoard === "returns" || rankBoard === "vol" || rankBoard === "ratio") ? "" : "none";
+  $("rank-flow-kinds").style.display = rankBoard === "flow" ? "" : "none";
+}
 async function loadRank() {
   stopRankPoll();
   updateRankNote(null);
   await ensureRankWatchlist();
   const cacheKey = rankBoard === "returns" ? "returns:" + rankPeriod + ":" + rankCat
     : (rankBoard === "vol" || rankBoard === "ratio") ? rankBoard + ":" + rankCat + ":" + rankWindow
+    : rankBoard === "flow" ? "flow:" + rankFlowKind
     : rankBoard;
-  if (rankBoard === "flow") { $("rank-periods").style.display = "none"; $("rank-windows").style.display = "none"; $("rank-cats").style.display = "none"; }
+  updateRankControls();
   $("rank-err").textContent = "";
-  if (rankMem[cacheKey]) { renderRank(rankMem[cacheKey]); return; }
+  // 资金流榜服务端 60s/300s 缓存已够克制，前端不做会话级缓存，
+  // 切回榜单能看到新数据（旧逻辑切回永远是首次打开那一份）。
+  if (rankMem[cacheKey] && rankBoard !== "flow" && rankBoard !== "stockflow") { renderRank(rankMem[cacheKey]); return; }
   $("rank-list").innerHTML = '<div class="muted">加载中…</div>';
   $("rank-updated").textContent = "";
   await fetchRank(cacheKey);
 }
 async function fetchRank(cacheKey) {
-  const board = rankBoard, period = rankPeriod, cat = rankCat, win = rankWindow;
+  const board = rankBoard, period = rankPeriod, cat = rankCat, win = rankWindow, flowKind = rankFlowKind;
   try {
     const url = board === "returns" ? "/api/rank/returns?period=" + period + "&cat=" + cat
       : board === "us" ? "/api/rank/qdii-us"
-      : board === "flow" ? "/api/rank/sector-flow"
+      : board === "flow" ? "/api/rank/sector-flow?kind=" + flowKind
+      : board === "stockflow" ? "/api/rank/stock-flow"
       : board === "ratio" ? "/api/rank/ratio?cat=" + cat + "&window=" + win
       : "/api/rank/vol?cat=" + cat + "&window=" + win;
     const data = await api(url);
-    if (board !== rankBoard || period !== rankPeriod || cat !== rankCat || win !== rankWindow) return;  // user switched meanwhile
+    if (board !== rankBoard || period !== rankPeriod || cat !== rankCat || win !== rankWindow || flowKind !== rankFlowKind) return;  // user switched meanwhile
     if (data.warming) {
       $("rank-list").innerHTML = '<div class="muted rank-warming">数据正在准备中，预计还需' + etaText(data.eta_seconds || 60) + '<span class="dot">…</span></div>';
       $("rank-updated").textContent = "";
@@ -2697,7 +2744,7 @@ async function fetchRank(cacheKey) {
       return;
     }
     stopRankPoll();
-    if (!data.stale) rankMem[cacheKey] = data;
+    if (!data.stale && board !== "flow" && board !== "stockflow") rankMem[cacheKey] = data;
     renderRank(data);
   } catch (e) {
     stopRankPoll();
@@ -2709,9 +2756,7 @@ document.querySelectorAll("#rank-boards .chip").forEach(b => {
   b.onclick = () => {
     rankBoard = b.dataset.board;
     document.querySelectorAll("#rank-boards .chip").forEach(x => x.classList.toggle("active", x === b));
-    $("rank-periods").style.display = rankBoard === "returns" ? "" : "none";
-    $("rank-windows").style.display = (rankBoard === "vol" || rankBoard === "ratio") ? "" : "none";
-    $("rank-cats").style.display = (rankBoard === "returns" || rankBoard === "vol" || rankBoard === "ratio") ? "" : "none";
+    updateRankControls();
     loadRank();
   };
 });
@@ -2733,6 +2778,13 @@ document.querySelectorAll("#rank-periods .chip").forEach(b => {
   b.onclick = () => {
     rankPeriod = b.dataset.period;
     document.querySelectorAll("#rank-periods .chip").forEach(x => x.classList.toggle("active", x === b));
+    loadRank();
+  };
+});
+document.querySelectorAll("#rank-flow-kinds .chip").forEach(b => {
+  b.onclick = () => {
+    rankFlowKind = b.dataset.flowKind;
+    document.querySelectorAll("#rank-flow-kinds .chip").forEach(x => x.classList.toggle("active", x === b));
     loadRank();
   };
 });

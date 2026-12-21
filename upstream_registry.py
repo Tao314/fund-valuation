@@ -69,6 +69,9 @@ GATE_GROUPS = {
     "yahoo": {"per_min": 60, "concurrency": 4},   # Yahoo 429 门槛低
     "f10": {"per_min": 120, "concurrency": 2},    # 东财/同花顺 F10 礼貌抓取
     "barometer": {"per_min": 600, "concurrency": 24},
+    # 腾讯榜单域（proxy.finance.qq.com，与分钟线 ifzq 不同主机）：
+    # 板块榜 + 个股榜合并限流，整组低频，防两榜同刷叠加打爆。
+    "tencent_rank": {"per_min": 30, "concurrency": 2},
 }
 
 # 登记表：预算依据 2026-12-18 实测口径——腾讯分钟线约 93/分钟 4 并发
@@ -116,6 +119,16 @@ SPECS = [
     SourceSpec("em_sector_flow", "东财板块资金流 clist", "东方财富",
                "行业板块主力净流入榜（push2 主机，静默中）", "主源",
                "排行榜", 6, 1, silence_group="em_push"),
+    SourceSpec("tx_sector_flow", "腾讯板块资金流 getRank", "腾讯",
+               "行业（申万 31）/概念（约 811）板块主力净流入榜；东财 push2 "
+               "静默/失败时兜底，腾讯主力口径与东财不混比", "兜底",
+               "排行榜", 12, 2, breaker_secs=120, timeout_cap=10,
+               min_interval=0.2, gate_group="tencent_rank"),
+    SourceSpec("tx_stock_flow", "腾讯个股资金流 getBoardRankList", "腾讯",
+               "全市场个股主力净流入榜（约 5580 只分页快照，5 分钟缓存；"
+               "腾讯主力口径）", "主源",
+               "排行榜", 30, 2, breaker_secs=300, timeout_cap=10,
+               min_interval=0.1, gate_group="tencent_rank"),
     SourceSpec("em_rank", "东财排行榜 rankhandler", "东方财富",
                "全市场基金涨跌数据（涨幅榜/波动率榜池子）", "主源",
                "排行榜", 12, 2, timeout_cap=30),
@@ -268,6 +281,10 @@ def classify(url: str) -> str:
         return "em_rank"
     if "clist/get" in u:
         return "em_sector_flow"
+    if "proxy.finance.qq.com" in u and "rank/pt/getRank" in u:
+        return "tx_sector_flow"
+    if "proxy.finance.qq.com" in u and "rank/hs/getBoardRankList" in u:
+        return "tx_stock_flow"
     if "searchapi.eastmoney.com" in u:
         return "em_suggest"
     if "jbgk_" in u:
