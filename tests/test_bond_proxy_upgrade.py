@@ -38,8 +38,59 @@ def tearDownModule():
     _TMPDIR.cleanup()
 
 
-def sel(name="", bench=None, ftype="债券型-长债"):
-    return app._bond_proxy_code_for(name, bench, ftype)
+def sel(name="", bench=None, ftype="债券型-长债", holdings=None):
+    return app._bond_proxy_code_for(name, bench, ftype, holdings)
+
+
+def hold(*pairs):
+    return [{"code": str(i), "name": n, "weight": w}
+            for i, (n, w) in enumerate(pairs)]
+
+
+class TestHoldingsSelection(unittest.TestCase):
+    """Disclosed-holding weights drive selection (2026-12-22):
+    004103 holds 78% ultra-long special treasury bonds under a
+    tenor-free name/benchmark and used to land in the 10y bucket."""
+
+    def test_ultralong_holdings_beat_tenor_free_name(self):
+        h = hold(("26超长特别国债02", 42.16), ("26超长特别国债04", 28.89),
+                 ("25超长特别国债02", 7.28), ("25国开05", 3.26))
+        self.assertEqual(
+            sel("中信保诚稳悦债券", "中证综合债指数收益率", holdings=h),
+            "511090")
+        # Below the 30% threshold the name/benchmark rule stands.
+        self.assertEqual(
+            sel("XX稳悦债券", "中证综合债指数收益率",
+                holdings=hold(("26超长特别国债02", 29.9))), "511260")
+
+    def test_convertible_credit_short_holdings(self):
+        self.assertEqual(sel("XX增强债券", holdings=hold(
+            ("XX转债", 25.0), ("YY可转债", 20.0))), "511380")
+        self.assertEqual(sel("XX债券", holdings=hold(
+            ("XX公司债01", 30.0), ("YY中期票据02", 25.0))), "511200")
+        # Short paper dominates the credit sleeve -> 短融.
+        self.assertEqual(sel("XX债券", holdings=hold(
+            ("XX短期融资券01", 35.0), ("YY公司债02", 20.0))), "511360")
+        self.assertEqual(sel("XX债券", holdings=hold(
+            ("XX同业存单01", 55.0))), "511360")
+        self.assertEqual(sel("XX债券", holdings=hold(
+            ("XX城投债01", 52.0))), "511220")
+
+    def test_explicit_tenor_holdings(self):
+        self.assertEqual(sel("XX债券", holdings=hold(
+            ("23年期国开债", 0.0), ("7年期国开债01", 55.0))), "511260")
+        self.assertEqual(sel("XX债券", holdings=hold(
+            ("5年期国债01", 60.0))), "511010")
+
+    def test_weak_holdings_fall_through(self):
+        self.assertEqual(sel("XX信用债", holdings=hold(
+            ("26超长特别国债02", 10.0))), "511200")
+        self.assertEqual(sel("XX债券", holdings=[]), "511260")
+        self.assertEqual(sel("XX债券", holdings=None), "511260")
+        # Malformed rows never break selection.
+        self.assertEqual(sel("XX债券", holdings=[
+            {"name": "26超长特别国债02", "weight": "x"}, None, {}]),
+            "511260")
 
 
 class TestCatalog(unittest.TestCase):

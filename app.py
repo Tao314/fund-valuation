@@ -6134,18 +6134,109 @@ def _is_rates_bond(fund_name: str, benchmark: Optional[str]) -> bool:
         text))
 
 
+# Disclosed-holdings selection signal (2026-12-22): name/benchmark
+# carry no tenor for funds like 004103 (78% ultra-long special
+# treasury bonds, benchmark 中证综合债), so they fell into the 10y
+# bucket and missed a +0.25% day at +0.05%. Strong disclosed
+# weights are the actual portfolio and win over name/benchmark
+# inference; thresholds mirror the benchmark-weight rules.
+_BOND_HOLDING_PATTERNS = (
+    ("convertible", r"转债|可转换"),
+    ("ultralong", r"超长|30\s*年|50\s*年|30国债|50国债"),
+    ("chengtou", r"城投"),
+    ("localgov", r"地方政府债|地方债"),
+    ("credit", _BOND_CREDIT_PAT + r"|中期票据|短期融资券|超短期融资券"),
+    ("short", r"短融|超短融|同业存单|短期融资"),
+)
+
+
+def _bond_holding_weights(holdings) -> dict:
+    """{category: disclosed weight %} from holding names, plus a
+    weight-averaged explicit tenor over tenor-bearing holdings."""
+    out = {k: 0.0 for k, _p in _BOND_HOLDING_PATTERNS}
+    tenor_w = tenor_sum = 0.0
+    for h in holdings or []:
+        if not isinstance(h, dict):
+            continue
+        try:
+            w = float(h.get("weight") or 0)
+        except (TypeError, ValueError):
+            continue
+        if w <= 0:
+            continue
+        name = h.get("name") or ""
+        for key, pat in _BOND_HOLDING_PATTERNS:
+            if re.search(pat, name):
+                out[key] += w
+        t = _tenor_of_text(name)
+        if t is not None:
+            tenor_w += w
+            tenor_sum += w * t
+    out["tenor_w"] = tenor_w
+    out["tenor_avg"] = tenor_sum / tenor_w if tenor_w else None
+    return out
+
+
+def _bond_holding_proxy(holdings, fund_name: str = "",
+                        benchmark: Optional[str] = None,
+                        fund_type: str = "") -> Optional[str]:
+    """Proxy code from strong disclosed-holding weights, or None to
+    fall through to name/benchmark selection."""
+    if not holdings:
+        return None
+    w = _bond_holding_weights(holdings)
+    if w["convertible"] >= 40:
+        return "511380"
+    if w["ultralong"] >= 30:
+        return "511090"
+    if w["chengtou"] >= 50:
+        return "511220"
+    if w["localgov"] >= 50:
+        t = _bond_tenor(fund_name, benchmark)
+        if t is not None and t >= 8:
+            return "511270"
+        if t is not None and t <= 2.5:
+            return "159816"
+        return "511060"
+    if w["credit"] >= 50:
+        if w["short"] >= 30 or _is_short_bond(fund_name, benchmark,
+                                                fund_type):
+            return "511360"
+        return "511200"
+    if w["short"] >= 50:
+        return "511360"
+    if w["tenor_w"] >= 50 and w["tenor_avg"] is not None:
+        t = w["tenor_avg"]
+        if t >= 15:
+            return "511090"
+        if t >= 6.5:
+            return "511260"
+        if t >= 4:
+            return "511010"
+        if t >= 2.5:
+            return "159649"
+        return "511360"
+    return None
+
+
 def _bond_proxy_code_for(fund_name: str = "",
                          benchmark: Optional[str] = None,
-                         fund_type: str = "") -> str:
-    """Combined proxy selection (backtest combined_proxy): convertible
-    / chengtou / local-gov / credit by name or dominant benchmark
-    weight first, then explicit-tenor rates buckets, else the legacy
-    FTYPE rule. Short explicit tenor keeps 短融 (swapping short funds
-    to 0-3y 国开 made backtest MAE worse); only an 指数型-固收 fund
-    with an explicit rates tenor uses 159650."""
+                         fund_type: str = "",
+                         holdings=None) -> str:
+    """Combined proxy selection: strong disclosed-holding weights
+    first (2026-12-22, see _bond_holding_proxy), then the backtest
+    combined_proxy rules -- convertible / chengtou / local-gov /
+    credit by name or dominant benchmark weight, explicit-tenor
+    rates buckets, else the legacy FTYPE rule. Short explicit tenor
+    keeps 短融 (swapping short funds to 0-3y 国开 made backtest MAE
+    worse); only an 指数型-固收 fund with an explicit rates tenor
+    uses 159650."""
     name = fund_name or ""
     bench = benchmark or ""
     text = name + " " + bench
+    held = _bond_holding_proxy(holdings, name, bench, fund_type)
+    if held:
+        return held
     if re.search(r"转债|可转换", name) or \
             _bench_weight(bench, r"转债|可转换") >= 40:
         return "511380"
@@ -6184,10 +6275,10 @@ def _bond_proxy_code_for(fund_name: str = "",
 
 
 def _bond_proxy_for(fund_type: str, fund_name: str = "",
-                    benchmark: Optional[str] = None):
+                    benchmark: Optional[str] = None, holdings=None):
     """(trends secid, Sina symbol, display name) of the selected proxy."""
     return BOND_PROXY_CATALOG[
-        _bond_proxy_code_for(fund_name, benchmark, fund_type)]
+        _bond_proxy_code_for(fund_name, benchmark, fund_type, holdings)]
 
 
 def _clamp_bond_proxy_change(proxy_code: str, change_pct: float) -> float:
@@ -6288,7 +6379,8 @@ def _bond_proxy_estimate(quoted_w: float, fund_type: str, quotes: dict,
                          fund_name: str = "",
                          benchmark: Optional[str] = None,
                          beta_row: Optional[dict] = None,
-                         now_cn: Optional[datetime] = None):
+                         now_cn: Optional[datetime] = None,
+                         holdings=None):
     """(proxy tuple, estimate%, clamped raw proxy change%) for a
     bond-branch fund, or None (not eligible, a holding is quotable,
     or the proxy quote -- and its 511030 fallback -- is missing).
@@ -6296,7 +6388,8 @@ def _bond_proxy_estimate(quoted_w: float, fund_type: str, quotes: dict,
     final point: clamp, then alpha (session-progress scaled) + beta."""
     if quoted_w != 0 or not _is_bond_proxy_ftype(fund_type):
         return None
-    code = _bond_proxy_code_for(fund_name, benchmark, fund_type)
+    code = _bond_proxy_code_for(fund_name, benchmark, fund_type,
+                                holdings)
     proxy = BOND_PROXY_CATALOG[code]
     q = (quotes or {}).get(proxy[1])
     if (not q or q.get("change_pct") is None) and \
@@ -6316,10 +6409,12 @@ def _bond_proxy_change(quoted_w: float, fund_type: str, quotes: dict,
                        fund_name: str = "",
                        benchmark: Optional[str] = None,
                        beta_row: Optional[dict] = None,
-                       now_cn: Optional[datetime] = None):
+                       now_cn: Optional[datetime] = None,
+                       holdings=None):
     """Bond-branch estimate% or None (see _bond_proxy_estimate)."""
     got = _bond_proxy_estimate(quoted_w, fund_type, quotes, fund_name,
-                               benchmark, beta_row, now_cn)
+                               benchmark, beta_row, now_cn,
+                               holdings=holdings)
     return got[1] if got else None
 
 
@@ -6427,14 +6522,28 @@ def _ensure_fund_benchmark(code: str) -> Optional[dict]:
     return cached
 
 
+def _holdings_cached(code: str) -> list:
+    """Disclosed holdings from holdings_cache only (any age, no
+    upstream) -- the selection signal must never block an estimate."""
+    try:
+        with db() as conn:
+            row = conn.execute(
+                "SELECT holdings_json FROM holdings_cache "
+                "WHERE fund_code=?", (code,)).fetchone()
+        return json.loads(row["holdings_json"]) if row else []
+    except Exception:
+        return []
+
+
 def _bond_context(code: str, fund_name: str = ""):
-    """(name for selection, benchmark) for a bond-branch fund: the
-    caller's fund name (watchlist/detail) wins, else the cached F10
-    full name; benchmark from cache, refresh scheduled in background."""
+    """(name for selection, benchmark, disclosed holdings) for a
+    bond-branch fund: the caller's fund name (watchlist/detail)
+    wins, else the cached F10 full name; benchmark from cache,
+    refresh scheduled in background; holdings from cache only."""
     cached = _ensure_fund_benchmark(code)
     name = fund_name if fund_name and fund_name != code else \
         ((cached or {}).get("fund_name") or fund_name or "")
-    return name, (cached or {}).get("benchmark")
+    return name, (cached or {}).get("benchmark"), _holdings_cached(code)
 
 
 def _ftype_cached(code: str) -> str:
@@ -6470,7 +6579,8 @@ def _bond_selection_cached(code: str, fund_name: str = "",
     name = fund_name if fund_name and fund_name != code else \
         (cached.get("fund_name") or _fund_name_cached(code) or "")
     ftype = _ftype_cached(code) if fund_type is None else fund_type
-    return _bond_proxy_code_for(name, cached.get("benchmark"), ftype)
+    return _bond_proxy_code_for(name, cached.get("benchmark"), ftype,
+                                _holdings_cached(code))
 
 
 def _index_latest_chg(tr: Optional[dict]) -> Optional[float]:
@@ -7683,10 +7793,12 @@ async def _record_fund_minute_points(per_fund: list, quotes: dict,
                 theme_change=theme_change.get(code))
             bond_got = None
             if _is_bond_proxy_ftype(ftype):
-                _bname, _bbench = _bond_context(code, f.get("name") or "")
+                _bname, _bbench, _bhold = _bond_context(
+                    code, f.get("name") or "")
                 bond_got = _bond_proxy_estimate(
                     _quoted_weight(holdings, syms, quotes), ftype, quotes,
-                    _bname, _bbench, bond_betas.get(code), now_cn=now_cn)
+                    _bname, _bbench, bond_betas.get(code), now_cn=now_cn,
+                    holdings=_bhold)
             if bond_got is not None:
                 # Bond-proxy point only in the A session (the proxy
                 # ETF's market); a bond fund whose holdings somehow
@@ -8534,12 +8646,13 @@ async def _compute_estimates(uid):
         bond_proxy = BOND_PROXY_DEFAULT
         bond_got = None
         if not feeder_applied and _is_bond_proxy_ftype(ftype0):
-            _bname, _bbench = _bond_context(r["fund_code"],
-                                            r["fund_name"])
+            _bname, _bbench, _bhold = _bond_context(r["fund_code"],
+                                                    r["fund_name"])
             bond_row = _bond_beta_row(r["fund_code"])
             bond_got = _bond_proxy_estimate(
                 _quoted_weight(hold["holdings"], syms, quotes), ftype0,
-                quotes, _bname, _bbench, bond_row)
+                quotes, _bname, _bbench, bond_row,
+                holdings=hold["holdings"] or _bhold)
         if bond_got is not None:
             bond_proxy, bond_est, bond_raw = bond_got
             bond_applied = True
@@ -10417,11 +10530,11 @@ async def _compute_series(uid):
             # Bond fund: curve from its selected proxy's minute
             # trends, same weight-100% machinery as feeder curves,
             # calibrated per bucket in pass 2.
-            _bname, _bbench = _bond_context(
+            _bname, _bbench, _bhold = _bond_context(
                 code, state[code]["fund_name"])
-            bond_ctx[code] = (_bname, _bbench)
+            bond_ctx[code] = (_bname, _bbench, _bhold)
             bond_proxy[code] = _bond_proxy_for(
-                bond_ftype.get(code) or "", _bname, _bbench)
+                bond_ftype.get(code) or "", _bname, _bbench, _bhold)
             bond_beta[code] = _bond_beta_row(code)
             _ensure_beta(code)
             trend_secids.add(bond_proxy[code][0])
@@ -10544,10 +10657,12 @@ async def _compute_series(uid):
                     # Bond fund final point = card formula on the
                     # proxy quote (clamp + alpha progress + beta),
                     # falling back to the proxy trends latest.
-                    _bname, _bbench = bond_ctx.get(code, (fund_name, None))
+                    _bname, _bbench, _bhold = bond_ctx.get(
+                        code, (fund_name, None, None))
                     bond_got = _bond_proxy_estimate(
                         0, bond_ftype.get(code) or "", quotes,
-                        _bname, _bbench, bond_beta.get(code))
+                        _bname, _bbench, bond_beta.get(code),
+                        holdings=_bhold)
                     if bond_got is not None:
                         est_pct = bond_got[1]
                         bond_final = True
@@ -12306,8 +12421,14 @@ async def _compute_bond_beta(code: str, ftype: str, store_stock) -> dict:
             pass    # stale/empty benchmark -> name/FTYPE selection
         cached = _fund_benchmark_cached(code)
     name = _fund_name_cached(code) or (cached or {}).get("fund_name") or ""
+    holdings = _holdings_cached(code)
+    if not holdings:
+        try:
+            holdings = (await fetch_holdings(code))["holdings"]
+        except Exception:
+            holdings = []
     proxy_code = _bond_proxy_code_for(
-        name, (cached or {}).get("benchmark"), ftype)
+        name, (cached or {}).get("benchmark"), ftype, holdings)
     secid = BOND_PROXY_CATALOG[proxy_code][0]
     changes = _daily_changes(await fetch_daily_closes(secid))
     fallback = _BOND_PROXY_FALLBACK.get(proxy_code)
@@ -13956,11 +14077,12 @@ async def _estimate_one(code: str, fund_name: str = "") -> dict:
     bond_row = None
     bond_proxy = BOND_PROXY_DEFAULT
     if not feeder_applied and _is_bond_proxy_ftype(ftype):
-        _bname, _bbench = _bond_context(code, fund_name)
+        _bname, _bbench, _bhold = _bond_context(code, fund_name)
         bond_row = _bond_beta_row(code)
         bond_got = _bond_proxy_estimate(
             _quoted_weight(hold["holdings"], syms, quotes), ftype,
-            quotes, _bname, _bbench, bond_row)
+            quotes, _bname, _bbench, bond_row,
+            holdings=hold["holdings"] or _bhold)
         if bond_got is not None:
             bond_proxy = bond_got[0]
             bond_applied, est_pct = True, bond_got[1]
