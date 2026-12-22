@@ -4,8 +4,8 @@ empty forever for users who only ever use the registration session.
 
 Also covers the admin user list fallbacks: no login-log IP at all ->
 ip_region 暂无记录 (a real private IP still shows 内网/未知), and the
-backend fields the admin card's 上次登录（活跃）fallback needs
-(login_count=0 with last_seen_at present). All DB writes go to a temp
+backend fields the admin card needs to show 上次登录 and 最近活跃 as
+separate facts (login_count=0 with last_seen_at present). All DB writes go to a temp
 file (app.DB_PATH patched in setUp); the real fund.db is never touched.
 """
 import sqlite3
@@ -59,7 +59,7 @@ class RegisterLoginLogTestCase(unittest.TestCase):
         c = TestClient(app.app)
         r = c.post("/api/register",
                    json={"username": "newbie", "password": "secret6"},
-                   headers={"x-forwarded-for": "1.2.3.4"})
+                   headers={"x-real-ip": "1.2.3.4", "x-forwarded-for": "9.9.9.9"})
         assert r.status_code == 200, r.text
         uid = r.json()["user_id"]
         conn = sqlite3.connect(_TMP_DB)
@@ -87,7 +87,7 @@ class RegisterLoginLogTestCase(unittest.TestCase):
         u = self._admin_users()["legacy"]
         self.assertEqual(u["login_count"], 0)
         self.assertIsNone(u["last_login"])
-        # Frontend （活跃）fallback needs last_seen_at alongside count 0.
+        # Card shows 最近活跃 from last_seen_at alongside count 0.
         self.assertEqual(u["last_seen_at"], "2026-12-08T10:00:00+00:00")
         self.assertFalse(u["last_ip"])
         self.assertEqual(u["ip_region"], "暂无记录")
@@ -109,10 +109,10 @@ class RegisterLoginLogTestCase(unittest.TestCase):
         html = (Path(app.__file__).parent / "static" / "index.html") \
             .read_text(encoding="utf-8")
         self.assertIn("lastLoginTxt", html)
-        self.assertIn("（活跃）", html)
-        self.assertIn("!u.login_count && u.last_seen_at", html)
-        self.assertNotIn(
-            'u.last_login ? fmtLocalTime(u.last_login) : "从未登录"', html)
+        self.assertIn("lastSeenTxt", html)
+        self.assertIn("最近活跃", html)
+        self.assertIn("无登录记录", html)
+        self.assertNotIn("（活跃）", html)
 
 
 if __name__ == "__main__":

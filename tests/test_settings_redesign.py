@@ -123,9 +123,10 @@ class TestRefreshSettings(unittest.TestCase):
 class TestServedPage(unittest.TestCase):
     def test_settings_structure(self):
         html = _served_html()
-        # Account card: 4 info rows + 3 action rows + sub-pages.
+        # Account card: 6 info rows + 3 action rows + sub-pages.
         for el in ("account-username", "account-email", "account-online",
-                   "account-last-login", "acct-edit-username",
+                   "account-last-login", "account-last-seen",
+                   "account-last-ip", "acct-edit-username",
                    "acct-edit-password", "acct-edit-email",
                    "acct-sub-username", "acct-sub-password", "acct-sub-email",
                    "acct-sub-back"):
@@ -177,7 +178,8 @@ class TestSettingsSubtabs(unittest.TestCase):
         self.assertIn("showSettingsTab(currentSettingsTab)", html)
         # All old account/prefs content still present.
         for el in ("account-username", "account-email", "account-online",
-                   "account-last-login", "acct-edit-username",
+                   "account-last-login", "account-last-seen",
+                   "account-last-ip", "acct-edit-username",
                    "acct-edit-password", "acct-edit-email", "logout-btn",
                    "refresh-caps"):
             self.assertIn(f'id="{el}"', settings, el)

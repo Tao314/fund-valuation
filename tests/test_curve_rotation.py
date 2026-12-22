@@ -431,10 +431,15 @@ class TestForceRefresh(unittest.IsolatedAsyncioTestCase):
         today = app.datetime.now(app.CN_TZ).strftime("%Y-%m-%d")
         payload = {"pre_close": 10.0, "points": [[1000, 10.1]]}
         import json as _json
+        # fetched_at must be post-open today: rows fetched before
+        # 09:30 are rejected whole as pre-open templates, so a plain
+        # time.time() fixture fails when the suite runs pre-open.
+        fetched = max(time.time(), app.datetime.now(app.CN_TZ).replace(
+            hour=9, minute=31, second=0, microsecond=0).timestamp())
         with app.db() as conn:
             conn.execute(
                 "INSERT INTO stock_trends_cache VALUES('1.600519', ?,"
-                " ?, ?)", (today, _json.dumps(payload), time.time()))
+                " ?, ?)", (today, _json.dumps(payload), fetched))
         calls = []
 
         async def fake_tencent(secid, date_str):
@@ -462,11 +467,17 @@ class TestForceRefresh(unittest.IsolatedAsyncioTestCase):
         payload = {"pre_close": 10.0,
                    "points": [[1000, 10.1], [2000, 10.2]]}
         import json as _json
+        # Old but post-open: time.time() - 3600 lands before the
+        # 09:30 open when the suite runs 09:30-10:30 on a weekday,
+        # and the pre-open-template guard then (correctly) rejects
+        # the row whole. Pin fetched_at to today's 09:31 instead;
+        # stale_ok serves it however old it is.
+        fetched = app.datetime.now(app.CN_TZ).replace(
+            hour=9, minute=31, second=0, microsecond=0).timestamp()
         with app.db() as conn:
             conn.execute(
                 "INSERT INTO stock_trends_cache VALUES('1.600519', ?,"
-                " ?, ?)", (today, _json.dumps(payload),
-                           time.time() - 3600))
+                " ?, ?)", (today, _json.dumps(payload), fetched))
         calls = []
 
         async def fake_tencent(secid, date_str):

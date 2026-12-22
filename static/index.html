@@ -932,7 +932,9 @@
         <div class="acct-row"><span>用户名</span><span id="account-username">-</span></div>
         <div class="acct-row"><span>绑定邮箱</span><span id="account-email">-</span></div>
         <div class="acct-row"><span>总在线时长</span><span class="muted" id="account-online">-</span></div>
-        <div class="acct-row"><span>上次登录时间</span><span class="muted" id="account-last-login">-</span></div>
+        <div class="acct-row"><span>最近登录时间</span><span class="muted" id="account-last-login">-</span></div>
+        <div class="acct-row"><span>最近活跃时间</span><span class="muted" id="account-last-seen">-</span></div>
+        <div class="acct-row"><span>最近 IP</span><span class="muted" id="account-last-ip">-</span></div>
         <div class="acct-sep"></div>
         <button class="acct-act" id="acct-edit-username">修改用户名<span class="acct-chev">›</span></button>
         <button class="acct-act" id="acct-edit-password">修改密码<span class="acct-chev">›</span></button>
@@ -2285,12 +2287,13 @@ function adminUserRow(u) {
       ? '<span class="au-dot on"></span><span class="au-online">在线</span>'
       : '<span class="au-dot off"></span><span class="au-offline">离线</span>';
     const open = adminExpandedUser === u.id;
-    const lastLoginTxt = u.last_login ? fmtLocalTime(u.last_login)
-      : (!u.login_count && u.last_seen_at) ? fmtLocalTime(u.last_seen_at) + "（活跃）"
-      : "从未登录";
+    const lastLoginTxt = u.last_login ? fmtLocalTime(u.last_login) : "无登录记录";
+    const lastSeenTxt = u.last_seen_at ? fmtLocalTime(u.last_seen_at) : "无活跃记录";
+    const ipSourceTxt = u.last_ip_source === "session" ? "最近活跃会话"
+      : (u.last_ip_source === "login_log" ? "登录记录" : "");
     const detail = open ? `<div style="margin-top:8px">`
       + `<div class="au-sub">注册 ${esc(fmtLocalTime(u.created_at) || "-")} · 自选 ${u.fund_count} 只 · 登录 ${u.login_count || 0} 次</div>`
-      + `<div class="au-sub">邮箱 ${esc(u.email || "—")} · IP ${esc(u.last_ip || "-")}（${esc(u.ip_region || "未知")}）</div>`
+      + `<div class="au-sub">邮箱 ${esc(u.email || "—")} · 最近 IP ${esc(u.last_ip || "-")}（${esc(u.ip_region || "未知")}）${ipSourceTxt ? " · 来源 " + ipSourceTxt : ""}</div>`
       + `<div class="au-actions" style="margin-top:8px"><button class="btn-secondary btn-sm" onclick="event.stopPropagation();adminResetPassword(${u.id})">改密码</button>`
       + (u.is_admin ? "" : (u.is_disabled
         ? `<button class="btn-secondary btn-sm" onclick="event.stopPropagation();adminEnableUser(${u.id})">恢复</button>`
@@ -2301,7 +2304,7 @@ function adminUserRow(u) {
       + `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span class="au-seq">#${u.id}</span><span class="au-name">${esc(u.username)}</span>`
       + (u.is_admin ? '<span class="badge">管理员</span>' : "") + " " + statusBadge + " " + online
       + `<span style="margin-left:auto" class="muted">${open ? "收起 ⌃" : "详情 ⌄"}</span></div>`
-      + `<div class="au-sub">上次登录 ${esc(lastLoginTxt)} · 累计在线 ${esc(fmtOnlineDur(u.total_online_seconds))}</div>`
+      + `<div class="au-sub">上次登录 ${esc(lastLoginTxt)} · 最近活跃 ${esc(lastSeenTxt)} · 累计在线 ${esc(fmtOnlineDur(u.total_online_seconds))}</div>`
       + detail + `</div>`;
 }
 function adminUserSection(title, users) {
@@ -2846,12 +2849,15 @@ function fmtLoginTime(iso) {
   const p = n => String(n).padStart(2, "0");
   return p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes());
 }
-// Account stats (v2.1.0): reused /api/me fields; last_login is this
-// login, so 上次登录 is the previous entry in last_logins.
+// Account stats: same口径 as the admin user card — 最近登录 is the
+// latest password login (login_log; registration counts as the first),
+// 最近活跃/最近 IP come from session heartbeat activity, so a
+// long-lived session shows an old login time next to fresh activity.
 function renderAccountStats(me) {
   $("account-online").textContent = fmtOnline(me.total_online_seconds);
-  const prev = me.last_logins && me.last_logins.length > 1 ? me.last_logins[1] : null;
-  $("account-last-login").textContent = fmtLoginTime(prev);
+  $("account-last-login").textContent = fmtLoginTime(me.last_login);
+  $("account-last-seen").textContent = fmtLoginTime(me.last_seen_at);
+  $("account-last-ip").textContent = me.last_ip || "—";
 }
 function showDash(user, admin, userId, email, emailAuthFlag, me) {
   if (emailAuthFlag !== undefined) emailAuth = !!emailAuthFlag;

@@ -28,6 +28,7 @@ import unicodedata
 import zipfile
 from email.message import EmailMessage
 from contextlib import asynccontextmanager, contextmanager
+import contextvars
 from typing import Optional
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
@@ -432,6 +433,26 @@ def init_db():
     scols = [r[1] for r in conn.execute("PRAGMA table_info(sessions)").fetchall()]
     if "last_seen_at" not in scols:
         conn.execute("ALTER TABLE sessions ADD COLUMN last_seen_at TEXT")
+    # Migration: login/activity stats split (2026-12-22) — a session can
+    # live for weeks, so "last login" (password login, login_log) and
+    # "last active" (heartbeat) are different facts. sessions.last_ip is
+    # the IP of the session's latest authenticated request;
+    # users.last_active_at is the user-level heartbeat clock used to
+    # dedupe online-time accumulation across parallel sessions.
+    if "last_ip" not in scols:
+        conn.execute("ALTER TABLE sessions ADD COLUMN last_ip TEXT")
+    if "last_active_at" not in ucols:
+        conn.execute("ALTER TABLE users ADD COLUMN last_active_at TEXT")
+    # Seed the user-level clock from existing session heartbeats (the
+    # best historical last-activity we have). Only fills NULLs; the
+    # accumulated total_online_seconds stock is never rewritten.
+    conn.execute(
+        "UPDATE users SET last_active_at=("
+        "SELECT MAX(last_seen_at) FROM sessions "
+        "WHERE sessions.user_id=users.id) "
+        "WHERE last_active_at IS NULL AND EXISTS ("
+        "SELECT 1 FROM sessions WHERE sessions.user_id=users.id "
+        "AND last_seen_at IS NOT NULL)")
     conn.execute(
         "CREATE TABLE IF NOT EXISTS ip_geo("
         "ip TEXT PRIMARY KEY, country TEXT, region TEXT, city TEXT, "
@@ -695,27 +716,145 @@ def _parse_iso(ts):
     if not ts:
         return None
     try:
-        return datetime.fromisoformat(ts)
+        dt = datetime.fromisoformat(ts)
     except Exception:
         return None
+    # Legacy rows may carry naive timestamps; everything we write is
+    # UTC, so read naive as UTC instead of crashing on aware-naive math.
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
-def _heartbeat(conn, token: str, user_id: int, last_seen_at):
-    """Session heartbeat (v1.4.0): at most one write per minute per
-    session; accumulate the elapsed gap into users.total_online_seconds
-    when it looks like continuous activity (<=600s)."""
-    now = datetime.now(timezone.utc)
-    last = _parse_iso(last_seen_at)
-    if last is not None:
-        delta = (now - last).total_seconds()
-        if delta < 60:
+def _latest_iso(*values):
+    """Latest parseable ISO timestamp among values (original string)."""
+    best, best_dt = None, None
+    for v in values:
+        dt = _parse_iso(v)
+        if dt is not None and (best_dt is None or dt > best_dt):
+            best, best_dt = v, dt
+    return best
+
+
+HEARTBEAT_MIN_INTERVAL_SECONDS = 60   # per-session write throttle
+ONLINE_CREDIT_CAP_SECONDS = 600       # max online credit per heartbeat gap
+
+# Client IP of the request being served, stashed by _ClientIpMiddleware
+# so current_user_id() can stamp the session's last_ip without threading
+# a Request through every endpoint. None outside an HTTP request.
+_request_client_ip = contextvars.ContextVar("request_client_ip", default=None)
+
+
+def _valid_ip(value) -> str:
+    value = (value or "").strip()
+    try:
+        return str(ipaddress.ip_address(value))
+    except ValueError:
+        return ""
+
+
+def _client_ip_from_headers(headers, peer: str = "") -> str:
+    """Real client IP behind our proxies.
+
+    CF-Connecting-IP (set by the Cloudflare edge) first, then X-Real-IP
+    (nginx sets it to $remote_addr), then the TCP peer. X-Forwarded-For
+    is deliberately NOT trusted: its first entry is client-supplied and
+    trivially spoofed, which is how stale/forged IPs got into the admin
+    page. Header values that are not valid IPs are ignored.
+    """
+    for name in ("cf-connecting-ip", "x-real-ip"):
+        ip = _valid_ip(headers.get(name, ""))
+        if ip:
+            return ip
+    return _valid_ip(peer) or (peer or "").strip()
+
+
+def _client_ip(request: Request) -> str:
+    return _client_ip_from_headers(
+        request.headers,
+        request.client.host if request.client else "")
+
+
+class _ClientIpMiddleware:
+    """Pure-ASGI middleware: record the client IP in a contextvar for
+    the duration of the request (sync endpoints run in a threadpool
+    that copies the context). No body/response buffering."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
             return
-        if 0 < delta <= 600:
+        headers = {k.decode("latin-1").lower(): v.decode("latin-1")
+                   for k, v in scope.get("headers", [])}
+        client = scope.get("client") or ("",)
+        token = _request_client_ip.set(_client_ip_from_headers(
+            headers, client[0] if client else ""))
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _request_client_ip.reset(token)
+
+
+app.add_middleware(_ClientIpMiddleware)
+
+
+def _heartbeat(conn, token: str, user_id: int, last_seen_at,
+               last_ip=None, client_ip=None, now=None):
+    """Session heartbeat + user-level online-time accumulation.
+
+    Online-time口径 (2026-12-22): credit is computed once per USER from
+    users.last_active_at, never per session, so parallel sessions
+    (phone + desktop) cannot double-count the same wall-clock minutes.
+    A gap is credited in full up to ONLINE_CREDIT_CAP_SECONDS (600s,
+    the old continuity threshold / max auto-refresh interval); a longer
+    gap — background suspension, returning days later — credits only
+    that 600s tail instead of the old all-or-nothing (<=600 full,
+    >600 zero). The error per break is therefore bounded at 600s and
+    the rule is monotonic (no cliff at 601s). The first heartbeat ever
+    (no prior last_active_at) credits 0. Historical
+    total_online_seconds accumulated under the old口径 is left as-is.
+
+    Writes are throttled to one per HEARTBEAT_MIN_INTERVAL_SECONDS per
+    session, except that an IP change always writes immediately so
+    sessions.last_ip tracks the current exit IP. The user-level claim
+    is a compare-and-swap on last_active_at: if a parallel session
+    already claimed this interval, this heartbeat credits nothing.
+    """
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    ip_changed = bool(client_ip) and client_ip != last_ip
+    last = _parse_iso(last_seen_at)
+    if (last is not None and not ip_changed
+            and (now - last).total_seconds() < HEARTBEAT_MIN_INTERVAL_SECONDS):
+        return
+    row = conn.execute(
+        "SELECT last_active_at FROM users WHERE id=?", (user_id,)).fetchone()
+    if row is not None:
+        prev_raw = row[0]
+        prev = _parse_iso(prev_raw)
+        credit = 0
+        if prev is not None:
+            delta = (now - prev).total_seconds()
+            if delta > 0:
+                credit = int(min(delta, ONLINE_CREDIT_CAP_SECONDS))
+        if prev_raw is None:
             conn.execute(
-                "UPDATE users SET total_online_seconds = total_online_seconds + ? WHERE id=?",
-                (int(delta), user_id),
-            )
-    conn.execute("UPDATE sessions SET last_seen_at=? WHERE token=?", (now.isoformat(), token))
+                "UPDATE users SET last_active_at=?, "
+                "total_online_seconds = total_online_seconds + ? "
+                "WHERE id=? AND last_active_at IS NULL",
+                (now.isoformat(), credit, user_id))
+        else:
+            conn.execute(
+                "UPDATE users SET last_active_at=?, "
+                "total_online_seconds = total_online_seconds + ? "
+                "WHERE id=? AND last_active_at=?",
+                (now.isoformat(), credit, user_id, prev_raw))
+    conn.execute(
+        "UPDATE sessions SET last_seen_at=?, "
+        "last_ip=COALESCE(NULLIF(?, ''), last_ip) WHERE token=?",
+        (now.isoformat(), client_ip or "", token))
 
 
 def current_user_id(session: Optional[str]) -> int:
@@ -723,11 +862,14 @@ def current_user_id(session: Optional[str]) -> int:
         raise HTTPException(401, "未登录")
     with db() as conn:
         row = conn.execute(
-            "SELECT user_id, last_seen_at FROM sessions WHERE token=?", (session,)
+            "SELECT user_id, last_seen_at, last_ip FROM sessions WHERE token=?",
+            (session,)
         ).fetchone()
         if not row:
             raise HTTPException(401, "会话已失效，请重新登录")
-        _heartbeat(conn, session, row["user_id"], row["last_seen_at"])
+        _heartbeat(conn, session, row["user_id"], row["last_seen_at"],
+                   last_ip=row["last_ip"],
+                   client_ip=_request_client_ip.get())
     return row["user_id"]
 
 
@@ -738,13 +880,6 @@ def require_admin(session: Optional[str]) -> int:
     if not row or not row["is_admin"]:
         raise HTTPException(403, "需要管理员权限")
     return uid
-
-
-def _client_ip(request: Request) -> str:
-    xff = request.headers.get("x-forwarded-for", "")
-    if xff:
-        return xff.split(",")[0].strip()
-    return request.client.host if request.client else ""
 
 
 def _log_login(conn, username: str, user_id, success: bool, request: Request):
@@ -1039,7 +1174,13 @@ def register(body: RegisterBody, response: Response, request: Request):
             raise HTTPException(409, "用户名或邮箱已存在" if EMAIL_AUTH else "用户名已存在")
         user_id = cur.lastrowid
         token = secrets.token_urlsafe(32)
-        conn.execute("INSERT INTO sessions(token, user_id, created_at) VALUES(?,?,?)", (token, user_id, now_iso()))
+        conn.execute(
+            "INSERT INTO sessions(token, user_id, created_at, last_seen_at, last_ip) "
+            "VALUES(?,?,?,?,?)",
+            (token, user_id, now_iso(), now_iso(), _client_ip(request)))
+        conn.execute(
+            "UPDATE users SET last_active_at=? "
+            "WHERE id=? AND last_active_at IS NULL", (now_iso(), user_id))
         # Registration is the first login: log it, or admin stats (last
         # login / login count / IP) stay empty forever for users who only
         # ever use the registration session.
@@ -1128,7 +1269,16 @@ def login(body: AuthBody, response: Response, request: Request):
             conn.commit()  # db() skips its commit when the block raises
             raise HTTPException(401, "该账号已停用，请联系管理员")
         token = secrets.token_urlsafe(32)
-        conn.execute("INSERT INTO sessions(token, user_id, created_at) VALUES(?,?,?)", (token, row["id"], now_iso()))
+        conn.execute(
+            "INSERT INTO sessions(token, user_id, created_at, last_seen_at, last_ip) "
+            "VALUES(?,?,?,?,?)",
+            (token, row["id"], now_iso(), now_iso(), _client_ip(request)))
+        # Seed the user-level clock only if never active; otherwise the
+        # next heartbeat credits the gap (capped) instead of login
+        # silently swallowing it.
+        conn.execute(
+            "UPDATE users SET last_active_at=? "
+            "WHERE id=? AND last_active_at IS NULL", (now_iso(), row["id"]))
         _log_login(conn, row["username"], row["id"], True, request)
     response.set_cookie("session", token, max_age=SESSION_DAYS * 86400, httponly=True, samesite="lax", path="/")
     return {"ok": True, "username": row["username"]}
@@ -1148,18 +1298,37 @@ def me(session: Optional[str] = Cookie(default=None)):
     uid = current_user_id(session)
     with db() as conn:
         row = conn.execute(
-            "SELECT username, is_admin, email, total_online_seconds FROM users WHERE id=?", (uid,)).fetchone()
-        # Reused data, no new table/tracking: heartbeat-accumulated
-        # online seconds + login_log. last_login is this login; the
-        # previous one is last_logins[1].
-        last_logins = [x["created_at"] for x in conn.execute(
-            "SELECT created_at FROM login_log WHERE user_id=? AND success=1 "
-            "ORDER BY id DESC LIMIT 2", (uid,)).fetchall()]
+            "SELECT username, is_admin, email, total_online_seconds, "
+            "last_active_at FROM users WHERE id=?", (uid,)).fetchone()
+        sess = conn.execute(
+            "SELECT last_seen_at, last_ip FROM sessions WHERE token=?",
+            (session,)).fetchone()
+        # Same口径 as the admin card: last_login/login_count come from
+        # login_log (password logins; registration counts as the first),
+        # last_seen_at/last_ip from heartbeat activity. A long-lived
+        # session therefore shows an old last_login next to a fresh
+        # last_seen_at — that is the truth, not a stale display.
+        login_rows = conn.execute(
+            "SELECT created_at, ip FROM login_log "
+            "WHERE user_id=? AND success=1 ORDER BY id DESC LIMIT 2",
+            (uid,)).fetchall()
+        last_logins = [x["created_at"] for x in login_rows]
+        login_count = conn.execute(
+            "SELECT COUNT(*) FROM login_log WHERE user_id=? AND success=1",
+            (uid,)).fetchone()[0]
+    session_ip = sess["last_ip"] if sess else None
+    last_ip = session_ip or (login_rows[0]["ip"] if login_rows else None)
     return {"user_id": uid, "username": row["username"], "is_admin": bool(row["is_admin"]),
             "email": row["email"], "email_auth": EMAIL_AUTH,
             "total_online_seconds": row["total_online_seconds"] or 0,
             "last_login": last_logins[0] if last_logins else None,
-            "last_logins": last_logins}
+            "last_logins": last_logins, "login_count": login_count,
+            "last_seen_at": _latest_iso(
+                row["last_active_at"],
+                sess["last_seen_at"] if sess else None),
+            "last_ip": last_ip,
+            "last_ip_source": ("session" if session_ip
+                               else "login_log" if last_ip else None)}
 
 
 @app.get("/api/settings")
@@ -1233,7 +1402,7 @@ def _fetch_ip_geo(ip: str):
         return (data.get("country") or "", data.get("regionName") or "",
                 data.get("city") or "")
     except _upstream_reg.UpstreamSuppressed:
-        return None  # 熔断/预算抑制：不记失败，等下次登录再查
+        return False  # 熔断/预算抑制：不记失败、不写缓存，等下次再查
     except Exception as e:
         _upstream_manager.record(
             "ipapi", False, f"{type(e).__name__}: {e}", ticket)
@@ -1253,6 +1422,8 @@ def _ip_region(conn, ip: Optional[str]) -> str:
     if row is None or (not row["region"] and not row["city"]
                         and time.time() - row["fetched_at"] >= IP_GEO_RETRY_SECONDS):
         got = _fetch_ip_geo(ip)
+        if got is False:
+            return "未知"  # suppressed upstream: retry next time, no cache row
         country, region, city = got if got else ("", "", "")
         conn.execute(
             "INSERT INTO ip_geo(ip, country, region, city, fetched_at) VALUES(?,?,?,?,?) "
@@ -1304,31 +1475,43 @@ def admin_list_users(session: Optional[str] = Cookie(default=None)):
     with db() as conn:
         rows = conn.execute(
             "SELECT u.id, u.username, u.is_admin, u.is_disabled, u.created_at, u.email, "
-            "u.total_online_seconds, "
+            "u.total_online_seconds, u.last_active_at, "
             "(SELECT COUNT(*) FROM user_funds WHERE user_id=u.id) AS fund_count, "
             "(SELECT MAX(created_at) FROM login_log WHERE user_id=u.id AND success=1) AS last_login, "
             "(SELECT COUNT(*) FROM login_log WHERE user_id=u.id AND success=1) AS login_count, "
             "(SELECT MAX(last_seen_at) FROM sessions WHERE user_id=u.id) AS last_seen_at, "
+            # IP of the most recently active session that has one; the
+            # login_log IPs below are only a fallback for sessions that
+            # predate sessions.last_ip.
+            "(SELECT last_ip FROM sessions WHERE user_id=u.id "
+            " AND last_ip IS NOT NULL AND last_ip<>'' "
+            " ORDER BY COALESCE(last_seen_at, created_at) DESC, created_at DESC "
+            " LIMIT 1) AS session_ip, "
             "(SELECT ip FROM login_log WHERE user_id=u.id AND success=1 ORDER BY id DESC LIMIT 1) AS last_ip_ok, "
             "(SELECT ip FROM login_log WHERE user_id=u.id ORDER BY id DESC LIMIT 1) AS last_ip_any "
             "FROM users u ORDER BY u.created_at, u.id"
         ).fetchall()
         users = []
         for r in rows:
-            last_seen = _parse_iso(r["last_seen_at"])
+            last_seen_at = _latest_iso(r["last_seen_at"], r["last_active_at"])
+            last_seen = _parse_iso(last_seen_at)
             online = bool(last_seen and (now - last_seen).total_seconds() <= ONLINE_WINDOW_SECONDS)
             last_logins = [x["created_at"] for x in conn.execute(
                 "SELECT created_at FROM login_log WHERE user_id=? AND success=1 "
                 "ORDER BY id DESC LIMIT 2", (r["id"],)
             ).fetchall()]
-            last_ip = r["last_ip_ok"] or r["last_ip_any"]
+            # 最近 IP: latest session activity wins; login_log only as a
+            # labelled fallback (it can be weeks old on a long session).
+            last_ip = r["session_ip"] or r["last_ip_ok"] or r["last_ip_any"]
+            last_ip_source = ("session" if r["session_ip"]
+                              else "login_log" if last_ip else None)
             users.append({
                 "id": r["id"], "username": r["username"], "is_admin": bool(r["is_admin"]),
                 "is_disabled": bool(r["is_disabled"]),
                 "created_at": r["created_at"], "fund_count": r["fund_count"],
                 "last_login": r["last_login"], "email": r["email"],
-                "online": online, "last_seen_at": r["last_seen_at"],
-                "last_ip": last_ip,
+                "online": online, "last_seen_at": last_seen_at,
+                "last_ip": last_ip, "last_ip_source": last_ip_source,
                 "ip_region": _ip_region(conn, last_ip) if last_ip else "暂无记录",
                 "total_online_seconds": r["total_online_seconds"] or 0,
                 "login_count": r["login_count"], "last_logins": last_logins,
