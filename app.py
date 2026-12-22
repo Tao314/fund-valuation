@@ -231,6 +231,10 @@ def init_db():
             report_date TEXT,
             source TEXT,
             fetched_at REAL NOT NULL);
+        CREATE TABLE IF NOT EXISTS fund_market_map_cache(
+            fund_code TEXT PRIMARY KEY,
+            map_json TEXT NOT NULL,
+            fetched_at REAL NOT NULL);
         CREATE TABLE IF NOT EXISTS overseas_fund_map(
             fund_code TEXT PRIMARY KEY,
             hkfcode TEXT NOT NULL,
@@ -6673,6 +6677,132 @@ async def _morning_warm_estimates(uids, batch=_MORNING_WARM_BATCH,
     return warmed
 
 
+# Cold-start warm inputs (2026-12-22 restart gap): the quote/trends
+# warm loops used to build per-fund inputs serially through
+# fetch_holdings + fetch_stock_market_map. Holdings had a DB cache,
+# the market map did not, so a restart queued ~318 pingzhongdata
+# fetches behind the 30/min em_pingzhong budget -- first cycle ~13
+# minutes, own minute points missing 10:30-10:42. Now: bulk-read
+# both caches from DB (any age; quarterly disclosures), serve stale
+# immediately, and refill missing/stale rows in one detached
+# budget-paced worker. Only funds with no holdings row at all fetch
+# inline (parallel, gate-bounded), so the recorder is back within
+# the first cycle after a restart.
+_warm_fill_pending: set = set()
+_warm_fill_task = None
+
+
+def _schedule_warm_fill(codes) -> None:
+    """Queue codes for background holdings/market-map refill (deduped,
+    one serial worker; upstream budgets pace it). No-op without a
+    running loop (sync callers in tests)."""
+    global _warm_fill_task
+    _warm_fill_pending.update(c for c in codes if c)
+    if not _warm_fill_pending:
+        return
+    if _warm_fill_task is not None and not _warm_fill_task.done():
+        return
+    try:
+        _warm_fill_task = asyncio.create_task(_warm_fill_worker())
+    except RuntimeError:
+        pass
+
+
+async def _warm_fill_worker():
+    while _warm_fill_pending:
+        code = _warm_fill_pending.pop()
+        try:
+            await fetch_holdings(code)
+        except Exception:
+            pass
+        try:
+            await fetch_stock_market_map(code, refresh=True)
+        except Exception:
+            pass
+
+
+async def _warm_holdings_inputs(tracked: list) -> list:
+    """[(tracked_row, holdings_payload, market_map)] for warm loops,
+    DB-cache-first (see above). Market map is None when uncached --
+    symbol derivation then assumes A/HK/US shapes for this cycle and
+    the filler lands the real map for the next one; it is only
+    consulted for 6-digit holdings (KR bare-foreign disambiguation),
+    so funds without any never queue a pingzhong fetch."""
+    codes = [r["fund_code"] for r in tracked]
+    hold_rows, mmap_rows = {}, {}
+    if codes:
+        marks = ",".join("?" * len(codes))
+        try:
+            with db() as conn:
+                hold_rows = {r["fund_code"]: r for r in conn.execute(
+                    f"SELECT * FROM holdings_cache WHERE fund_code IN "
+                    f"({marks})", codes).fetchall()}
+                mmap_rows = {r["fund_code"]: r for r in conn.execute(
+                    f"SELECT fund_code, map_json, fetched_at FROM "
+                    f"fund_market_map_cache WHERE fund_code IN ({marks})",
+                    codes).fetchall()}
+        except Exception:
+            hold_rows, mmap_rows = {}, {}
+    now = time.time()
+    out, missing, fill = [], [], []
+    for r in tracked:
+        code = r["fund_code"]
+        memo = _holdings_memo.get(code)
+        if memo and now - memo[1] < _HOLDINGS_MEMO_TTL \
+                and not memo[0].get("stale"):
+            hold = memo[0]
+        elif code in hold_rows:
+            row = hold_rows[code]
+            stale = now - row["fetched_at"] >= HOLDINGS_TTL
+            hold = {"holdings": json.loads(row["holdings_json"]),
+                    "report_label": row["report_label"],
+                    "report_date": row["report_date"],
+                    "source": _holding_row_source(row), "stale": stale}
+            if stale:
+                fill.append(code)
+        else:
+            hold = None
+            missing.append(len(out))
+        mmap = None
+        hit = _market_map_cache.get(code)
+        if hit:
+            mmap = hit[0]
+            if now - hit[1] >= HOLDINGS_TTL:
+                fill.append(code)
+        elif code in mmap_rows:
+            row = mmap_rows[code]
+            try:
+                mmap = json.loads(row["map_json"])
+            except Exception:
+                mmap = None
+            if mmap is not None:
+                _market_map_cache[code] = (mmap, row["fetched_at"])
+                if now - row["fetched_at"] >= HOLDINGS_TTL:
+                    fill.append(code)
+        out.append([r, hold, mmap])
+    if missing:
+        sem = asyncio.Semaphore(4)
+
+        async def _fetch_missing(idx):
+            async with sem:
+                try:
+                    out[idx][1] = await fetch_holdings(
+                        out[idx][0]["fund_code"])
+                except Exception:
+                    out[idx][1] = {"holdings": [], "report_label": None,
+                                   "report_date": None, "source": None,
+                                   "stale": True}
+        await asyncio.gather(*[_fetch_missing(i) for i in missing])
+    for r, hold, mmap in out:
+        if mmap is None and any(
+                re.fullmatch(r"\d{6}", (h.get("code") or "").strip())
+                for h in (hold or {}).get("holdings") or []):
+            fill.append(r["fund_code"])
+    if fill:
+        _schedule_warm_fill(fill)
+    return [(r, hold, mmap) for r, hold, mmap in out]
+
+
 async def _quote_warm_once(now: Optional[datetime] = None):
     """One quote-warm cycle (extracted for benchmarking/testing).
 
@@ -6694,12 +6824,11 @@ async def _quote_warm_once(now: Optional[datetime] = None):
     minute_points = 0
     if codes:
         per_fund = []
-        for r in tracked:
+        for r, hold, mmap in await _warm_holdings_inputs(tracked):
             code = r["fund_code"]
-            hold = await fetch_holdings(code)
-            mmap = await fetch_stock_market_map(code)
-            fund_syms = [await holding_quote_symbol(h, mmap)
-                         for h in hold["holdings"]]
+            fund_syms = list(await asyncio.gather(*[
+                holding_quote_symbol(h, mmap)
+                for h in hold["holdings"]]))
             syms.update(s for s in fund_syms if s)
             # Feeder funds: tracking-index quote rides the same batch
             # (DB-cached index only -- no upstream resolve here), so
@@ -7945,9 +8074,7 @@ async def _trends_warm_once(now: Optional[datetime] = None):
         date_str = now_cn.strftime("%Y-%m-%d")
         uniq = {}          # holding code -> (market map, name, market)
         feeder_codes = []
-        for r in rows:
-            hold = await fetch_holdings(r["fund_code"])
-            mmap = await fetch_stock_market_map(r["fund_code"])
+        for r, hold, mmap in await _warm_holdings_inputs(rows):
             for h in hold["holdings"]:
                 if h["weight"] and h["code"] not in uniq:
                     if not _holding_has_minute_data(
@@ -10981,20 +11108,71 @@ def parse_stock_market_map(text: str) -> dict:
     return out
 
 
-async def fetch_stock_market_map(code: str):
-    """Market-prefix map for one fund; None if pingzhongdata fetch fails twice.
-    Cached in memory for 24h (holdings are quarterly disclosures)."""
+def _market_map_db_row(code: str):
+    """(map, fetched_at) from fund_market_map_cache, or None. The map
+    used to live only in memory: every restart cold-missed all ~318
+    tracked funds against the em_pingzhong budget (30/min), so the
+    quote/trends warm first cycle took ~13 minutes and own minute
+    points gapped (2026-12-22). Persisted like holdings_cache."""
+    try:
+        with db() as conn:
+            row = conn.execute(
+                "SELECT map_json, fetched_at FROM fund_market_map_cache "
+                "WHERE fund_code=?", (code,)).fetchone()
+    except Exception:
+        return None
+    if not row:
+        return None
+    try:
+        return json.loads(row["map_json"]), row["fetched_at"]
+    except Exception:
+        return None
+
+
+def _market_map_db_put(code: str, mmap: dict) -> None:
+    if not mmap:
+        return  # empty parse (bond funds etc.): memory-only, as before
+    try:
+        with db() as conn:
+            conn.execute(
+                "INSERT INTO fund_market_map_cache(fund_code, map_json, "
+                "fetched_at) VALUES(?,?,?) ON CONFLICT(fund_code) DO "
+                "UPDATE SET map_json=excluded.map_json, "
+                "fetched_at=excluded.fetched_at",
+                (code, json.dumps(mmap, ensure_ascii=False), time.time()))
+    except Exception:
+        pass
+
+
+async def fetch_stock_market_map(code: str, refresh: bool = False):
+    """Market-prefix map for one fund; None if pingzhongdata fetch fails
+    twice and nothing is cached. Memory + DB cache, 24h fresh; a stale
+    cached map is served immediately and refreshed in the background
+    (quarterly disclosures -- stale beats a budget-queued wait).
+    `refresh=True` (background filler only) forces the upstream fetch."""
     hit = _market_map_cache.get(code)
-    if hit and time.time() - hit[1] < HOLDINGS_TTL:
+    if hit and time.time() - hit[1] < HOLDINGS_TTL and not refresh:
         return hit[0]
+    stale = hit[0] if hit else None
+    if stale is None:
+        row = _market_map_db_row(code)
+        if row:
+            stale, fetched_at = row
+            _market_map_cache[code] = (stale, fetched_at)
+            if time.time() - fetched_at < HOLDINGS_TTL and not refresh:
+                return stale
+    if stale is not None and not refresh:
+        _schedule_warm_fill([code])
+        return stale
     for _ in range(2):
         try:
             mmap = parse_stock_market_map(await fetch_pingzhong_text(code))
             _market_map_cache[code] = (mmap, time.time())
+            _market_map_db_put(code, mmap)
             return mmap
         except Exception:
             continue
-    return hit[0] if hit else None
+    return stale
 
 
 def parse_stock_position(text: str) -> Optional[float]:
