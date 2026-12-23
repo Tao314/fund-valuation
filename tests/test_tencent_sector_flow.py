@@ -243,5 +243,33 @@ class TestResponseAndFrontend(unittest.TestCase):
         self.assertIn('note = data.source_label', html)
 
 
+class TestFlowBoardsPrewarm(unittest.TestCase):
+    """2026-12-23：资金流三榜进每小时预热 + 管理页标签/TTL 登记，
+    无人打开页面缓存也会更新、双源切换可查。"""
+
+    def test_flow_boards_in_hourly_warm_list(self):
+        boards = {key: ttl for key, ttl, _c in app._rank_boards()}
+        self.assertEqual(boards["sector_flow"], app.SECTOR_FLOW_TTL)
+        self.assertEqual(boards["sector_flow_concept"],
+                         app.SECTOR_FLOW_TTL)
+        self.assertEqual(boards["stock_flow"], app.STOCK_FLOW_TTL)
+        # 原三榜不丢
+        for key in ("returns_all", "vol3_top", "qdii_us_v3"):
+            self.assertIn(key, boards)
+
+    def test_flow_board_labels_and_ttl_registered(self):
+        self.assertEqual(app._BOARD_LABELS["sector_flow"],
+                         "板块资金流（行业）")
+        self.assertEqual(app._BOARD_LABELS["sector_flow_concept"],
+                         "板块资金流（概念）")
+        self.assertEqual(app._BOARD_LABELS["stock_flow"], "个股资金流")
+        self.assertEqual(app._board_ttl("sector_flow"),
+                         app.SECTOR_FLOW_TTL)
+        self.assertEqual(app._board_ttl("sector_flow_concept"),
+                         app.SECTOR_FLOW_TTL)
+        self.assertEqual(app._board_ttl("stock_flow"),
+                         app.STOCK_FLOW_TTL)
+
+
 if __name__ == "__main__":
     unittest.main()

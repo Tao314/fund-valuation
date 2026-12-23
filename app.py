@@ -13302,11 +13302,25 @@ def _warming_response(key: str) -> JSONResponse:
     })
 
 
-_RANK_BOARDS = [
-    ("returns_all", RETURNS_TTL, _compute_returns_payload),
-    ("vol3_top", VOL_TTL, compute_vol2),
-    ("qdii_us_v3", QDII_US_TTL, compute_qdii_us),
-]
+def _rank_boards() -> list:
+    """每小时预热的排行榜清单（key, TTL, compute）。
+
+    运行时组装：资金流三榜的 compute 定义在本函数之后（板块资金流
+    双源段），模块级清单引用不到。资金流 TTL 只有 60/300s，每小时
+    预热保证缓存不至于停在数周前、无人打开也能验双源切换；盘中
+    打开仍走 _board_payload 的 stale 先行+后台刷新。东财静默期
+    _compute_sector_flow 直接切腾讯、不发东财请求，不拖慢预热。
+    """
+    return [
+        ("returns_all", RETURNS_TTL, _compute_returns_payload),
+        ("vol3_top", VOL_TTL, compute_vol2),
+        ("qdii_us_v3", QDII_US_TTL, compute_qdii_us),
+        ("sector_flow", SECTOR_FLOW_TTL,
+         lambda: _compute_sector_flow("industry")),
+        ("sector_flow_concept", SECTOR_FLOW_TTL,
+         lambda: _compute_sector_flow("concept")),
+        ("stock_flow", STOCK_FLOW_TTL, _compute_stock_flow),
+    ]
 
 
 async def _rank_warm_loop():
@@ -13315,7 +13329,7 @@ async def _rank_warm_loop():
     so cache expiry never lands on a user request."""
     await asyncio.sleep(5 + random.uniform(0, 10))  # let the server start answering requests first
     while True:
-        for key, ttl, compute in _RANK_BOARDS:
+        for key, ttl, compute in _rank_boards():
             try:
                 payload, fetched_at = await asyncio.to_thread(rank_cache_get, key)
                 if payload is not None and _cache_fresh(fetched_at, ttl):
@@ -13650,6 +13664,9 @@ _BOARD_LABELS = {
     "vol3_zs": "波动率池（指数）", "vol3_qdii": "波动率池（QDII）",
     "vol3_fof": "波动率池（FOF）",
     "qdii_us_v3": "美股占比榜",
+    "sector_flow": "板块资金流（行业）",
+    "sector_flow_concept": "板块资金流（概念）",
+    "stock_flow": "个股资金流",
 }
 
 
@@ -13660,6 +13677,10 @@ def _board_ttl(key: str) -> Optional[int]:
         return VOL_TTL
     if key == "qdii_us_v3":
         return QDII_US_TTL
+    if key in ("sector_flow", "sector_flow_concept"):
+        return SECTOR_FLOW_TTL
+    if key == "stock_flow":
+        return STOCK_FLOW_TTL
     return None
 
 
@@ -13838,8 +13859,8 @@ def admin_system_status(session: Optional[str] = Cookie(default=None)):
             "SELECT ts, source, message FROM system_errors WHERE ts>=? "
             "ORDER BY ts DESC LIMIT 50", (now - 86400,)).fetchall()
 
-    # Boards: every cached board + the three always-warmed ones even
-    # when not yet computed.
+    # Boards: every cached board + the hourly-warmed ones (incl.
+    # 资金流三榜) even when not yet computed.
     boards = []
     seen_keys = set()
     for r in board_rows:
@@ -13860,7 +13881,7 @@ def admin_system_status(session: Optional[str] = Cookie(default=None)):
             "fetched_at": fetched_at, "next_refresh": nxt,
             "computing": (_rank_state.get(key) or {}).get("state") == "computing",
         })
-    for key, _ttl, _compute in _RANK_BOARDS:
+    for key, _ttl, _compute in _rank_boards():
         if key not in seen_keys:
             boards.append({
                 "key": key, "label": _BOARD_LABELS.get(key, key),
