@@ -261,7 +261,7 @@ class ServedPageItem11Tests(unittest.TestCase):
         # Non-MRF no-NAV valuation card: one weak-hint line, same
         # wording/markup as the holdings card (fc-note).
         self.assertIn(
-            "const noNavNote = (!f.is_mrf && f.dwjz == null)\n"
+            "const noNavNote = (!pendingFund && !f.is_mrf && f.dwjz == null)\n"
             "        ? `<div class=\"fc-row\"><span class=\"fc-label fc-note\">"
             "估值暂不可用</span></div>` : \"\";",
             html)
@@ -275,7 +275,7 @@ class ServedPageItem11Tests(unittest.TestCase):
 
     def test_mrf_note_untouched(self):
         html = self._html()
-        self.assertIn("const rows = (f.is_mrf && f.dwjz == null)", html)
+        self.assertIn(": (f.is_mrf && f.dwjz == null)", html)
         self.assertIn("互认基金 · 净值不可用", html)
 
 

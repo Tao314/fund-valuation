@@ -16,7 +16,7 @@ class FundCardTypographyTest(unittest.TestCase):
         self.assertIn(
             ".fund-card .fc-row-nav .fc-val b { font-size: 12px; font-weight: 500; }",
             HTML)
-        self.assertEqual(HTML.count('class="fc-row fc-row-nav"'), 6)
+        self.assertEqual(HTML.count('class="fc-row fc-row-nav"'), 7)  # +pending 更新中 branch
 
     def test_estimate_pct_matches_estimate_nav_size(self):
         # Tristan 2026-12-16: estimate NAV + pct same size as the
@@ -36,8 +36,8 @@ class FundCardTypographyTest(unittest.TestCase):
             HTML)
         self.assertNotIn(".fc-val b { font-size: 16px", HTML)
         self.assertNotIn(".fc-val b { font-size: 14px", HTML)
-        # 3 estimate branches + ext (pre/post-market) row
-        self.assertEqual(HTML.count('class="fc-row fc-row-est"'), 4)
+        # 3 estimate branches + pending 更新中 + ext row
+        self.assertEqual(HTML.count('class="fc-row fc-row-est"'), 5)
 
     def test_bond_estimate_label_short(self):
         # （按十年国债ETF国泰估算） wrapped the value onto its own line;

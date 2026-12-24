@@ -12,7 +12,8 @@ Covers the quick-add contract, all per-user, against the reused APIs
   and the same code may live in both users' lists independently;
 - served page: the quick-add button + collapsible card markup exists, the
   target mapping is 全部 -> "" (uncategorized), and the success path of
-  catQuickAdd never calls loadEstimates() (no full valuation refresh).
+  catQuickAdd pulls the real estimate at once (placeholder paints 更新中
+  until it lands; 2026-12-24 first-frame fix).
 
 All DB writes go to a temp file (app.DB_PATH patched in setUpModule);
 the real fund.db is never touched. TestClient is used without a context
@@ -196,11 +197,11 @@ class TestCategoryQuickAdd(unittest.TestCase):
             self.assertIn(marker, html, marker)
         # Browsing "全部" (activeCat null) adds into 未分组 ("").
         self.assertIn('return activeCat === null ? "" : activeCat;', html)
-        # Success path never triggers a full valuation refresh: no
-        # loadEstimates() anywhere inside catQuickAdd.
+        # Success path pulls the real estimate immediately so the
+        # 更新中 placeholder fills in within seconds.
         m = re.search(r"async function catQuickAdd\(.*?\n\}\n", html, re.S)
         self.assertIsNotNone(m, "catQuickAdd not found")
-        self.assertNotIn("loadEstimates", m.group(0))
+        self.assertIn("loadEstimates()", m.group(0))
 
 
 if __name__ == "__main__":

@@ -8878,6 +8878,14 @@ async def _compute_estimates(uid):
         # curve, and no stale warning (their empty holdings page is not
         # "stale data"). Feeder-index and bond-ETF-estimated funds excluded.
         no_stock_holdings = coverage == 0 and not feeder_applied and not bond_applied
+        # Cold fund (just added, holdings+NAV both still warming): not a
+        # bond/money no-estimate fund and not "closed" — the frontend
+        # paints 更新中 and suppresses the curve until data lands.
+        warming = (no_stock_holdings and nav["dwjz"] is None and not is_mrf
+                   and "货币" not in (ftype or "")
+                   and not _is_bond_proxy_ftype(ftype or ""))
+        if warming:
+            est_pct = None
         # P1 β calibration: correct the holdings-based estimate with the
         # fund's historical α/β (60d regression vs official NAV changes).
         # Feeder/bond estimates have their own anchors and MRF funds have
@@ -8902,7 +8910,9 @@ async def _compute_estimates(uid):
         out.append({
             "id": r["id"], "fund_code": r["fund_code"], "fund_name": r["fund_name"], "category": r["category"] or "",
             "fund_type": ftype, "is_qdii": is_qdii, "is_mrf": is_mrf,
-            "bond_est": bond_applied, "no_stock_holdings": no_stock_holdings,
+            "bond_est": bond_applied,
+            "no_stock_holdings": no_stock_holdings and not warming,
+            "warming": warming,
             "bond_proxy_name": bond_proxy[2] if bond_applied else None,
             "us_holiday": us_holiday,
             "cn_preopen": cn_preopen,
@@ -9896,6 +9906,10 @@ async def add_holding(body: AddHoldingBody, session: Optional[str] = Cookie(defa
             "VALUES(?,'pending',1,0,?) ON CONFLICT(fund_code) DO UPDATE SET priority=1",
             (code, time.time()))
     asyncio.create_task(_prewarm_one_guarded(code))
+    # Holdings-only funds join the series union: recompute payloads in
+    # the background so curve/estimate caches include the new fund
+    # without waiting for the next poll cycle.
+    _schedule_user_refresh(uid, warm_code=code)
     return {"ok": True, "id": hid, "fund_code": code,
             "shares": None if pending else shares, "shares_pending": pending,
             "cost_amount": cost_s,
@@ -14224,13 +14238,17 @@ async def _estimate_one(code: str, fund_name: str = "") -> dict:
     # beta calibration): feeds the detail page's 盘前/盘后行, which the
     # main estimate alone cannot show (in US pre/post it is still the
     # previous regular session's move).
+    detail = []
     est_pct_ext = 0.0
     has_us = has_ext = False
     quoted_w_ext = wchg_ext = 0.0
     for h, sym in zip(hold["holdings"], syms):
         q = quotes.get(sym) if sym else None
+        detail.append({**h, "change_pct": round(q["change_pct"], 2) if q else None,
+                       "change_pct_ext": None})
         if q:
             chg_ext = q.get("change_pct_ext")
+            detail[-1]["change_pct_ext"] = round(chg_ext, 2) if chg_ext is not None else None
             if sym and sym.startswith("gb_"):
                 has_us = True
                 if chg_ext is not None:
@@ -14300,6 +14318,8 @@ async def _estimate_one(code: str, fund_name: str = "") -> dict:
         if not ok:
             est_pct = None
     no_stock = coverage == 0 and not feeder_applied and not bond_applied
+    warming = (no_stock and nav["dwjz"] is None and not is_mrf
+               and "货币" not in ftype and not _is_bond_proxy_ftype(ftype))
     if no_stock:
         # No stock holdings and no feeder/bond fallback: there is no
         # estimate at all — None, not the 0.00% _live_est_pct returns
@@ -14331,7 +14351,8 @@ async def _estimate_one(code: str, fund_name: str = "") -> dict:
             "prev_jzzzl": nav.get("prev_jzzzl"),
             "coverage_pct": round(coverage, 2),
             "fund_type": ftype, "is_mrf": is_mrf,
-            "bond_est": bond_applied, "no_stock_holdings": no_stock,
+            "bond_est": bond_applied, "no_stock_holdings": no_stock and not warming,
+            "warming": warming, "holdings": detail,
             "bond_proxy_name": bond_proxy[2] if bond_applied else None,
             "credibility": (_bond_credibility(bond_row) if bond_applied
                             else _credibility(beta_row) if not (
@@ -14509,6 +14530,8 @@ async def fund_detail(code: str, session: Optional[str] = Cookie(default=None)):
         "fund_type": est["fund_type"], "is_qdii": bool("QDII" in (est["fund_type"] or "")),
         "is_mrf": est["is_mrf"], "bond_est": est["bond_est"],
         "no_stock_holdings": est["no_stock_holdings"],
+        "est_warming": est.get("warming", False),
+        "holdings": est.get("holdings") or [],
         "est_change_pct": est["est_change_pct"], "est_nav": est["est_nav"],
         "est_change_pct_ext": est["est_change_pct_ext"], "est_nav_ext": est["est_nav_ext"],
         "nav_date": est["nav_date"], "dwjz": est["dwjz"], "jzzzl": est["jzzzl"],

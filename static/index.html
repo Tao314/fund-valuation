@@ -1419,6 +1419,14 @@ function marketSession(market, now) {
   return "closed";
 }
 function fundMarketStatus(f, now) {
+  // Newly added fund whose holdings/NAV have not landed yet (optimistic
+  // placeholder, or backend warming payload): markets are unknown, so
+  // deriving a session from the empty holdings list would read "closed"
+  // （已收盘） mid-session (2026-12-24 008998). Say 更新中 until the real
+  // payload replaces it.
+  if (f && (f._pending || f.warming)) {
+    return { session: "updating", label: "更新中", state: "更新中" };
+  }
   now = now || new Date();
   const markets = new Set();
   (f.holdings || []).forEach(h => { const m = marketOfCode(h.code); if (m) markets.add(m); });
@@ -3006,6 +3014,7 @@ function optimisticAdd(code, name, cat) {
     est_nav: null, est_change_pct: null, est_nav_ext: null, est_change_pct_ext: null,
     coverage_pct: 0, report_label: null, report_date: null, quote_time: null,
     stale: false, skipped_holdings: [], holdings: [], sector: null,
+    _pending: true, warming: true,
   };
   window.estimateData.funds = [...(window.estimateData.funds || []), placeholder];
   // A brand-new category is auto-created server-side; mirror it locally or
@@ -3354,6 +3363,7 @@ function sparkGeom(f, published) {
 // today's history hasn't landed yet keep "曲线加载中"; once it has,
 // say so plainly instead of spinning forever.
 function emptyCurveLabel(f, preopen) {
+  if (f && (f._pending || f.warming)) return "更新中";
   if (preopen) return "今日尚未开盘";
   if (!historyLoaded) return "曲线加载中";
   const hasUs = (f.holdings || []).some(h => marketOfCode(h.code) === "us");
@@ -3365,6 +3375,14 @@ function emptyCurveLabel(f, preopen) {
   return "暂无曲线";
 }
 function sparklineHtml(f, published, preopen) {
+  // Pending/warming fund: the merged series can land before the card
+  // payload (separate cycles), but with holdings unknown the axis
+  // would fall back to the data span (09:30-now instead of the full
+  // session) and the line would contradict the 更新中 card numbers.
+  // Reserve the frame, draw nothing until the real payload lands.
+  if (f && (f._pending || f.warming)) {
+    return `<div class="fc-spark" data-code="${f.fund_code}"><span class="sp-loading" style="top:40px">更新中</span></div>`;
+  }
   // US holiday / CN non-trading day: no session today — show that
   // instead of a curve (the backend also suppresses today's series
   // for these funds).
@@ -3582,7 +3600,7 @@ function renderDetail() {
   if (d.stale && !d.no_stock_holdings) subParts.push("数据可能过期");
   $("detail-sub").textContent = subParts.join(" · ");
   $("detail-updated").textContent = d.nav_date ? "净值 " + d.nav_date : "";
-  const dayChg = d.no_stock_holdings ? "—" : fmtDiff(d.est_change_pct);
+  const dayChg = d.est_warming ? "更新中" : d.no_stock_holdings ? "—" : fmtDiff(d.est_change_pct);
   // Extended-hours row (item 9): same backend-anchored ext data as the card.
   const extHtml = detailExtRow(d);
   const y1 = d.y1_return != null ? fmtDiff(d.y1_return) : "—";
@@ -3735,8 +3753,10 @@ function renderSector() {
   // pseudo-fund carrying the detail estimate (no holdings -> the
   // axis falls back to the data span) instead of loading forever.
   const f = (currentFunds || []).find(x => x.fund_code === d.fund_code)
-    || { fund_code: d.fund_code, fund_name: d.fund_name, holdings: [],
-         est_change_pct: d.est_change_pct, cn_closed: d.cn_closed };
+    || { fund_code: d.fund_code, fund_name: d.fund_name,
+         holdings: d.holdings || [],
+         est_change_pct: d.est_change_pct, cn_closed: d.cn_closed,
+         warming: !!d.est_warming };
   const svg = detailIntradaySvg(f);
   $("dt-intraday").innerHTML = svg || '<div class="muted">曲线加载中…</div>';
   const g = window._dtIntraday;
@@ -3875,9 +3895,12 @@ async function catQuickAdd(code, btn) {
     const r = await api("/api/watchlist", { method: "POST", body: JSON.stringify({ fund_code: code, fund_name: name, category: target }) });
     if (placeholder) placeholder.id = r.id;
     // Optimistic card already appended at the end of the target category
-    // (group count +1 via renderFunds). No full valuation refresh,
-    // no page jump — the next auto-refresh picks up
-    // the real estimate. Refresh search so this fund now shows 已添加.
+    // (group count +1 via renderFunds), painted as 更新中. Pull the real
+    // estimate now (backend recomputes on the mutation) instead of
+    // leaving the placeholder until the next auto-refresh; the card is
+    // already in place at full height, so numbers fill in without a
+    // page jump. Refresh search so this fund now shows 已添加.
+    loadEstimates();
     runCatQuickSearch();
   } catch (e) {
     if (placeholder) optimisticRemove(placeholder.id);
@@ -3897,6 +3920,7 @@ $("cat-quick-close").onclick = () => setCatQuickCard(false);
    aggregates from cached TrueNAV/official NAV and never triggers a
    cold compute, so this page never blocks on upstream. ---- */
 let holdingsData = null, holdLoading = false;
+let holdPendingTries = 0, holdPendingTimer = null;
 let holdGroupOrder = [];
 const holdCollapsed = new Set();
 /* holdings category capsule bar: same .cat-pill look as the valuation
@@ -3950,6 +3974,20 @@ async function loadHoldings() {
     const data = await api("/api/holdings");
     holdingsData = data;
     renderHoldings(data);
+    // A just-added fund with no cached NAV yet sits shares_pending
+    // while prewarm fetches it (seconds): re-pull a bounded number of
+    // times so the card fills in by itself instead of waiting for a
+    // manual refresh. A fund with genuinely no NAV stops after the
+    // budget and keeps the 净值缺失 wording.
+    clearTimeout(holdPendingTimer);
+    if ((data.funds || []).some(f => f.shares_pending) && holdPendingTries < 10) {
+      holdPendingTries++;
+      holdPendingTimer = setTimeout(() => {
+        if (document.visibilityState === "visible") loadHoldings();
+      }, 3000);
+    } else if (!(data.funds || []).some(f => f.shares_pending)) {
+      holdPendingTries = 0;
+    }
   } catch (e) { if (err) err.textContent = friendlyError(e); }
   finally { holdLoading = false; }
 }
@@ -4039,7 +4077,7 @@ function holdCardHtml(f) {
   const pending = !!f.shares_pending;
   const estTag = f.nav_type === "estimate" ? `<span class="fc-state">估算</span>` : "";
   const navRow = pending
-    ? `<div class="fc-row"><span class="fc-label fc-note">净值缺失，等待录入</span></div>`
+    ? `<div class="fc-row"><span class="fc-label fc-note">${holdPendingTries < 10 ? "净值更新中" : "净值缺失，等待录入"}</span></div>`
     : f.nav == null
     ? `<div class="fc-row"><span class="fc-label fc-note">估值暂不可用</span></div>`
     : `<div class="fc-row"><span class="fc-label">净值${f.nav_date ? "（" + f.nav_date + "）" : ""}</span><span class="fc-val">${f.nav}${estTag}</span></div>`;
@@ -4263,6 +4301,7 @@ async function saveHoldAdd() {
     }
     closeHoldAdd();
     showToast("已保存");
+    holdPendingTries = 0;
     await loadHoldings();
   } catch (e) { err.textContent = friendlyError(e); }
   finally { btn.disabled = false; }
@@ -4416,6 +4455,7 @@ async function confirmHoldOcr() {
       } catch (e) { r.error = friendlyError(e); failN++; }
     }
     renderHoldOcrRows();
+    holdPendingTries = 0;
     await loadHoldings();
     if (failN === 0) {
       showToast("已导入 " + okN + " 只基金");
@@ -4771,7 +4811,13 @@ function renderFunds(data) {
       const credCls = f.credibility === "高" ? " fc-cred-hi" : f.credibility === "中" ? " fc-cred-mid" : " fc-cred-lo";
       const credTag = f.credibility ? `<span class="fc-cred${credCls}">可信度·${f.credibility}</span>` : "";
       const estLabel = `自算估值${f.bond_est ? `<span class="fc-note">（${esc(bondProxyShort(f.bond_proxy_name))}估算）</span>` : ""}${credTag}`;
-      const rows = (f.is_mrf && f.dwjz == null)
+      const pendingFund = !!(f._pending || f.warming);
+      const rows = pendingFund
+        // Just added, holdings/NAV still warming: 更新中, never
+        // 估值暂不可用/已收盘 (2026-12-24 008998 first frame).
+        ? `<div class="fc-row fc-row-nav"><span class="fc-label">净值</span><span class="fc-val"><b>-</b></span></div>
+        <div class="fc-row fc-row-est"><span class="fc-label">自算估值</span><span class="fc-val"><b>-</b><span class="fc-state" data-code="${f.fund_code}">更新中</span></span></div>`
+        : (f.is_mrf && f.dwjz == null)
         // MRF fund without a reachable NAV source: note only, no fake data.
         ? `<div class="fc-row"><span class="fc-label fc-note">${noStockNote(f)}</span></div>`
         : f.no_stock_holdings
@@ -4805,13 +4851,14 @@ function renderFunds(data) {
       // the NAV/estimate rows above only show "-", so add one weak-hint
       // line with the same wording as the holdings card ("估值暂不可用").
       // MRF keeps its own note; staleness stays in the meta line.
-      const noNavNote = (!f.is_mrf && f.dwjz == null)
+      const noNavNote = (!pendingFund && !f.is_mrf && f.dwjz == null)
         ? `<div class="fc-row"><span class="fc-label fc-note">估值暂不可用</span></div>` : "";
       const metaParts = [];
       if (f.sector && f.sector.themes && f.sector.themes.length) metaParts.push("板块 " + f.sector.themes.map(t => `${esc(t.name)} ${Number(t.share_pct).toFixed(1)}%${t.change_pct != null ? " " + fmtPct(t.change_pct) : ""}`).join(" · "));
       else if (f.sector) metaParts.push(`板块 ${esc(f.sector.name)} ${f.sector.share_pct}%${f.sector.change_pct != null ? " " + fmtPct(f.sector.change_pct) : ""}`);
       if (ov != null) metaParts.push(ov);
-      metaParts.push(`${esc(f.report_label ?? "-")} ${f.report_date ?? ""}`.trim());
+      if (pendingFund) metaParts.push("数据更新中");
+      else metaParts.push(`${esc(f.report_label ?? "-")} ${f.report_date ?? ""}`.trim());
       if (f.holdings_source === "overseas") metaParts.push("海外持仓兜底");
       if (f.degraded_reason) metaParts.push(esc(f.degraded_reason));
       if (f.stale && !f.no_stock_holdings) metaParts.push("数据可能过期");
@@ -4824,7 +4871,7 @@ function renderFunds(data) {
       <div class="fc-meta">${metaParts.join(" · ")}</div>
       ${rows}
       ${noNavNote}
-      ${f.no_stock_holdings ? "" : sparklineHtml(f, published, st.session === "preopen")}
+      ${(f.no_stock_holdings && !pendingFund) ? "" : sparklineHtml(f, published, st.session === "preopen")}
       </div>`;
     });
   });
@@ -5124,9 +5171,13 @@ function noteEstFreshness(data, viaCatchUp) {
     loadEstimates();
   }, 3000);
 }
+let estReloadQueued = false;
 async function loadEstimates() {
   const viaCatchUp = estCatchUpNext; estCatchUpNext = false;
-  if (refreshing) return;
+  // A load already in flight may carry a pre-mutation payload (e.g. a
+  // fund added mid-refresh): queue one rerun instead of dropping this
+  // call and leaving the placeholder until the next auto-refresh.
+  if (refreshing) { estReloadQueued = true; return; }
   refreshing = true;
   resetCountdown();
   const rb = $("refresh-btn");
@@ -5156,7 +5207,10 @@ async function loadEstimates() {
     histP.then(() => { if (window.estimateData === data) { refreshSparklines(data); scheduleHistoryRefresh(); } });
     noteEstFreshness(data, viaCatchUp);
   } catch (e) { if (String(e.message).includes("登录")) showAuth(); else setErr(friendlyError(e, "网络异常，点刷新重试")); }
-  finally { refreshing = false; rb.disabled = false; rb.classList.remove("spinning"); }
+  finally {
+    refreshing = false; rb.disabled = false; rb.classList.remove("spinning");
+    if (estReloadQueued) { estReloadQueued = false; loadEstimates(); }
+  }
 }
 $("refresh-btn").onclick = loadEstimates;
 syncHeaderH();
