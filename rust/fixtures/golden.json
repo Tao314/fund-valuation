@@ -1,0 +1,1886 @@
+{
+ "description": "Synthetic golden fixture; fixed clocks/quotes/holdings; no real user data or secrets. Tolerance 1e-9 on rounded fields.",
+ "tolerance": 1e-09,
+ "scenarios": [
+  {
+   "name": "cn_trading",
+   "now_epoch": 1798078020,
+   "categories": [],
+   "refresh_seconds": 60,
+   "funds": [
+    {
+     "id": 1,
+     "code": "100001",
+     "name": "合成普通股票基金",
+     "category": "",
+     "nav": {
+      "nav_date": "2026-12-23",
+      "dwjz": 1.0,
+      "jzzzl": 0.5,
+      "prev_nav_date": "2026-12-22",
+      "prev_dwjz": 0.99,
+      "prev_jzzzl": 0.2,
+      "stale": false
+     },
+     "hold": {
+      "holdings": [
+       {
+        "code": "600519",
+        "name": "合成白酒股",
+        "weight": 40
+       },
+       {
+        "code": "000001",
+        "name": "合成银行股",
+        "weight": 20
+       }
+      ],
+      "report_label": "2026年三季报",
+      "report_date": "2026-09-30",
+      "source": null,
+      "stale": false
+     },
+     "syms": [
+      "sh600519",
+      "sz000001"
+     ],
+     "stock_position": 90,
+     "ftype": "股票型",
+     "beta_row": {
+      "alpha": 0.01,
+      "beta": 1.1,
+      "n": 60,
+      "mae_raw": 0.4,
+      "mae_cal": 0.25,
+      "proxy_code": null
+     },
+     "theme_weights": [
+      [
+       "baijiu",
+       40
+      ],
+      [
+       "bank",
+       20
+      ]
+     ],
+     "series": {
+      "own_points": [
+       [
+        1798077600,
+        9.9
+       ],
+       [
+        1798077900,
+        1.4
+       ]
+      ]
+     }
+    },
+    {
+     "id": 2,
+     "code": "100002",
+     "name": "合成沪深300ETF联接A",
+     "category": "",
+     "nav": {
+      "nav_date": "2026-12-23",
+      "dwjz": 1.0,
+      "jzzzl": 0.5,
+      "prev_nav_date": "2026-12-22",
+      "prev_dwjz": 0.99,
+      "prev_jzzzl": 0.2,
+      "stale": false
+     },
+     "hold": {
+      "holdings": [],
+      "report_label": "2026年三季报",
+      "report_date": "2026-09-30",
+      "source": null,
+      "stale": false
+     },
+     "syms": [],
+     "stock_position": null,
+     "ftype": "指数型-股票",
+     "feeder_index": {
+      "index_name": "沪深300",
+      "secid": "1.000300"
+     },
+     "series": {
+      "own_points": [
+       [
+        1798077900,
+        1.1
+       ]
+      ]
+     }
+    },
+    {
+     "id": 3,
+     "code": "100003",
+     "name": "合成稳健FOF",
+     "category": "",
+     "nav": {
+      "nav_date": "2026-12-23",
+      "dwjz": 1.0,
+      "jzzzl": 0.5,
+      "prev_nav_date": "2026-12-22",
+      "prev_dwjz": 0.99,
+      "prev_jzzzl": 0.2,
+      "stale": false
+     },
+     "hold": {
+      "holdings": [
+       {
+        "code": "110022",
+        "name": "合成子基金甲",
+        "weight": 50
+       },
+       {
+        "code": "159915",
+        "name": "合成子基金乙",
+        "weight": 30
+       }
+      ],
+      "report_label": "2026年三季报",
+      "report_date": "2026-09-30",
+      "source": null,
+      "stale": false
+     },
+     "syms": [
+      "sh110022",
+      "sz159915"
+     ],
+     "stock_position": 85,
+     "ftype": "FOF-稳健型"
+    },
+    {
+     "id": 4,
+     "code": "100004",
+     "name": "合成纯债基金",
+     "category": "",
+     "nav": {
+      "nav_date": "2026-12-23",
+      "dwjz": 1.0,
+      "jzzzl": 0.5,
+      "prev_nav_date": "2026-12-22",
+      "prev_dwjz": 0.99,
+      "prev_jzzzl": 0.2,
+      "stale": false
+     },
+     "hold": {
+      "holdings": [],
+      "report_label": "2026年三季报",
+      "report_date": "2026-09-30",
+      "source": null,
+      "stale": false
+     },
+     "syms": [],
+     "stock_position": null,
+     "ftype": "债券型-长债",
+     "bond_benchmark": "中债综合指数收益率*100%",
+     "bond_beta_row": {
+      "alpha": 0.0,
+      "beta": 1.0,
+      "n": 60,
+      "mae_raw": 0.03,
+      "mae_cal": 0.02,
+      "proxy_code": "511260"
+     }
+    },
+    {
+     "id": 5,
+     "code": "100005",
+     "name": "合成短债基金",
+     "category": "",
+     "nav": {
+      "nav_date": "2026-12-23",
+      "dwjz": 1.0,
+      "jzzzl": 0.5,
+      "prev_nav_date": "2026-12-22",
+      "prev_dwjz": 0.99,
+      "prev_jzzzl": 0.2,
+      "stale": false
+     },
+     "hold": {
+      "holdings": [],
+      "report_label": "2026年三季报",
+      "report_date": "2026-09-30",
+      "source": null,
+      "stale": false
+     },
+     "syms": [],
+     "stock_position": null,
+     "ftype": "债券型-中短债",
+     "bond_benchmark": "中债短债指数收益率*100%"
+    },
+    {
+     "id": 6,
+     "code": "100006",
+     "name": "合成信用债基金",
+     "category": "",
+     "nav": {
+      "nav_date": "2026-12-23",
+      "dwjz": 1.0,
+      "jzzzl": 0.5,
+      "prev_nav_date": "2026-12-22",
+      "prev_dwjz": 0.99,
+      "prev_jzzzl": 0.2,
+      "stale": false
+     },
+     "hold": {
+      "holdings": [],
+      "report_label": "2026年三季报",
+      "report_date": "2026-09-30",
+      "source": null,
+      "stale": false
+     },
+     "syms": [],
+     "stock_position": null,
+     "ftype": "债券型-长债",
+     "bond_benchmark": "中证信用债指数收益率*100%",
+     "bond_beta_row": {
+      "alpha": 0.01,
+      "beta": 0.9,
+      "n": 60,
+      "mae_raw": 0.1,
+      "mae_cal": 0.08,
+      "proxy_code": "511200"
+     }
+    },
+    {
+     "id": 7,
+     "code": "100007",
+     "name": "合成长债基金",
+     "category": "",
+     "nav": {
+      "nav_date": "2026-12-23",
+      "dwjz": 1.0,
+      "jzzzl": 0.5,
+      "prev_nav_date": "2026-12-22",
+      "prev_dwjz": 0.99,
+      "prev_jzzzl": 0.2,
+      "stale": false
+     },
+     "hold": {
+      "holdings": [],
+      "report_label": "2026年三季报",
+      "report_date": "2026-09-30",
+      "source": null,
+      "stale": false
+     },
+     "syms": [],
+     "stock_position": null,
+     "ftype": "债券型-长债",
+     "bond_benchmark": "中债长债指数收益率*100%"
+    },
+    {
+     "id": 8,
+     "code": "004103",
+     "name": "合成超长债基金",
+     "category": "",
+     "nav": {
+      "nav_date": "2026-12-23",
+      "dwjz": 1.0,
+      "jzzzl": 0.5,
+      "prev_nav_date": "2026-12-22",
+      "prev_dwjz": 0.99,
+      "prev_jzzzl": 0.2,
+      "stale": false
+     },
+     "hold": {
+      "holdings": [
+       {
+        "code": "019547",
+        "name": "超长特别国债",
+        "weight": 45
+       },
+       {
+        "code": "019548",
+        "name": "30年期国债",
+        "weight": 33
+       }
+      ],
+      "report_label": "2026年三季报",
+      "report_date": "2026-09-30",
+      "source": null,
+      "stale": false
+     },
+     "syms": [
+      "sz019547",
+      "sz019548"
+     ],
+     "stock_position": null,
+     "ftype": "债券型-长债",
+     "bond_holdings": [
+      {
+       "code": "019547",
+       "name": "超长特别国债",
+       "weight": 45
+      },
+      {
+       "code": "019548",
+       "name": "30年期国债",
+       "weight": 33
+      }
+     ],
+     "bond_benchmark": "中债综合指数收益率*100%",
+     "bond_beta_row": {
+      "alpha": 0.02,
+      "beta": 0.8,
+      "n": 60,
+      "mae_raw": 0.12,
+      "mae_cal": 0.04,
+      "proxy_code": "511090"
+     }
+    },
+    {
+     "id": 9,
+     "code": "100009",
+     "name": "合成可转债基金",
+     "category": "",
+     "nav": {
+      "nav_date": "2026-12-23",
+      "dwjz": 1.0,
+      "jzzzl": 0.5,
+      "prev_nav_date": "2026-12-22",
+      "prev_dwjz": 0.99,
+      "prev_jzzzl": 0.2,
+      "stale": false
+     },
+     "hold": {
+      "holdings": [
+       {
+        "code": "113001",
+        "name": "合成可转债甲",
+        "weight": 45
+       }
+      ],
+      "report_label": "2026年三季报",
+      "report_date": "2026-09-30",
+      "source": null,
+      "stale": false
+     },
+     "syms": [
+      null
+     ],
+     "stock_position": null,
+     "ftype": "债券型-混合二级",
+     "bond_holdings": [
+      {
+       "code": "113001",
+       "name": "合成可转债甲",
+       "weight": 45
+      }
+     ],
+     "bond_beta_row": {
+      "alpha": 0.5,
+      "beta": 2.0,
+      "n": 60,
+      "mae_raw": 0.2,
+      "mae_cal": 0.18,
+      "proxy_code": "511260"
+     }
+    },
+    {
+     "id": 10,
+     "code": "100010",
+     "name": "合成港股基金",
+     "category": "",
+     "nav": {
+      "nav_date": "2026-12-23",
+      "dwjz": 1.0,
+      "jzzzl": 0.5,
+      "prev_nav_date": "2026-12-22",
+      "prev_dwjz": 0.99,
+      "prev_jzzzl": 0.2,
+      "stale": false
+     },
+     "hold": {
+      "holdings": [
+       {
+        "code": "00700",
+        "name": "合成港股",
+        "weight": 60,
+        "market": "HK"
+       }
+      ],
+      "report_label": "2026年三季报",
+      "report_date": "2026-09-30",
+      "source": null,
+      "stale": false
+     },
+     "syms": [
+      "hk00700"
+     ],
+     "stock_position": 80,
+     "ftype": "混合型-偏股"
+    },
+    {
+     "id": 11,
+     "code": "100011",
+     "name": "合成冷启动基金",
+     "category": "",
+     "nav": {
+      "nav_date": null,
+      "dwjz": null,
+      "jzzzl": null,
+      "prev_nav_date": null,
+      "prev_dwjz": null,
+      "prev_jzzzl": null,
+      "stale": true
+     },
+     "hold": {
+      "holdings": [],
+      "report_label": null,
+      "report_date": null,
+      "source": null,
+      "stale": true
+     },
+     "syms": [],
+     "stock_position": null,
+     "ftype": "股票型"
+    },
+    {
+     "id": 12,
+     "code": "100012",
+     "name": "合成海外降级QDII",
+     "category": "",
+     "nav": {
+      "nav_date": "2026-12-23",
+      "dwjz": 1.0,
+      "jzzzl": 0.5,
+      "prev_nav_date": "2026-12-22",
+      "prev_dwjz": 0.99,
+      "prev_jzzzl": 0.2,
+      "stale": false
+     },
+     "hold": {
+      "holdings": [
+       {
+        "code": "NVDA",
+        "name": "合成美股甲",
+        "weight": 30,
+        "market": "US"
+       },
+       {
+        "code": "AAPL",
+        "name": "合成美股乙",
+        "weight": 30,
+        "market": "US"
+       }
+      ],
+      "report_label": "2026年三季报",
+      "report_date": "2025-01-01",
+      "source": "overseas",
+      "stale": false
+     },
+     "syms": [
+      "gb_nvda",
+      null
+     ],
+     "stock_position": 90,
+     "ftype": "QDII-混合偏股"
+    },
+    {
+     "id": 13,
+     "code": "100013",
+     "name": "合成城投债基金",
+     "category": "",
+     "nav": {
+      "nav_date": "2026-12-23",
+      "dwjz": 1.0,
+      "jzzzl": 0.5,
+      "prev_nav_date": "2026-12-22",
+      "prev_dwjz": 0.99,
+      "prev_jzzzl": 0.2,
+      "stale": false
+     },
+     "hold": {
+      "holdings": [
+       {
+        "code": "170001",
+        "name": "合成城投债",
+        "weight": 55
+       }
+      ],
+      "report_label": "2026年三季报",
+      "report_date": "2026-09-30",
+      "source": null,
+      "stale": false
+     },
+     "syms": [
+      null
+     ],
+     "stock_position": null,
+     "ftype": "债券型-长债",
+     "bond_holdings": [
+      {
+       "code": "170001",
+       "name": "合成城投债",
+       "weight": 55
+      }
+     ]
+    },
+    {
+     "id": 14,
+     "code": "100014",
+     "name": "合成地方债基金",
+     "category": "",
+     "nav": {
+      "nav_date": "2026-12-23",
+      "dwjz": 1.0,
+      "jzzzl": 0.5,
+      "prev_nav_date": "2026-12-22",
+      "prev_dwjz": 0.99,
+      "prev_jzzzl": 0.2,
+      "stale": false
+     },
+     "hold": {
+      "holdings": [],
+      "report_label": "2026年三季报",
+      "report_date": "2026-09-30",
+      "source": null,
+      "stale": false
+     },
+     "syms": [],
+     "stock_position": null,
+     "ftype": "债券型-长债",
+     "bond_benchmark": "中债10年地方政府债指数收益率*100%"
+    }
+   ],
+   "quotes": {
+    "sh600519": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 102.0,
+     "change_pct": 2.0,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sz000001": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 99.0,
+     "change_pct": -1.0,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sh110022": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 100.8,
+     "change_pct": 0.8,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sz159915": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 101.5,
+     "change_pct": 1.5,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "hk00700": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 103.0,
+     "change_pct": 3.0,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "gb_nvda": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 102.0,
+     "change_pct": 2.0,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 05:00:00"
+    },
+    "gb_aapl": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 101.0,
+     "change_pct": 1.0,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 05:00:00"
+    },
+    "sh511260": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 100.2,
+     "change_pct": 0.2,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sh511360": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 100.05,
+     "change_pct": 0.05,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sh511030": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 99.9,
+     "change_pct": -0.1,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sh511090": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 100.46,
+     "change_pct": 0.46,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sh511380": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 108.0,
+     "change_pct": 8.0,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sh511220": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 100.12,
+     "change_pct": 0.12,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sh511010": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 100.08,
+     "change_pct": 0.08,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sz159649": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 100.06,
+     "change_pct": 0.06,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sh511520": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 100.18,
+     "change_pct": 0.18,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sh511060": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 100.09,
+     "change_pct": 0.09,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sh511270": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 100.15,
+     "change_pct": 0.15,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sz159816": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 100.03,
+     "change_pct": 0.03,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sh000300": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 101.2,
+     "change_pct": 1.2,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    }
+   },
+   "industries": {
+    "600519": "酒、饮料和精制茶制造业",
+    "000001": "货币金融服务"
+   },
+   "bk_by_code": {
+    "881273": {
+     "date": "2026-12-24",
+     "change_pct": 1.0,
+     "streak": 2,
+     "is_today": true
+    },
+    "881155": {
+     "date": "2026-12-24",
+     "change_pct": 0.5,
+     "streak": 1,
+     "is_today": true
+    }
+   },
+   "trends_by_code": {
+    "600519": {
+     "pre_close": 100.0,
+     "points": [
+      [
+       1798075800,
+       101.0
+      ],
+      [
+       1798077600,
+       102.0
+      ]
+     ]
+    },
+    "000001": {
+     "pre_close": 10.0,
+     "points": [
+      [
+       1798076100,
+       10.5
+      ],
+      [
+       1798077600,
+       9.9
+      ]
+     ]
+    },
+    "00700": {
+     "pre_close": 100.0,
+     "points": [
+      [
+       1798075800,
+       101.0
+      ],
+      [
+       1798077600,
+       103.0
+      ]
+     ]
+    }
+   },
+   "index_trends": {
+    "1.000300": {
+     "pre_close": 4000.0,
+     "points": [
+      [
+       1798075800,
+       4040.0
+      ],
+      [
+       1798077600,
+       4048.0
+      ]
+     ]
+    },
+    "1.511260": {
+     "pre_close": 100.0,
+     "points": [
+      [
+       1798075800,
+       100.1
+      ],
+      [
+       1798077600,
+       100.2
+      ]
+     ]
+    },
+    "1.511360": {
+     "pre_close": 100.0,
+     "points": [
+      [
+       1798075800,
+       100.02
+      ],
+      [
+       1798077600,
+       100.05
+      ]
+     ]
+    },
+    "1.511030": {
+     "pre_close": 100.0,
+     "points": [
+      [
+       1798075800,
+       99.95
+      ],
+      [
+       1798077600,
+       99.9
+      ]
+     ]
+    },
+    "1.511090": {
+     "pre_close": 100.0,
+     "points": [
+      [
+       1798075800,
+       100.2
+      ],
+      [
+       1798077600,
+       100.46
+      ]
+     ]
+    },
+    "1.511380": {
+     "pre_close": 100.0,
+     "points": [
+      [
+       1798075800,
+       103.0
+      ],
+      [
+       1798077600,
+       108.0
+      ]
+     ]
+    },
+    "1.511220": {
+     "pre_close": 100.0,
+     "points": [
+      [
+       1798075800,
+       100.05
+      ],
+      [
+       1798077600,
+       100.12
+      ]
+     ]
+    },
+    "1.511270": {
+     "pre_close": 100.0,
+     "points": [
+      [
+       1798075800,
+       100.08
+      ],
+      [
+       1798077600,
+       100.15
+      ]
+     ]
+    }
+   },
+   "quotes_stale": false,
+   "stock_themes": {
+    "600519": "baijiu",
+    "000001": "bank"
+   }
+  },
+  {
+   "name": "qdii_evening",
+   "now_epoch": 1798113600,
+   "categories": [],
+   "refresh_seconds": 60,
+   "funds": [
+    {
+     "id": 21,
+     "code": "100021",
+     "name": "合成QDII未公布",
+     "category": "",
+     "nav": {
+      "nav_date": "2026-12-22",
+      "dwjz": 2.0,
+      "jzzzl": 0.5,
+      "prev_nav_date": "2026-12-21",
+      "prev_dwjz": 1.98,
+      "prev_jzzzl": 0.2,
+      "stale": false
+     },
+     "hold": {
+      "holdings": [
+       {
+        "code": "NVDA",
+        "name": "合成美股甲",
+        "weight": 50,
+        "market": "US"
+       }
+      ],
+      "report_label": "2026年三季报",
+      "report_date": "2026-09-30",
+      "source": null,
+      "stale": false
+     },
+     "syms": [
+      "gb_nvda"
+     ],
+     "stock_position": 90,
+     "ftype": "QDII-混合偏股"
+    },
+    {
+     "id": 22,
+     "code": "100022",
+     "name": "合成QDII已公布",
+     "category": "",
+     "nav": {
+      "nav_date": "2026-12-23",
+      "dwjz": 2.0,
+      "jzzzl": 0.5,
+      "prev_nav_date": "2026-12-22",
+      "prev_dwjz": 1.98,
+      "prev_jzzzl": 0.2,
+      "stale": false
+     },
+     "hold": {
+      "holdings": [
+       {
+        "code": "NVDA",
+        "name": "合成美股甲",
+        "weight": 50,
+        "market": "US"
+       }
+      ],
+      "report_label": "2026年三季报",
+      "report_date": "2026-09-30",
+      "source": null,
+      "stale": false
+     },
+     "syms": [
+      "gb_nvda"
+     ],
+     "stock_position": 90,
+     "ftype": "QDII-混合偏股"
+    },
+    {
+     "id": 23,
+     "code": "968001",
+     "name": "合成香港互认基金",
+     "category": "",
+     "nav": {
+      "nav_date": "2026-12-22",
+      "dwjz": 1.5,
+      "jzzzl": 0.5,
+      "prev_nav_date": "2026-12-21",
+      "prev_dwjz": 1.48,
+      "prev_jzzzl": 0.2,
+      "stale": false
+     },
+     "hold": {
+      "holdings": [
+       {
+        "code": "00700",
+        "name": "合成港股",
+        "weight": 60,
+        "market": "HK"
+       }
+      ],
+      "report_label": "2026年三季报",
+      "report_date": "2026-09-30",
+      "source": null,
+      "stale": false
+     },
+     "syms": [
+      "hk00700"
+     ],
+     "stock_position": 80,
+     "ftype": "香港互认基金"
+    },
+    {
+     "id": 24,
+     "code": "100024",
+     "name": "合成海外门关闭QDII",
+     "category": "",
+     "nav": {
+      "nav_date": "2026-12-23",
+      "dwjz": 1.0,
+      "jzzzl": 0.5,
+      "prev_nav_date": "2026-12-22",
+      "prev_dwjz": 0.99,
+      "prev_jzzzl": 0.2,
+      "stale": false
+     },
+     "hold": {
+      "holdings": [
+       {
+        "code": "NVDA",
+        "name": "合成美股甲",
+        "weight": 20,
+        "market": "US"
+       },
+       {
+        "code": "AAPL",
+        "name": "合成美股乙",
+        "weight": 40,
+        "market": "US"
+       }
+      ],
+      "report_label": "2026年三季报",
+      "report_date": "2026-09-30",
+      "source": "overseas",
+      "stale": false
+     },
+     "syms": [
+      "gb_nvda",
+      null
+     ],
+     "stock_position": 90,
+     "ftype": "QDII-混合偏股"
+    }
+   ],
+   "quotes": {
+    "gb_nvda": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 102.0,
+     "change_pct": 2.0,
+     "current_ext": null,
+     "change_pct_ext": 3.0,
+     "quote_time": "2026-12-24 05:00:00"
+    },
+    "gb_aapl": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 101.0,
+     "change_pct": 1.0,
+     "current_ext": null,
+     "change_pct_ext": 1.5,
+     "quote_time": "2026-12-24 05:00:00"
+    },
+    "hk00700": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 101.0,
+     "change_pct": 1.0,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 16:00:00"
+    }
+   },
+   "industries": {},
+   "bk_by_code": {},
+   "trends_by_code": {},
+   "index_trends": {},
+   "quotes_stale": false
+  },
+  {
+   "name": "cn_preopen",
+   "now_epoch": 1798074000,
+   "categories": [],
+   "refresh_seconds": 60,
+   "funds": [
+    {
+     "id": 1,
+     "code": "100001",
+     "name": "合成普通股票基金",
+     "category": "",
+     "nav": {
+      "nav_date": "2026-12-23",
+      "dwjz": 1.0,
+      "jzzzl": 0.5,
+      "prev_nav_date": "2026-12-22",
+      "prev_dwjz": 0.99,
+      "prev_jzzzl": 0.2,
+      "stale": false
+     },
+     "hold": {
+      "holdings": [
+       {
+        "code": "600519",
+        "name": "合成白酒股",
+        "weight": 40
+       },
+       {
+        "code": "000001",
+        "name": "合成银行股",
+        "weight": 20
+       }
+      ],
+      "report_label": "2026年三季报",
+      "report_date": "2026-09-30",
+      "source": null,
+      "stale": false
+     },
+     "syms": [
+      "sh600519",
+      "sz000001"
+     ],
+     "stock_position": 90,
+     "ftype": "股票型",
+     "beta_row": {
+      "alpha": 0.01,
+      "beta": 1.1,
+      "n": 60,
+      "mae_raw": 0.4,
+      "mae_cal": 0.25,
+      "proxy_code": null
+     },
+     "theme_weights": [
+      [
+       "baijiu",
+       40
+      ],
+      [
+       "bank",
+       20
+      ]
+     ],
+     "series": {
+      "own_points": [
+       [
+        1798077600,
+        9.9
+       ],
+       [
+        1798077900,
+        1.4
+       ]
+      ]
+     }
+    },
+    {
+     "id": 2,
+     "code": "100002",
+     "name": "合成沪深300ETF联接A",
+     "category": "",
+     "nav": {
+      "nav_date": "2026-12-23",
+      "dwjz": 1.0,
+      "jzzzl": 0.5,
+      "prev_nav_date": "2026-12-22",
+      "prev_dwjz": 0.99,
+      "prev_jzzzl": 0.2,
+      "stale": false
+     },
+     "hold": {
+      "holdings": [],
+      "report_label": "2026年三季报",
+      "report_date": "2026-09-30",
+      "source": null,
+      "stale": false
+     },
+     "syms": [],
+     "stock_position": null,
+     "ftype": "指数型-股票",
+     "feeder_index": {
+      "index_name": "沪深300",
+      "secid": "1.000300"
+     },
+     "series": {
+      "own_points": [
+       [
+        1798077900,
+        1.1
+       ]
+      ]
+     }
+    },
+    {
+     "id": 4,
+     "code": "100004",
+     "name": "合成纯债基金",
+     "category": "",
+     "nav": {
+      "nav_date": "2026-12-23",
+      "dwjz": 1.0,
+      "jzzzl": 0.5,
+      "prev_nav_date": "2026-12-22",
+      "prev_dwjz": 0.99,
+      "prev_jzzzl": 0.2,
+      "stale": false
+     },
+     "hold": {
+      "holdings": [],
+      "report_label": "2026年三季报",
+      "report_date": "2026-09-30",
+      "source": null,
+      "stale": false
+     },
+     "syms": [],
+     "stock_position": null,
+     "ftype": "债券型-长债",
+     "bond_benchmark": "中债综合指数收益率*100%",
+     "bond_beta_row": {
+      "alpha": 0.0,
+      "beta": 1.0,
+      "n": 60,
+      "mae_raw": 0.03,
+      "mae_cal": 0.02,
+      "proxy_code": "511260"
+     }
+    }
+   ],
+   "quotes": {
+    "sh600519": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 102.0,
+     "change_pct": 2.0,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sz000001": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 99.0,
+     "change_pct": -1.0,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sh110022": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 100.8,
+     "change_pct": 0.8,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sz159915": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 101.5,
+     "change_pct": 1.5,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "hk00700": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 103.0,
+     "change_pct": 3.0,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "gb_nvda": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 102.0,
+     "change_pct": 2.0,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 05:00:00"
+    },
+    "gb_aapl": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 101.0,
+     "change_pct": 1.0,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 05:00:00"
+    },
+    "sh511260": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 100.2,
+     "change_pct": 0.2,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sh511360": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 100.05,
+     "change_pct": 0.05,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sh511030": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 99.9,
+     "change_pct": -0.1,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sh511090": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 100.46,
+     "change_pct": 0.46,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sh511380": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 108.0,
+     "change_pct": 8.0,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sh511220": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 100.12,
+     "change_pct": 0.12,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sh511010": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 100.08,
+     "change_pct": 0.08,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sz159649": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 100.06,
+     "change_pct": 0.06,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sh511520": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 100.18,
+     "change_pct": 0.18,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sh511060": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 100.09,
+     "change_pct": 0.09,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sh511270": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 100.15,
+     "change_pct": 0.15,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sz159816": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 100.03,
+     "change_pct": 0.03,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sh000300": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 101.2,
+     "change_pct": 1.2,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    }
+   },
+   "industries": {
+    "600519": "酒、饮料和精制茶制造业",
+    "000001": "货币金融服务"
+   },
+   "bk_by_code": {
+    "881273": {
+     "date": "2026-12-23",
+     "change_pct": 1.0,
+     "streak": 2,
+     "is_today": false
+    },
+    "881155": {
+     "date": "2026-12-23",
+     "change_pct": 0.5,
+     "streak": 1,
+     "is_today": false
+    }
+   },
+   "trends_by_code": {},
+   "index_trends": {},
+   "quotes_stale": true,
+   "stock_themes": {
+    "600519": "baijiu",
+    "000001": "bank"
+   }
+  },
+  {
+   "name": "cn_closed",
+   "now_epoch": 1798250400,
+   "categories": [],
+   "refresh_seconds": 60,
+   "funds": [
+    {
+     "id": 1,
+     "code": "100001",
+     "name": "合成普通股票基金",
+     "category": "",
+     "nav": {
+      "nav_date": "2026-12-23",
+      "dwjz": 1.0,
+      "jzzzl": 0.5,
+      "prev_nav_date": "2026-12-22",
+      "prev_dwjz": 0.99,
+      "prev_jzzzl": 0.2,
+      "stale": false
+     },
+     "hold": {
+      "holdings": [
+       {
+        "code": "600519",
+        "name": "合成白酒股",
+        "weight": 40
+       },
+       {
+        "code": "000001",
+        "name": "合成银行股",
+        "weight": 20
+       }
+      ],
+      "report_label": "2026年三季报",
+      "report_date": "2026-09-30",
+      "source": null,
+      "stale": false
+     },
+     "syms": [
+      "sh600519",
+      "sz000001"
+     ],
+     "stock_position": 90,
+     "ftype": "股票型",
+     "beta_row": {
+      "alpha": 0.01,
+      "beta": 1.1,
+      "n": 60,
+      "mae_raw": 0.4,
+      "mae_cal": 0.25,
+      "proxy_code": null
+     },
+     "theme_weights": [
+      [
+       "baijiu",
+       40
+      ],
+      [
+       "bank",
+       20
+      ]
+     ],
+     "series": {
+      "own_points": [
+       [
+        1798077600,
+        9.9
+       ],
+       [
+        1798077900,
+        1.4
+       ]
+      ]
+     }
+    },
+    {
+     "id": 21,
+     "code": "100021",
+     "name": "合成QDII未公布",
+     "category": "",
+     "nav": {
+      "nav_date": "2026-12-22",
+      "dwjz": 2.0,
+      "jzzzl": 0.5,
+      "prev_nav_date": "2026-12-21",
+      "prev_dwjz": 1.98,
+      "prev_jzzzl": 0.2,
+      "stale": false
+     },
+     "hold": {
+      "holdings": [
+       {
+        "code": "NVDA",
+        "name": "合成美股甲",
+        "weight": 50,
+        "market": "US"
+       }
+      ],
+      "report_label": "2026年三季报",
+      "report_date": "2026-09-30",
+      "source": null,
+      "stale": false
+     },
+     "syms": [
+      "gb_nvda"
+     ],
+     "stock_position": 90,
+     "ftype": "QDII-混合偏股"
+    }
+   ],
+   "quotes": {
+    "sh600519": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 102.0,
+     "change_pct": 2.0,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sz000001": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 99.0,
+     "change_pct": -1.0,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sh110022": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 100.8,
+     "change_pct": 0.8,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sz159915": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 101.5,
+     "change_pct": 1.5,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "hk00700": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 101.0,
+     "change_pct": 1.0,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 16:00:00"
+    },
+    "gb_nvda": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 102.0,
+     "change_pct": 2.0,
+     "current_ext": null,
+     "change_pct_ext": 3.0,
+     "quote_time": "2026-12-24 05:00:00"
+    },
+    "gb_aapl": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 101.0,
+     "change_pct": 1.0,
+     "current_ext": null,
+     "change_pct_ext": 1.5,
+     "quote_time": "2026-12-24 05:00:00"
+    },
+    "sh511260": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 100.2,
+     "change_pct": 0.2,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sh511360": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 100.05,
+     "change_pct": 0.05,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sh511030": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 99.9,
+     "change_pct": -0.1,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sh511090": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 100.46,
+     "change_pct": 0.46,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sh511380": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 108.0,
+     "change_pct": 8.0,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sh511220": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 100.12,
+     "change_pct": 0.12,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sh511010": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 100.08,
+     "change_pct": 0.08,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sz159649": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 100.06,
+     "change_pct": 0.06,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sh511520": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 100.18,
+     "change_pct": 0.18,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sh511060": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 100.09,
+     "change_pct": 0.09,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sh511270": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 100.15,
+     "change_pct": 0.15,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sz159816": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 100.03,
+     "change_pct": 0.03,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    },
+    "sh000300": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 101.2,
+     "change_pct": 1.2,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 10:07:00"
+    }
+   },
+   "industries": {
+    "600519": "酒、饮料和精制茶制造业",
+    "000001": "货币金融服务"
+   },
+   "bk_by_code": {
+    "881273": {
+     "date": "2026-12-24",
+     "change_pct": 1.0,
+     "streak": 2,
+     "is_today": false
+    },
+    "881155": {
+     "date": "2026-12-24",
+     "change_pct": 0.5,
+     "streak": 1,
+     "is_today": false
+    }
+   },
+   "trends_by_code": {},
+   "index_trends": {},
+   "quotes_stale": true,
+   "stock_themes": {
+    "600519": "baijiu",
+    "000001": "bank"
+   }
+  },
+  {
+   "name": "us_holiday",
+   "now_epoch": 1798164420,
+   "categories": [],
+   "refresh_seconds": 60,
+   "funds": [
+    {
+     "id": 31,
+     "code": "100031",
+     "name": "合成美股休市QDII",
+     "category": "",
+     "nav": {
+      "nav_date": "2026-12-23",
+      "dwjz": 1.0,
+      "jzzzl": 0.5,
+      "prev_nav_date": "2026-12-22",
+      "prev_dwjz": 0.99,
+      "prev_jzzzl": 0.2,
+      "stale": false
+     },
+     "hold": {
+      "holdings": [
+       {
+        "code": "NVDA",
+        "name": "合成美股甲",
+        "weight": 50,
+        "market": "US"
+       }
+      ],
+      "report_label": "2026年三季报",
+      "report_date": "2026-09-30",
+      "source": null,
+      "stale": false
+     },
+     "syms": [
+      "gb_nvda"
+     ],
+     "stock_position": 90,
+     "ftype": "QDII-混合偏股"
+    },
+    {
+     "id": 32,
+     "code": "100032",
+     "name": "合成混合基金",
+     "category": "",
+     "nav": {
+      "nav_date": "2026-12-23",
+      "dwjz": 1.0,
+      "jzzzl": 0.5,
+      "prev_nav_date": "2026-12-22",
+      "prev_dwjz": 0.99,
+      "prev_jzzzl": 0.2,
+      "stale": false
+     },
+     "hold": {
+      "holdings": [
+       {
+        "code": "600519",
+        "name": "合成白酒股",
+        "weight": 40
+       },
+       {
+        "code": "NVDA",
+        "name": "合成美股甲",
+        "weight": 20,
+        "market": "US"
+       }
+      ],
+      "report_label": "2026年三季报",
+      "report_date": "2026-09-30",
+      "source": null,
+      "stale": false
+     },
+     "syms": [
+      "sh600519",
+      "gb_nvda"
+     ],
+     "stock_position": 80,
+     "ftype": "混合型-偏股"
+    }
+   ],
+   "quotes": {
+    "sh600519": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 102.0,
+     "change_pct": 2.0,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-25 10:07:00"
+    },
+    "gb_nvda": {
+     "name": "合成报价",
+     "prev_close": 100.0,
+     "current": 100.0,
+     "change_pct": 0.0,
+     "current_ext": null,
+     "change_pct_ext": null,
+     "quote_time": "2026-12-24 05:00:00"
+    }
+   },
+   "industries": {
+    "600519": "酒、饮料和精制茶制造业"
+   },
+   "bk_by_code": {},
+   "trends_by_code": {
+    "600519": {
+     "pre_close": 100.0,
+     "points": [
+      [
+       1798162200,
+       101.0
+      ],
+      [
+       1798164000,
+       102.0
+      ]
+     ]
+    }
+   },
+   "index_trends": {},
+   "quotes_stale": false
+  }
+ ]
+}
