@@ -280,6 +280,8 @@ def init_db():
             payload TEXT NOT NULL,
             fetched_at REAL NOT NULL,
             PRIMARY KEY(secid, date));
+        CREATE INDEX IF NOT EXISTS idx_stock_trends_cache_date
+            ON stock_trends_cache(date);
         CREATE TABLE IF NOT EXISTS fund_index_map(
             fund_code TEXT PRIMARY KEY,
             index_name TEXT,
@@ -638,15 +640,104 @@ def init_db():
     conn.close()
 
 
+_db_local = threading.local()
+
+
+def _db_conn():
+    """Thread-local reused connection (2026-12-24 hotspot fix):
+    opening a fresh connection + commit-fsync per call was ~15% of
+    sampled wall time. No await happens inside a db() block, so a
+    thread-local connection is never shared across interleaved
+    tasks; nested db() calls (helpers invoked inside a block) share
+    it via the depth counter and only the outermost commits.
+    WAL + synchronous=NORMAL: commits no longer fsync per call
+    (a power loss can drop the last transactions, never corrupt)."""
+    path = str(DB_PATH)
+    conn = getattr(_db_local, "conn", None)
+    if conn is not None and getattr(_db_local, "path", None) != path:
+        try:
+            conn.close()
+        except Exception:
+            pass
+        conn = None
+    if conn is None:
+        conn = sqlite3.connect(DB_PATH)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA busy_timeout=5000")
+        conn.execute("PRAGMA cache_size=-8000")
+        conn.execute("PRAGMA temp_store=MEMORY")
+        _db_local.conn = conn
+        _db_local.path = path
+        _db_local.depth = 0
+    return conn
+
+
 @contextmanager
 def db():
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
+    conn = _db_conn()
+    _db_local.depth = getattr(_db_local, "depth", 0) + 1
     try:
         yield conn
+    except BaseException:
+        _db_local.depth -= 1
+        if _db_local.depth == 0 and conn.in_transaction:
+            conn.rollback()
+        raise
+    _db_local.depth -= 1
+    if _db_local.depth == 0 and conn.in_transaction:
         conn.commit()
-    finally:
-        conn.close()
+
+
+# Bounded TTL memo for the *_cached DB-row readers (2026-12-24):
+# they were re-opening SQLite per fund per estimate round (~14% of
+# sampled wall time). 60s TTL, FIFO-capped, keyed by DB path so
+# tests swapping DB_PATH never see another DB's rows; writers
+# invalidate their kind explicitly (see _memo_invalidate calls).
+_ROW_MEMO_TTL = 60.0
+_ROW_MEMO_CAP = 4096
+_row_memo: dict = {}
+_row_memo_lock = threading.Lock()
+_MISS = object()
+
+
+def _memo_get(kind, code):
+    key = (str(DB_PATH), kind, code)
+    with _row_memo_lock:
+        hit = _row_memo.get(key)
+        if hit is not None and time.time() - hit[1] < _ROW_MEMO_TTL:
+            return hit[0]
+        if hit is not None:
+            _row_memo.pop(key, None)
+    return _MISS
+
+
+def _memo_put(kind, code, value):
+    key = (str(DB_PATH), kind, code)
+    with _row_memo_lock:
+        _row_memo.pop(key, None)
+        _row_memo[key] = (value, time.time())
+        while len(_row_memo) > _ROW_MEMO_CAP:
+            _row_memo.pop(next(iter(_row_memo)), None)
+    return value
+
+
+def _memo_invalidate(kind, code):
+    with _row_memo_lock:
+        _row_memo.pop((str(DB_PATH), kind, code), None)
+
+
+def _trim_cache(cache: dict, cap: int):
+    """FIFO-trim a plain dict cache to cap entries (insertion order)."""
+    while len(cache) > cap:
+        cache.pop(next(iter(cache)), None)
+
+
+def _cache_put(cache: dict, key, value, cap: int):
+    cache.pop(key, None)
+    cache[key] = value
+    _trim_cache(cache, cap)
 
 
 def now_iso():
@@ -2847,6 +2938,7 @@ async def fetch_fund_type(code: str) -> Optional[str]:
                     "ON CONFLICT(fund_code) DO UPDATE SET ftype=excluded.ftype, fetched_at=excluded.fetched_at",
                     (code, ftype, time.time()))
             _ftype_memo[code] = (ftype, time.time())
+            _memo_invalidate("ftype", code)
             return ftype
     except Exception:
         pass
@@ -3433,6 +3525,7 @@ async def fetch_holdings(code: str) -> dict:
         payload = {"holdings": json.loads(row["holdings_json"]), "report_label": row["report_label"],
                    "report_date": row["report_date"], "source": _holding_row_source(row), "stale": False}
         _holdings_memo[code] = (payload, time.time())
+        _memo_invalidate("holdings", code)
         return payload
     try:
         resp = await upstream_get(
@@ -3450,6 +3543,7 @@ async def fetch_holdings(code: str) -> dict:
             )
         payload = {**parsed, "stale": False, "source": "jjcc"}
         _holdings_memo[code] = (payload, time.time())
+        _memo_invalidate("holdings", code)
         return payload
     except Exception:
         # Eastmoney jjcc failed/empty -> fuyao fallback (v1.4.7). Only a
@@ -3836,6 +3930,7 @@ def _cache_holdings(code: str, parsed: dict, source: str, old_row=None) -> bool:
             "ON CONFLICT(fund_code) DO UPDATE SET holdings_json=excluded.holdings_json, report_label=excluded.report_label, report_date=excluded.report_date, source=excluded.source, fetched_at=excluded.fetched_at",
             (code, json.dumps(parsed["holdings"], ensure_ascii=False), parsed["report_label"], parsed["report_date"], source, time.time()),
         )
+    _memo_invalidate("holdings", code)
     return True
 
 
@@ -4314,6 +4409,16 @@ def us_quote_with_ext(fields: list, now_et: Optional[datetime] = None) -> dict:
 
 
 _quote_cache: dict = {"at": 0.0, "quotes": {}}
+_QUOTE_CACHE_CAP = 5000
+
+
+def _bounded_quotes(cached: dict, quotes: dict) -> dict:
+    """Merge fresh quotes, FIFO-capped (was merge-forever: every
+    symbol ever quoted stayed resident). Fresh symbols move to the
+    newest end so eviction drops the stalest first."""
+    merged = {**cached, **quotes}
+    _trim_cache(merged, _QUOTE_CACHE_CAP)
+    return merged
 _quote_refresh_lock = asyncio.Lock()
 _quote_refresh_task: Optional[asyncio.Task] = None
 
@@ -4671,7 +4776,7 @@ async def _refresh_quotes(symbols: list[str]) -> dict:
             if missing_jpkr:
                 quotes.update(await _fetch_yahoo_em_quotes(missing_jpkr))
     if not sina_syms:
-        _quote_cache.update(at=now, quotes={**cached, **quotes})
+        _quote_cache.update(at=now, quotes=_bounded_quotes(cached, quotes))
         return {s: _quote_cache["quotes"][s] for s in symbols if s in _quote_cache["quotes"]}
     sina_failed = False
     # Chunked (SINA_QUOTE_CHUNK): a single ~900-symbol URL gets
@@ -4789,7 +4894,7 @@ async def _refresh_quotes(symbols: list[str]) -> dict:
         except Exception:
             pass
     if quotes or not sina_failed:
-        _quote_cache.update(at=now, quotes={**cached, **quotes})
+        _quote_cache.update(at=now, quotes=_bounded_quotes(cached, quotes))
     return {s: _quote_cache["quotes"][s] for s in symbols if s in _quote_cache["quotes"]}
 
 
@@ -5856,6 +5961,7 @@ async def resolve_fund_index(fund_code: str) -> Optional[dict]:
             "ON CONFLICT(fund_code) DO UPDATE SET index_name=excluded.index_name, "
             "secid=excluded.secid, fetched_at=excluded.fetched_at",
             (fund_code, index_name, secid, time.time()))
+    _memo_invalidate("fund_index", fund_code)
     if secid:
         return {"index_name": index_name, "secid": secid}
     return {"index_name": index_name, "secid": None} if index_name else None
@@ -6333,6 +6439,7 @@ def _ols_bond_beta(pairs: list):
 
 
 def _bond_beta_row(code: str) -> Optional[dict]:
+    # Not memoized: beta freshness checks must see a just-stored row.
     try:
         with db() as conn:
             row = conn.execute(
@@ -6454,6 +6561,9 @@ def _parse_jbgk_benchmark(text: str) -> dict:
 
 def _fund_benchmark_cached(code: str) -> Optional[dict]:
     """fund_benchmark row dict or None (DB only, never upstream)."""
+    hit = _memo_get("benchmark", code)
+    if hit is not _MISS:
+        return hit
     try:
         with db() as conn:
             row = conn.execute(
@@ -6461,7 +6571,7 @@ def _fund_benchmark_cached(code: str) -> Optional[dict]:
                 (code,)).fetchone()
     except Exception:
         return None
-    return dict(row) if row else None
+    return _memo_put("benchmark", code, dict(row) if row else None)
 
 
 async def _refresh_fund_benchmark(code: str):
@@ -6487,6 +6597,7 @@ async def _refresh_fund_benchmark(code: str):
                     (code, parsed["benchmark"], parsed["fund_name"],
                      time.time()))
             _benchmark_fail_at.pop(code, None)
+            _memo_invalidate("benchmark", code)
         else:
             _benchmark_fail_at[code] = time.time()
     except Exception:
@@ -6529,12 +6640,16 @@ def _ensure_fund_benchmark(code: str) -> Optional[dict]:
 def _holdings_cached(code: str) -> list:
     """Disclosed holdings from holdings_cache only (any age, no
     upstream) -- the selection signal must never block an estimate."""
+    hit = _memo_get("holdings", code)
+    if hit is not _MISS:
+        return hit
     try:
         with db() as conn:
             row = conn.execute(
                 "SELECT holdings_json FROM holdings_cache "
                 "WHERE fund_code=?", (code,)).fetchone()
-        return json.loads(row["holdings_json"]) if row else []
+        return _memo_put("holdings", code,
+                         json.loads(row["holdings_json"]) if row else [])
     except Exception:
         return []
 
@@ -6552,6 +6667,9 @@ def _bond_context(code: str, fund_name: str = ""):
 
 def _ftype_cached(code: str) -> str:
     """FTYPE from fund_type_cache only (any age; '' when unknown)."""
+    hit = _memo_get("ftype", code)
+    if hit is not _MISS:
+        return hit
     try:
         with db() as conn:
             row = conn.execute(
@@ -6559,11 +6677,13 @@ def _ftype_cached(code: str) -> str:
                 (code,)).fetchone()
     except Exception:
         return ""
-    return (row["ftype"] if row else "") or ""
+    return _memo_put("ftype", code, (row["ftype"] if row else "") or "")
 
 
 def _fund_name_cached(code: str) -> str:
-    """A watchlist name for the fund (any user), '' when none."""
+    """A watchlist name for the fund (any user), '' when none.
+    Not memoized: a just-added watchlist name must feed bond
+    selection immediately."""
     try:
         with db() as conn:
             row = conn.execute(
@@ -6776,7 +6896,7 @@ async def _warm_holdings_inputs(tracked: list) -> list:
             except Exception:
                 mmap = None
             if mmap is not None:
-                _market_map_cache[code] = (mmap, row["fetched_at"])
+                _cache_put(_market_map_cache, code, (mmap, row["fetched_at"]), 1024)
                 if now - row["fetched_at"] >= HOLDINGS_TTL:
                     fill.append(code)
         out.append([r, hold, mmap])
@@ -7617,6 +7737,47 @@ async def _jittered(coro):
     return await coro
 
 
+_last_trends_prune_at = 0.0
+
+
+def _maybe_prune_trends_cache():
+    """Hourly gate for _prune_trends_cache (2026-12-24): it ran on
+    every 60s rotation tick and, without a date index, full-scanned
+    the 200MB table each time (~1.9s blocking the event loop).
+    The date index (idx_stock_trends_cache_date) plus hourly
+    cadence makes it negligible; also trims unbounded in-memory
+    caches on the same cadence."""
+    global _last_trends_prune_at
+    now = time.time()
+    if now - _last_trends_prune_at < 3600:
+        return None
+    _last_trends_prune_at = now
+    _prune_memory_caches()
+    return _prune_trends_cache()
+
+
+def _prune_memory_caches():
+    """Cap/TTL-trim in-memory caches that only ever grew
+    (2026-12-24 memory hotspot: RSS 100MB fresh -> 232MB after
+    19.5h on a 1GB box). Caps are far above the live working set
+    (~780 rotation secids, ~318 tracked funds, 101 users)."""
+    now = time.time()
+    for cache, cap in ((_est_cache, 256), (_series_cache, 256),
+                       (_market_map_cache, 1024),
+                       (_bk_today_cache, 1024), (_bk_last_cache, 1024),
+                       (_ftype_memo, 4096), (_holdings_memo, 1024)):
+        try:
+            _trim_cache(cache, cap)
+        except Exception:
+            pass
+    for cache in (_est_cache, _series_cache):
+        for k in [k for k, v in list(cache.items())
+                  if now - v[0] > 3600]:
+            cache.pop(k, None)
+    quotes = _quote_cache.get("quotes") or {}
+    _trim_cache(quotes, 5000)
+
+
 def _prune_trends_cache():
     """Drop minute-trends rows older than 30 days (v1.4.9+): curves only
     ever read today, beta uses daily klines, so older rows are dead
@@ -7686,6 +7847,9 @@ def _fund_index_cached(code: str) -> Optional[dict]:
     the quote warm / recorder must not turn a cache miss into an F10
     fetch; /api/estimates and the series compute resolve and cache it
     through resolve_fund_index as before."""
+    hit = _memo_get("fund_index", code)
+    if hit is not _MISS:
+        return hit
     try:
         with db() as conn:
             row = conn.execute(
@@ -7694,8 +7858,10 @@ def _fund_index_cached(code: str) -> Optional[dict]:
     except Exception:
         return None
     if row and row["secid"]:
-        return {"index_name": row["index_name"], "secid": row["secid"]}
-    return None
+        return _memo_put("fund_index", code,
+                         {"index_name": row["index_name"],
+                          "secid": row["secid"]})
+    return _memo_put("fund_index", code, None)
 
 
 def _merge_own_points(base_pts: list, own_pts: list,
@@ -8049,7 +8215,7 @@ async def _trends_warm_once(now: Optional[datetime] = None):
     and the per-minute own points fill each fund's tail between
     rotation turns, so no page open waits on a trends fetch."""
     global _trends_rotation_cursor
-    _prune_trends_cache()
+    _maybe_prune_trends_cache()
     now_cn = now or datetime.now(CN_TZ)
     if not _in_trading_window(now_cn):
         # Outside any session (weekend/holiday/night gap): minute
@@ -8952,7 +9118,7 @@ async def _refresh_estimates(uid):
     try:
         payload = await _compute_estimates(uid)
         if _est_gen.get(uid, 0) == gen:  # not superseded by a mutation
-            _est_cache[uid] = (time.time(), payload)
+            _cache_put(_est_cache, uid, (time.time(), payload), 256)
     except Exception as e:
         print(f"[estimates] background refresh failed for uid {uid}: {e!r}")
     finally:
@@ -10257,7 +10423,7 @@ async def estimates(session: Optional[str] = Cookie(default=None)):
     gen = _est_gen.get(uid, 0)
     payload = await _singleflight(f"est:{uid}", lambda: _compute_estimates(uid))
     if _est_gen.get(uid, 0) == gen:
-        _est_cache[uid] = (time.time(), payload)
+        _cache_put(_est_cache, uid, (time.time(), payload), 256)
     return {**payload, "data_flow_ok": _data_flow_ok(), "_stale_cache": False,
             "stale": False, "age_s": 0}
 
@@ -10872,7 +11038,7 @@ async def _refresh_series(uid):
                     if pts is None and old[1].get(code):
                         series[code] = old[1][code]
             series = {c: (v if v is not None else []) for c, v in series.items()}
-            _series_cache[uid] = (time.time(), series)
+            _cache_put(_series_cache, uid, (time.time(), series), 256)
     except Exception as e:
         print(f"[history] background refresh failed for uid {uid}: {e!r}")
     finally:
@@ -11172,7 +11338,7 @@ async def fetch_stock_market_map(code: str, refresh: bool = False):
         row = _market_map_db_row(code)
         if row:
             stale, fetched_at = row
-            _market_map_cache[code] = (stale, fetched_at)
+            _cache_put(_market_map_cache, code, (stale, fetched_at), 1024)
             if time.time() - fetched_at < HOLDINGS_TTL and not refresh:
                 return stale
     if stale is not None and not refresh:
@@ -11181,7 +11347,7 @@ async def fetch_stock_market_map(code: str, refresh: bool = False):
     for _ in range(2):
         try:
             mmap = parse_stock_market_map(await fetch_pingzhong_text(code))
-            _market_map_cache[code] = (mmap, time.time())
+            _cache_put(_market_map_cache, code, (mmap, time.time()), 1024)
             _market_map_db_put(code, mmap)
             return mmap
         except Exception:
@@ -12484,6 +12650,7 @@ def _ols_beta(pairs: list):
 
 
 def _beta_row(code: str) -> Optional[dict]:
+    # Not memoized: backfill compares old/new rows around a recompute.
     with db() as conn:
         row = conn.execute(
             "SELECT * FROM fund_beta WHERE fund_code=?", (code,)).fetchone()
@@ -12597,6 +12764,7 @@ async def _compute_bond_beta(code: str, ftype: str, store_stock) -> dict:
                 "updated_at=excluded.updated_at",
                 (code, alpha, beta, n, mae_raw, mae_cal, proxy_code,
                  row["updated_at"]))
+        _memo_invalidate("bond_beta", code)
         return row
 
     cached = _fund_benchmark_cached(code)
@@ -12659,6 +12827,7 @@ async def compute_fund_beta(code: str) -> Optional[dict]:
                 "mae_raw=excluded.mae_raw, mae_cal=excluded.mae_cal, "
                 "updated_at=excluded.updated_at",
                 (code, alpha, beta, n, mae_raw, mae_cal, row["updated_at"]))
+        _memo_invalidate("beta", code)
         return row
 
     if _is_mrf_code(code):
@@ -12941,6 +13110,7 @@ async def _beta_backfill_one(code: str, sem: asyncio.Semaphore) -> bool:
                         (old.get("alpha"), old.get("beta"), old.get("n"),
                          old.get("mae_raw"), old.get("mae_cal"),
                          time.time() if structural else 0, code))
+                _memo_invalidate("beta", code)
                 if structural:
                     _beta_fail_at.pop(code, None)
                     print(f"[beta-backfill] {code} holdings structurally "
@@ -13823,6 +13993,9 @@ def admin_data_sources(session: Optional[str] = Cookie(default=None)):
             "sources": items, "groups": groups}
 
 
+_admin_stats_cache: dict = {}
+
+
 @app.get("/api/admin/system-status")
 def admin_system_status(session: Optional[str] = Cookie(default=None)):
     """Full system visibility for the admin 系统状态 page (v1.4.3):
@@ -13831,47 +14004,70 @@ def admin_system_status(session: Optional[str] = Cookie(default=None)):
     require_admin(session)
     now = time.time()
     today_cn = datetime.now(CN_TZ).strftime("%Y-%m-%d")
-    with db() as conn:
-        def one(sql, args=()):
-            r = conn.execute(sql, args).fetchone()
-            return r[0] if r and r[0] is not None else 0
+    # DB count stats cached 60s (2026-12-24: a dozen COUNT scans,
+    # incl. two full stock_daily_cache scans, ~5s per page open).
+    # Boards/errors/workers below stay live; prewarm counts too.
+    cached_stats = _admin_stats_cache.get("stats")
+    if (cached_stats is not None
+            and _admin_stats_cache.get("db") == str(DB_PATH)
+            and now - _admin_stats_cache.get("at", 0) < 60):
+        stats = dict(cached_stats)
+        stats["prewarm"] = _prewarm_counts()
+        with db() as conn:
+            board_rows = conn.execute(
+                "SELECT key, fetched_at FROM rank_cache ORDER BY key").fetchall()
+            err_groups = conn.execute(
+                "SELECT source, COUNT(*) AS n, MAX(ts) AS last_ts "
+                "FROM system_errors WHERE ts>=? GROUP BY source "
+                "ORDER BY n DESC, last_ts DESC", (now - 86400,)).fetchall()
+            err_latest = conn.execute(
+                "SELECT ts, source, message FROM system_errors WHERE ts>=? "
+                "ORDER BY ts DESC LIMIT 50", (now - 86400,)).fetchall()
+    else:
+        with db() as conn:
+          def one(sql, args=()):
+              r = conn.execute(sql, args).fetchone()
+              return r[0] if r and r[0] is not None else 0
 
-        stats = {
-            "users": one("SELECT COUNT(*) FROM users"),
-            "watchlist_funds": one(
-                "SELECT COUNT(DISTINCT fund_code) FROM user_funds"),
-            "watchlist_rows": one("SELECT COUNT(*) FROM user_funds"),
-            "holdings_cached": one("SELECT COUNT(*) FROM holdings_cache"),
-            "nav_cached": one("SELECT COUNT(*) FROM nav_cache"),
-            "beta_ok": one("SELECT COUNT(*) FROM fund_beta WHERE n>0"),
-            "beta_skip": one("SELECT COUNT(*) FROM fund_beta WHERE n=0"),
-            "bond_beta_ok": one(
-                "SELECT COUNT(*) FROM fund_bond_beta WHERE n>0"),
-            "beta_last_at": _iso(one(
-                "SELECT MAX(updated_at) FROM fund_beta")),
-            "stock_position_cached": one(
-                "SELECT COUNT(*) FROM fund_stock_position"),
-            "fund_type_cached": one("SELECT COUNT(*) FROM fund_type_cache"),
-            "daily_stocks": one(
-                "SELECT COUNT(DISTINCT secid) FROM stock_daily_cache"),
-            "daily_rows": one("SELECT COUNT(*) FROM stock_daily_cache"),
-            "trends_rows": one("SELECT COUNT(*) FROM stock_trends_cache"),
-            "trends_today": one(
-                "SELECT COUNT(*) FROM stock_trends_cache WHERE date=?",
-                (today_cn,)),
-            "industry_cached": one(
-                "SELECT COUNT(*) FROM stock_industry WHERE industry IS NOT NULL"),
-            "prewarm": _prewarm_counts(),
-        }
-        board_rows = conn.execute(
-            "SELECT key, fetched_at FROM rank_cache ORDER BY key").fetchall()
-        err_groups = conn.execute(
-            "SELECT source, COUNT(*) AS n, MAX(ts) AS last_ts "
-            "FROM system_errors WHERE ts>=? GROUP BY source "
-            "ORDER BY n DESC, last_ts DESC", (now - 86400,)).fetchall()
-        err_latest = conn.execute(
-            "SELECT ts, source, message FROM system_errors WHERE ts>=? "
-            "ORDER BY ts DESC LIMIT 50", (now - 86400,)).fetchall()
+          stats = {
+              "users": one("SELECT COUNT(*) FROM users"),
+              "watchlist_funds": one(
+                  "SELECT COUNT(DISTINCT fund_code) FROM user_funds"),
+              "watchlist_rows": one("SELECT COUNT(*) FROM user_funds"),
+              "holdings_cached": one("SELECT COUNT(*) FROM holdings_cache"),
+              "nav_cached": one("SELECT COUNT(*) FROM nav_cache"),
+              "beta_ok": one("SELECT COUNT(*) FROM fund_beta WHERE n>0"),
+              "beta_skip": one("SELECT COUNT(*) FROM fund_beta WHERE n=0"),
+              "bond_beta_ok": one(
+                  "SELECT COUNT(*) FROM fund_bond_beta WHERE n>0"),
+              "beta_last_at": _iso(one(
+                  "SELECT MAX(updated_at) FROM fund_beta")),
+              "stock_position_cached": one(
+                  "SELECT COUNT(*) FROM fund_stock_position"),
+              "fund_type_cached": one("SELECT COUNT(*) FROM fund_type_cache"),
+              "daily_stocks": one(
+                  "SELECT COUNT(DISTINCT secid) FROM stock_daily_cache"),
+              "daily_rows": one("SELECT COUNT(*) FROM stock_daily_cache"),
+              "trends_rows": one("SELECT COUNT(*) FROM stock_trends_cache"),
+              "trends_today": one(
+                  "SELECT COUNT(*) FROM stock_trends_cache WHERE date=?",
+                  (today_cn,)),
+              "industry_cached": one(
+                  "SELECT COUNT(*) FROM stock_industry WHERE industry IS NOT NULL"),
+              "prewarm": _prewarm_counts(),
+          }
+          board_rows = conn.execute(
+              "SELECT key, fetched_at FROM rank_cache ORDER BY key").fetchall()
+          err_groups = conn.execute(
+              "SELECT source, COUNT(*) AS n, MAX(ts) AS last_ts "
+              "FROM system_errors WHERE ts>=? GROUP BY source "
+              "ORDER BY n DESC, last_ts DESC", (now - 86400,)).fetchall()
+          err_latest = conn.execute(
+              "SELECT ts, source, message FROM system_errors WHERE ts>=? "
+              "ORDER BY ts DESC LIMIT 50", (now - 86400,)).fetchall()
+        _admin_stats_cache.update(at=now, db=str(DB_PATH),
+                                  stats={k: v for k, v in stats.items()
+                                         if k != "prewarm"})
 
     # Boards: every cached board + the hourly-warmed ones (incl.
     # 资金流三榜) even when not yet computed.
@@ -15087,7 +15283,7 @@ async def _fetch_bk_last_rows(bk: str) -> list:
     except Exception:
         last_rows = []
     if last_rows:
-        _bk_last_cache[bk] = (today_cn, last_rows)
+        _cache_put(_bk_last_cache, bk, (today_cn, last_rows), 1024)
         return last_rows
     return hit[1] if hit else []  # 当日拉取失败用昨日缓存日线兜底
 
@@ -15121,7 +15317,7 @@ async def _fetch_bk_index(bk: str):
             today = _parse_bk_today(resp.text, bk)
         except Exception:
             today = None
-        _bk_today_cache[bk] = (now, today)
+        _cache_put(_bk_today_cache, bk, (now, today), 1024)
         return today
 
     today, last_rows = await asyncio.gather(
