@@ -442,6 +442,17 @@ pub fn run_once(store: &Store, now: i64) -> Result<Value, String> {
     if !store.writer.enabled() {
         return Err(SHADOW_WRITE_GATE.to_string());
     }
+    // Peak gate: never overlap beta daily/backfill; reclaim freed
+    // collection buffers on the way out (success or failure).
+    let peak = store.bg.peak_gate.lock().unwrap();
+    let result = run_once_locked(store, now, imported);
+    drop(peak);
+    crate::workers::reclaim_memory();
+    result
+}
+
+fn run_once_locked(store: &Store, now: i64, imported: usize)
+    -> Result<Value, String> {
     let state = Mutex::new(load_forum_maps(store));
     let cached_value = crate::baro_fetch::restore_forum_cache(
         &load_source_cache_raw(store), now);

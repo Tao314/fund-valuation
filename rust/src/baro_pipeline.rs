@@ -2603,10 +2603,21 @@ fn collect_platform_batch(
     (local_results, local_failures)
 }
 
-/// pipeline.build_snapshot: four platforms in parallel, each with
-/// its own low concurrency cap (eastmoney 10 / sina 5 / ths 3 /
-/// taoguba 6); 45-minute resume, 72-hour stale fill, and the
-/// at-least-3-fresh-platforms gate are Python's exact rules.
+/// Per-platform fetch concurrency. Platforms run serially (like
+/// Python), so peak concurrent fetches = max cap = 4, down from
+/// 10+5+3+6=24 parallel; caps stay under each platform's upstream
+/// budget and keep post-close collection well within the evening.
+pub const PLATFORM_WORKERS: [(&str, usize); 4] = [
+    ("eastmoney", 4),
+    ("sina", 3),
+    ("ths", 2),
+    ("taoguba", 3),
+];
+
+/// pipeline.build_snapshot: four platforms serially, each with a
+/// low concurrency cap (PLATFORM_WORKERS); 45-minute resume,
+/// 72-hour stale fill, and the at-least-3-fresh-platforms gate are
+/// Python's exact rules.
 /// `fetch` is fetchers.fetch_source; the persist callbacks are
 /// store's cache/mapping writers (mappings state lives with the
 /// fetch closure, hence no argument).
@@ -2636,12 +2647,7 @@ pub fn build_snapshot(
     if completed > 0 {
         eprintln!("已续用本轮刚完成的 {completed} 个来源，只补读取其余来源。");
     }
-    let batches: Vec<(&str, usize, Vec<Value>)> = [
-        ("eastmoney", 10usize),
-        ("sina", 5),
-        ("ths", 3),
-        ("taoguba", 6),
-    ]
+    let batches: Vec<(&str, usize, Vec<Value>)> = PLATFORM_WORKERS
     .iter()
     .map(|(platform, workers)| {
         let batch: Vec<Value> = input
@@ -2657,53 +2663,42 @@ pub fn build_snapshot(
     .collect();
 
     let mut failures: Vec<String> = Vec::new();
-    // 四个站点互不依赖：各站仍遵守自己的低并发上限，但不再串行等待。
-    let (platform_tx, platform_rx) =
-        mpsc::channel::<(&str, usize, BTreeMap<String, Value>, Vec<String>)>();
-    std::thread::scope(|scope| {
-        for (platform, workers, batch) in &batches {
-            let platform_tx = platform_tx.clone();
-            let cached = &input.cached;
-            scope.spawn(move || {
-                let (local_results, local_failures) = collect_platform_batch(
-                    platform,
-                    *workers,
-                    batch,
-                    cached,
-                    now,
-                    fetch,
-                    persist_mappings,
-                );
-                let _ = platform_tx.send((*platform, batch.len(), local_results, local_failures));
-            });
+    // 平台串行采集（同 Python）：峰值并发 = 单平台上限，避免四站
+    // 大 JSON 缓冲同时堆叠。收盘后任务，慢几分钟可接受。
+    for (platform, workers, batch) in &batches {
+        let (local_results, local_failures) = collect_platform_batch(
+            platform,
+            *workers,
+            batch,
+            &input.cached,
+            now,
+            fetch,
+            persist_mappings,
+        );
+        fresh_results.extend(local_results);
+        failures.extend(local_failures);
+        completed += batch.len();
+        // 每个平台结束即落盘；某站临时变慢或进程中断时，其余完成项可续用。
+        let mut partial_cache: BTreeMap<String, Value> = input
+            .cached
+            .iter()
+            .filter(|(_, value)| cache_is_usable(value, now))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        partial_cache.extend(fresh_results.clone());
+        if let Some(persist) = persist_cache {
+            persist(serialize_forum_cache(&partial_cache));
         }
-        drop(platform_tx);
-        for (platform, batch_len, local_results, local_failures) in platform_rx {
-            fresh_results.extend(local_results);
-            failures.extend(local_failures);
-            completed += batch_len;
-            // 每个平台结束即落盘；某站临时变慢或进程中断时，其余完成项可续用。
-            let mut partial_cache: BTreeMap<String, Value> = input
-                .cached
-                .iter()
-                .filter(|(_, value)| cache_is_usable(value, now))
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect();
-            partial_cache.extend(fresh_results.clone());
-            if let Some(persist) = persist_cache {
-                persist(serialize_forum_cache(&partial_cache));
-            }
-            if let Some(persist) = persist_mappings {
-                persist();
-            }
-            eprintln!(
-                "{}批次完成；总进度 {}/{}",
-                platform_name(platform),
-                completed,
-                total_sources
-            );
+        if let Some(persist) = persist_mappings {
+            persist();
         }
-    });
+        eprintln!(
+            "{}批次完成；总进度 {}/{}",
+            platform_name(platform),
+            completed,
+            total_sources
+        );
+    }
 
     let fresh_platforms: BTreeSet<String> = fresh_results
         .values()

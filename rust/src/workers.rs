@@ -21,8 +21,28 @@ use crate::timeutil::*;
 use crate::{now_epoch, AppState};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 use std::time::Duration;
+
+/// Peak-memory jobs (beta daily/backfill, barometer collection) run
+/// one at a time behind `BgState::peak_gate`, like the Python build
+/// where the GIL serialized them; parallel runs stacked large JSON
+/// buffers and peaked ~524MiB on 2026-12-28. Beta computes are
+/// additionally capped globally (daily loop is serial, backfill used
+/// 2 threads, ensure_beta spawned unbounded).
+pub const BETA_MAX_CONCURRENT: usize = 2;
+
+extern "C" {
+    /// mimalloc: aggressively return freed memory to the OS.
+    fn mi_collect(force: bool);
+}
+
+/// Force-return freed peak-task memory to the OS. With mimalloc as
+/// the global allocator glibc malloc_trim is a no-op, so call
+/// mimalloc's own collect/purge after peak jobs finish.
+pub fn reclaim_memory() {
+    unsafe { mi_collect(true) }
+}
 
 pub const TRENDS_ROTATION_SLICES: usize = 15;
 pub const TRENDS_ROTATION_TICK: i64 = 60;
@@ -62,6 +82,23 @@ pub struct BgState {
     pub etf_sp_refreshing: Mutex<bool>,
     pub fundcode_cache: Mutex<(f64, Vec<(String,String,String,String)>)>,
     pub beta_last_daily: Mutex<Option<String>>,
+    /// Serializes peak-memory jobs: beta daily, beta backfill batch,
+    /// barometer collection. Holders must not nest.
+    pub peak_gate: Mutex<()>,
+    beta_slots: (Mutex<usize>, Condvar),
+}
+
+/// RAII beta-compute slot; dropping releases one of
+/// BETA_MAX_CONCURRENT concurrent computes.
+pub struct BetaSlot<'a> {
+    bg: &'a BgState,
+}
+impl Drop for BetaSlot<'_> {
+    fn drop(&mut self) {
+        let (lock, cvar) = &self.bg.beta_slots;
+        *lock.lock().unwrap() -= 1;
+        cvar.notify_one();
+    }
 }
 impl BgState {
     pub fn new(enabled: bool) -> Self {
@@ -92,7 +129,19 @@ impl BgState {
             etf_sp_refreshing: Mutex::new(false),
             fundcode_cache: Mutex::new((0.0, Vec::new())),
             beta_last_daily: Mutex::new(None),
+            peak_gate: Mutex::new(()),
+            beta_slots: (Mutex::new(0), Condvar::new()),
         }
+    }
+    /// Block until a beta-compute slot is free.
+    pub fn acquire_beta_slot(&self) -> BetaSlot<'_> {
+        let (lock, cvar) = &self.beta_slots;
+        let mut used = lock.lock().unwrap();
+        while *used >= BETA_MAX_CONCURRENT {
+            used = cvar.wait(used).unwrap();
+        }
+        *used += 1;
+        BetaSlot { bg: self }
     }
     pub fn from_env() -> Self {
         Self::new(std::env::var("FUND_BG_ENABLE")
@@ -1351,6 +1400,34 @@ mod tests {
     fn epoch_cn(y: i64, mo: u32, d: u32, h: u32, mi: u32) -> i64 {
         epoch_at(DateTime { date: Date { y, m: mo, d },
                             hour: h, min: mi, sec: 0 }, 8)
+    }
+
+    #[test]
+    fn beta_slot_cap_and_peak_gate() {
+        let bg = Arc::new(BgState::new(true));
+        let s1 = bg.acquire_beta_slot();
+        let s2 = bg.acquire_beta_slot();
+        // third acquire blocks until a slot frees
+        let bg2 = bg.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let h = std::thread::spawn(move || {
+            let _s = bg2.acquire_beta_slot();
+            tx.send(()).unwrap();
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+        drop(s1);
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        h.join().unwrap();
+        drop(s2);
+        // peak gate is exclusive
+        let g = bg.peak_gate.lock().unwrap();
+        assert!(bg.peak_gate.try_lock().is_err());
+        drop(g);
+        assert!(bg.peak_gate.try_lock().is_ok());
+        // barometer platforms serial: peak fetch concurrency = max cap
+        let max = crate::baro_pipeline::PLATFORM_WORKERS.iter()
+            .map(|(_, w)| *w).max().unwrap();
+        assert!(max <= 4, "peak barometer concurrency {max} > 4");
     }
 
     #[test]

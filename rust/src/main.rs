@@ -49,6 +49,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 pub(crate) const APP_VERSION: &str = "v3.6.0";
 const SECTOR_FLOW_TTL: i64 = 60;
 const STOCK_FLOW_TTL: i64 = 300;

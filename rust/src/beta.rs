@@ -675,6 +675,9 @@ fn compute_beta_guarded(store: &Store, code: &str, now: i64) -> bool {
         let mut running = store.bg.beta_running.lock().unwrap();
         if !running.insert(code.to_string()) { return false; }
     }
+    // Global beta-compute cap (daily serial + backfill 2 + ensure
+    // spawns all share BETA_MAX_CONCURRENT slots).
+    let _slot = store.bg.acquire_beta_slot();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         compute_fund_beta(store, code, now);
     }));
@@ -724,7 +727,13 @@ pub fn ensure_beta(store: &Store, code: &str, now: i64) {
         .map(|t| now as f64 - t < 600.0).unwrap_or(false) {
         return;
     }
-    if store.bg.beta_running.lock().unwrap().contains(code) { return; }
+    {
+        let running = store.bg.beta_running.lock().unwrap();
+        if running.contains(code) { return; }
+        // Don't queue unbounded threads behind the compute cap;
+        // estimates warm re-triggers stale codes later.
+        if running.len() >= 8 { return; }
+    }
     let store = store.clone();
     let code = code.to_string();
     std::thread::spawn(move || {
@@ -733,7 +742,10 @@ pub fn ensure_beta(store: &Store, code: &str, now: i64) {
 }
 
 /// Daily 15:35 recalibration body (watchlist union holdings).
+/// Serial per fund; holds the peak gate so the 16:30 barometer
+/// collection cannot overlap it, then returns freed memory.
 pub fn beta_daily_once(store: &Store, now: i64) -> Value {
+    let _peak = store.bg.peak_gate.lock().unwrap();
     let codes: Vec<String> = store.query_map(
         "SELECT fund_code FROM user_funds UNION \
          SELECT fund_code FROM user_holdings", &[],
@@ -744,6 +756,8 @@ pub fn beta_daily_once(store: &Store, now: i64) -> Value {
     }
     store.bg.wstat("beta", Some(now as f64),
         Some(format!("daily recalibration for {} funds", codes.len())), None);
+    drop(_peak);
+    crate::workers::reclaim_memory();
     json!({"codes": codes.len(), "computed": done})
 }
 
@@ -798,6 +812,7 @@ pub fn beta_backfill_one(store: &Store, code: &str, now: i64) -> bool {
         let mut running = store.bg.beta_running.lock().unwrap();
         if !running.insert(code.to_string()) { return false; }
     }
+    let _slot = store.bg.acquire_beta_slot();
     let old = beta_stored(store, "fund_beta", code);
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         compute_fund_beta(store, code, now);
@@ -851,8 +866,15 @@ pub fn beta_backfill_one(store: &Store, code: &str, now: i64) -> bool {
     store.bg.beta_running.lock().unwrap().remove(code);
     ok
 }
-/// _beta_backfill_once: batch <=60, concurrency 2.
+/// _beta_backfill_once: batch <=60, concurrency 2. Defers while a
+/// peak job (beta daily / barometer) holds the gate instead of
+/// stacking buffers on top of it; the loop retries in 300s.
 pub fn beta_backfill_once(store: &Store, limit: usize, now: i64) -> Value {
+    let Ok(_peak) = store.bg.peak_gate.try_lock() else {
+        let (_, remaining) = beta_expired_codes(store, 0, now);
+        return json!({"processed": 0, "ok": 0, "failed": 0,
+                      "remaining": remaining, "deferred": true});
+    };
     let (codes, remaining) = beta_expired_codes(store, limit, now);
     let mut ok = 0usize;
     if !codes.is_empty() {
@@ -888,6 +910,8 @@ pub fn beta_backfill_once(store: &Store, limit: usize, now: i64) -> Value {
     store.bg.wstat("beta_backfill", Some(now as f64),
         Some(format!("processed={processed} ok={ok} failed={} remaining={remaining_after}",
             processed - ok)), None);
+    drop(_peak);
+    if processed > 0 { crate::workers::reclaim_memory(); }
     stats
 }
 
