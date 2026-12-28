@@ -8,7 +8,7 @@ cargo build --release
 cargo test
 # 影子运行：上游默认关闭（零真实上游调用），只读 DB 缓存计算
 FUND_DB=../fund.db STATIC_DIR=../static PORT=8001 ./target/release/fund-valuation-rs
-# 显式开启真实上游（经 43 源适配层预算/熔断/静默；影子双跑批准后才用）
+# 显式开启真实上游（经 46 源适配层预算/熔断/静默；影子双跑批准后才用）
 FUND_UPSTREAM_ENABLE=1 FUND_DB=../fund.db STATIC_DIR=../static PORT=8001 ./target/release/fund-valuation-rs
 python3 scripts/smoke.py            # 临时 DB 冒烟（上游关闭）
 python3 scripts/smoke_write.py      # 写路径冒烟（临时 DB，含影子关/邮箱验证码）

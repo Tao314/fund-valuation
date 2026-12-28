@@ -724,7 +724,7 @@
           </div>
           <div id="sector-overview-body"><div class="muted ef-empty">加载中…</div></div>
           <div class="err" id="sector-overview-err"></div>
-          <div class="muted ef-note" id="sector-overview-note">口径：基金数为本站已收录持仓基金归属计数（同一基金只计第一主题，前十持仓口径）；涨跌为主题指数涨跌，连涨天数盘中按当日涨跌预估、盘后以日线为准；自选置顶。</div>
+          <div class="muted ef-note" id="sector-overview-note">口径：涨跌为主题基金均值（第一归属基金等权均值，当日已公布净值优先、无净值用自算估值，样本数见每行）；连涨按主题基金历史净值均值序列；基金数为本站已收录持仓基金双归属计数（概念主主题+证监会行业主题，前十持仓口径）；自选置顶。</div>
         </div>
         <div class="card">
           <div class="mk-stats">
@@ -1308,7 +1308,10 @@ function marketStatusText() {
     return "收盘";
   }
   const a = cnStatus(570, 690, 780, 900, CN_HOLIDAYS);   // A股 09:30-11:30, 13:00-15:00
-  const hk = cnStatus(570, 720, 780, 960, HK_HOLIDAYS);  // 港股 09:30-12:00, 13:00-16:00
+  // 港股 09:30-12:00, 13:00-16:00; half days (HK_HALF_DAYS) close
+  // at 12:00 with no afternoon session.
+  const hk = (weekday && HK_HALF_DAYS.has(today) && mins >= 720)
+    ? "收盘" : cnStatus(570, 720, 780, 960, HK_HOLIDAYS);
   // 美股 sessions computed in ET (America/New_York, DST-aware); reuse per-fund session logic
   const usSess = marketSession("us", now);
   const usEarly = usSess === "post" && US_EARLY_CLOSE.has(etDateStr(now));
@@ -1350,11 +1353,12 @@ const ET_DATE_FMT = new Intl.DateTimeFormat("en-CA", {
   timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit"
 });
 function etDateStr(now) { return ET_DATE_FMT.format(now || new Date()); }
-// Trading-holiday calendars (mirror of app.py US_HOLIDAYS / CN_HOLIDAYS).
-// NYSE full closures 2026-2027 (+2025-12-25 lookback); SSE 2026 weekday
-// closures (上证公告〔2025〕45号). HKEX 2026 full closures in
-// HK_HOLIDAYS (hkex.com.hk 2026 calendar) — the header uses it; the
-// per-fund marketSession("hk") below stays weekday-only (out of scope).
+// Trading-holiday calendars (mirror of app.py US_HOLIDAYS / CN_HOLIDAYS
+// / HK_HALF_DAYS). NYSE full closures 2026-2027 (+2025-12-25 lookback);
+// SSE 2026 weekday closures (上证公告〔2025〕45号). HKEX 2026 full
+// closures in HK_HOLIDAYS (hkex.com.hk 2026 calendar, header only);
+// HK half days in HK_HALF_DAYS drive the header, the per-fund
+// marketSession("hk") and the sparkline axis.
 // NYSE early closes 13:00 ET (nyse.com): 2026-11-27, 2026-12-24,
 // 2027-11-26 only — 2027-12-24 is Christmas observed (full closure,
 // already in US_HOLIDAYS) and 2027-07-02 is a full session.
@@ -1370,13 +1374,17 @@ const CN_HOLIDAYS = new Set(["2026-01-01",
   "2026-06-19", "2026-09-25", "2026-10-01", "2026-10-02", "2026-10-05",
   "2026-10-06", "2026-10-07"]);
 // HKEX 2026 full-day closures (hkex.com.hk 2026 calendar). Half days
-// (2026-02-16, 09-25, 12-24, 12-31 — morning session only) are NOT
-// in here: at 10:00 HK is still 盘中 on those days.
+// are NOT in here: at 10:00 HK is still 盘中 on those days.
 const HK_HOLIDAYS = new Set(["2026-01-01",
   "2026-02-17", "2026-02-18", "2026-02-19",
   "2026-04-03", "2026-04-06", "2026-04-07",
   "2026-05-01", "2026-05-25", "2026-06-19", "2026-07-01",
   "2026-10-01", "2026-10-19", "2026-12-25"]);
+// HKEX half-day trading (morning only, close 12:00): Eve of Lunar
+// New Year, Christmas Eve, New Year's Eve (mirror of app.py
+// HK_HALF_DAYS; 2026-09-25 is a CN holiday but a full HK session).
+const HK_HALF_DAYS = new Set(["2026-02-16", "2026-12-24", "2026-12-31",
+  "2027-02-05", "2027-12-24", "2027-12-31"]);
 function marketOfCode(code) {
   const c = String(code || "").trim();
   if (/^\d{6}$/.test(c)) return "a";
@@ -1397,10 +1405,11 @@ function marketSession(market, now) {
     if (mins < 900) return "trading";
     return "closed";
   }
-  if (market === "hk") { // 09:30-12:00, 13:00-16:00
+  if (market === "hk") { // 09:30-12:00, 13:00-16:00 (half days: morning only)
     if (!weekday) return "closed";
     if (mins < 570) return "preopen";
     if (mins < 720) return "trading";
+    if (HK_HALF_DAYS.has(todayStr(now))) return "closed";
     if (mins < 780) return "lunch";
     if (mins < 960) return "trading";
     return "closed";
@@ -1977,10 +1986,10 @@ function renderSectorOverview(d) {
     return;
   }
   meta.textContent = d.as_of ? "截至 " + d.as_of.slice(5) : "";
-  if (d.fund_count_note) $("sector-overview-note").textContent = "口径：" + d.fund_count_note + "；涨跌为主题指数涨跌，连涨天数盘中按当日涨跌预估、盘后以日线为准；自选置顶。";
+  if (d.fund_count_note) $("sector-overview-note").textContent = "口径：" + d.fund_count_note + "；自选置顶。";
   body.innerHTML = items.map(x =>
     `<div class="so-row"><div class="so-main"><span class="so-name">${esc(x.name)}</span>`
-    + `<div class="so-sub">${x.fund_count} 只基金</div></div>`
+    + `<div class="so-sub">${x.fund_count} 只基金${x.sample_count != null && x.sample_count !== x.fund_count ? " · 样本 " + x.sample_count : ""}${x.est_count ? " · 含估值 " + x.est_count : ""}</div></div>`
     + `<div class="so-chg">${x.change_pct != null ? fmtPct(x.change_pct) : '<span class="flat">--</span>'}</div>`
     + `<div class="so-streak">${soStreakHtml(x.streak)}</div>`
     + `<button class="btn-tertiary so-watch${x.watched ? " watched" : ""}" type="button" data-sector-watch="${esc(x.theme_id)}" data-watched="${x.watched ? "1" : ""}">${x.watched ? "已自选" : "加自选"}</button></div>`).join("");
@@ -3289,9 +3298,14 @@ function sparkSegments(f) {
   (f.holdings || []).forEach(h => markets.add(marketOfHolding(h.code)));
   const [y, mo, d] = lastTradingDay().split("-").map(Number);
   const spans = [];
+  const hkHalf = HK_HALF_DAYS.has(lastTradingDay());
   markets.forEach(m => {
     const s = MARKET_SESSIONS[m];
-    if (s) s.segments.forEach(([o, c]) => spans.push([
+    if (!s) return;
+    // HK half day: morning segment only, so the axis ends at the
+    // 12:00 close (mixed A+HK funds keep the A afternoon segment).
+    const segs = (m === "港股" && hkHalf) ? s.segments.slice(0, 1) : s.segments;
+    segs.forEach(([o, c]) => spans.push([
       tzWallEpoch(s.tz, y, mo, d, o[0], o[1]),
       tzWallEpoch(s.tz, y, mo, d, c[0], c[1])]));
   });

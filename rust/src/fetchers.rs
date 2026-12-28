@@ -271,12 +271,113 @@ pub fn parse_nav_lsjz(data: &Value) -> Option<Nav> {
         stale: false,
     })
 }
+/// Danjuan nav history items -> [(date, nav)] newest first.
+/// Tolerates date as "2026-12-25" / "2026/12/25" / epoch-ms number and
+/// nav as string/number under "nav" or "value". Change pct is NOT
+/// taken from the payload; callers self-compute from adjacent navs.
+pub fn parse_danjuan_nav_items(data: &Value) -> Vec<(String, f64)> {
+    let mut rows: Vec<(String, f64)> = Vec::new();
+    let Some(items) = data.get("data").and_then(|d| d.get("items"))
+        .and_then(|v| v.as_array()) else { return rows };
+    for it in items {
+        let date = match it.get("date") {
+            Some(Value::String(s)) => {
+                let s = s.trim().replace('/', "-");
+                if s.len() >= 10 { Some(s[..10].to_string()) } else { None }
+            }
+            Some(Value::Number(n)) => n.as_f64().map(|ms| {
+                let secs = if ms > 1e11 { (ms / 1000.0) as i64 }
+                    else { ms as i64 };
+                cn(secs).date.iso()
+            }),
+            _ => None,
+        };
+        let nav = fnum(it.get("nav")).or_else(|| fnum(it.get("value")));
+        if let (Some(d), Some(n)) = (date, nav) {
+            if n > 0.0 && !rows.iter().any(|(rd, _)| *rd == d) {
+                rows.push((d, n));
+            }
+        }
+    }
+    rows.sort_by(|a, b| b.0.cmp(&a.0));
+    rows
+}
+fn nav_change(cur: f64, base: Option<f64>) -> f64 {
+    match base {
+        Some(b) if b != 0.0 => py_round((cur / b - 1.0) * 100.0, 2),
+        _ => 0.0,
+    }
+}
+pub fn nav_from_danjuan_items(items: &[(String, f64)]) -> Option<Nav> {
+    let (date, dwjz) = items.first()?;
+    let prev = items.get(1);
+    let prev2 = items.get(2);
+    Some(Nav {
+        nav_date: Some(date.clone()), dwjz: Some(*dwjz),
+        jzzzl: Some(nav_change(*dwjz, prev.map(|p| p.1))),
+        prev_nav_date: prev.map(|p| p.0.clone()),
+        prev_dwjz: prev.map(|p| p.1),
+        prev_jzzzl: prev.map(|p| nav_change(p.1, prev2.map(|p| p.1))),
+        stale: false,
+    })
+}
+fn fetch_danjuan_items(client: &UpstreamClient, code: &str, page: usize,
+                       size: usize, now: i64) -> Vec<(String, f64)> {
+    let url = format!(
+        "https://danjuanfunds.com/djapi/fund/nav/history/{code}?page={page}&size={size}");
+    match client.get(&url, Some(&format!("https://danjuanfunds.com/fund/{code}")),
+                     10.0, &[], now as f64) {
+        Ok(resp) => resp.json().map(|d| parse_danjuan_nav_items(&d))
+            .unwrap_or_default(),
+        Err(_) => Vec::new(),
+    }
+}
+/// Danjuan second source for latest nav (EM lsjz failed/missing).
+pub fn fetch_nav_danjuan(client: &UpstreamClient, code: &str, now: i64)
+    -> Option<Nav> {
+    nav_from_danjuan_items(&fetch_danjuan_items(client, code, 1, 5, now))
+}
+/// Danjuan nav-change history [(date, jzzzl)] newest first, change
+/// self-computed from adjacent navs (one extra older row fetched).
+/// Empty vec on total failure.
+pub fn fetch_nav_history_danjuan(client: &UpstreamClient, code: &str,
+                                 days: usize, now: i64)
+    -> Vec<(String, f64)> {
+    let want = days + 1;
+    let mut items: Vec<(String, f64)> = Vec::new();
+    let mut page = 1usize;
+    while items.len() < want && page <= 10 {
+        let size = (want - items.len()).clamp(5, 100);
+        let batch = fetch_danjuan_items(client, code, page, size, now);
+        if batch.is_empty() { break; }
+        let before = items.len();
+        for row in batch {
+            if !items.iter().any(|(d, _)| *d == row.0) { items.push(row); }
+        }
+        if items.len() == before { break; }
+        page += 1;
+    }
+    items.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut rows = Vec::new();
+    for i in 0..items.len().saturating_sub(1) {
+        rows.push((items[i].0.clone(),
+                   nav_change(items[i].1, Some(items[i + 1].1))));
+    }
+    rows.truncate(days);
+    rows
+}
+
 pub fn fetch_nav_upstream(client: &UpstreamClient, code: &str, now: i64) -> Option<Nav> {
     let url = format!("https://api.fund.eastmoney.com/f10/lsjz?fundCode={code}&pageIndex=1&pageSize=2");
-    let resp = client.get(&url,
+    if let Ok(resp) = client.get(&url,
         Some(&format!("https://fund.eastmoney.com/f10/jjjz_{code}.html")),
-        10.0, &[], now as f64).ok()?;
-    if let Some(nav) = resp.json().and_then(|d| parse_nav_lsjz(&d)) {
+        10.0, &[], now as f64) {
+        if let Some(nav) = resp.json().and_then(|d| parse_nav_lsjz(&d)) {
+            return Some(nav);
+        }
+    }
+    // EM failed/missing -> danjuan (free second source) -> fuyao.
+    if let Some(nav) = fetch_nav_danjuan(client, code, now) {
         return Some(nav);
     }
     if fuyao_enabled() {
@@ -308,6 +409,121 @@ pub fn fetch_nav_upstream(client: &UpstreamClient, code: &str, now: i64) -> Opti
             prev_jzzzl: prev.map(|_| chg(prev_dwjz, prev2_dwjz)),
             stale: false,
         });
+    }
+    None
+}
+
+// ---------------- xueqiu quote (registered fallback, not wired) ----------------
+// Anonymous-cookie seeding + quote fetcher. NOT hooked into the
+// production quote chain: seeding from sj2 is currently WAF-blocked
+// (homepage returns a challenge page, no xq_a_token, quote answers
+// 400016; verified 2026-12-28), so wiring it in would only add
+// failing calls on sina outages. Registered in upstream management
+// (12/min, concurrency 1); enable in refresh_quotes once seeding
+// works again. Never enters the minute rotation.
+pub fn xueqiu_symbol(sym: &str) -> Option<String> {
+    if (sym.starts_with("sh") || sym.starts_with("sz"))
+        && is_digits(&sym[2..], 6) {
+        return Some(sym.to_ascii_uppercase());
+    }
+    if sym.starts_with("hk") && is_digits(&sym[2..], 5) {
+        return Some(format!("HK{}", &sym[2..]));
+    }
+    if let Some(rest) = sym.strip_prefix("gb_") {
+        if !rest.is_empty()
+            && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '.') {
+            return Some(rest.to_ascii_uppercase());
+        }
+    }
+    None
+}
+/// Set-Cookie headers -> Cookie header value; None unless a non-empty
+/// xq_a_token was planted (WAF-only acw_tc does not count).
+pub fn cookie_header_from_set_cookies(headers: &[(String, String)])
+    -> Option<String> {
+    let mut pairs: Vec<String> = Vec::new();
+    let mut has_token = false;
+    for (k, v) in headers {
+        if !k.eq_ignore_ascii_case("set-cookie") { continue; }
+        let pair = v.split(';').next().unwrap_or("").trim();
+        let Some((name, value)) = pair.split_once('=') else { continue };
+        if value.is_empty() { continue; }
+        if name == "xq_a_token" { has_token = true; }
+        if !pairs.iter().any(|p| p.starts_with(&format!("{name}="))) {
+            pairs.push(pair.to_string());
+        }
+    }
+    if has_token && !pairs.is_empty() { Some(pairs.join("; ")) } else { None }
+}
+pub fn xueqiu_auth_failed(data: &Value) -> bool {
+    match data.get("error_code") {
+        Some(Value::String(s)) => s != "0",
+        Some(Value::Number(n)) => n.as_i64() != Some(0),
+        _ => false,
+    }
+}
+pub fn parse_xueqiu_quote(data: &Value) -> Option<Quote> {
+    let q = data.get("data")?.get("quote")?;
+    let cur = fnum(q.get("current"))?;
+    let prev = fnum(q.get("last_close"))?;
+    if cur <= 0.0 || prev <= 0.0 { return None; }
+    let chg = fnum(q.get("percent"))
+        .unwrap_or_else(|| (cur - prev) / prev * 100.0);
+    Some(Quote {
+        name: q.get("name").and_then(|v| v.as_str()).map(|s| s.to_string()),
+        prev_close: Some(prev), current: Some(cur),
+        change_pct: Some(chg),
+        quote_time: fnum(q.get("timestamp"))
+            .map(|ms| cn((ms / 1000.0) as i64).fmt()),
+        ..Default::default()
+    })
+}
+static XUEQIU_COOKIE: std::sync::Mutex<Option<(String, i64)>> =
+    std::sync::Mutex::new(None);
+const XUEQIU_COOKIE_TTL: i64 = 3600;
+fn seed_xueqiu_cookie(client: &UpstreamClient, now: i64) -> Option<String> {
+    let resp = client.get("https://xueqiu.com/", None, 15.0,
+        &[(crate::upstream::DUMP_HEADERS_PSEUDO.to_string(), "1".into()),
+          ("Accept".to_string(), "text/html".into())],
+        now as f64).ok()?;
+    let cookie = cookie_header_from_set_cookies(&resp.headers);
+    if cookie.is_none() {
+        client.record_outcome("https://xueqiu.com/", false,
+            Some("seed_blocked: no xq_a_token"), now as f64);
+    }
+    if let Some(c) = &cookie {
+        *XUEQIU_COOKIE.lock().unwrap() = Some((c.clone(), now));
+    }
+    cookie
+}
+fn xueqiu_cookie(client: &UpstreamClient, now: i64, force_reseed: bool)
+    -> Option<String> {
+    if !force_reseed {
+        if let Some((c, ts)) = XUEQIU_COOKIE.lock().unwrap().clone() {
+            if now - ts < XUEQIU_COOKIE_TTL { return Some(c); }
+        }
+    }
+    seed_xueqiu_cookie(client, now)
+}
+/// One-symbol xueqiu quote with seed + one reseed-retry on auth
+/// failure (400016). Currently unused in production (see above).
+#[allow(dead_code)]
+pub fn fetch_quote_xueqiu(client: &UpstreamClient, sym: &str, now: i64)
+    -> Option<Quote> {
+    let xsym = xueqiu_symbol(sym)?;
+    for attempt in 0..2 {
+        let cookie = xueqiu_cookie(client, now, attempt > 0)?;
+        let url = format!(
+            "https://stock.xueqiu.com/v5/stock/quote.json?symbol={xsym}&extend=detail");
+        let resp = client.get(&url,
+            Some(&format!("https://xueqiu.com/S/{xsym}")), 10.0,
+            &[("Cookie".to_string(), cookie)], now as f64).ok()?;
+        let data = resp.json()?;
+        if xueqiu_auth_failed(&data) {
+            *XUEQIU_COOKIE.lock().unwrap() = None;
+            continue;
+        }
+        return parse_xueqiu_quote(&data);
     }
     None
 }
@@ -926,6 +1142,61 @@ mod tests {
         assert_eq!(short_industry("酒、饮料和精制茶制造业"), "酒饮料");
         assert_eq!(manual_sector("NVDA"), Some("半导体"));
         assert!(sector_theme("semi").is_some());
+    }
+    #[test]
+    fn danjuan_nav_parse_and_self_calc() {
+        // fixture shape captured from sj2 probe 2026-12-28 (110022)
+        let data = serde_json::json!({"data":{"items":[
+            {"date":"2026-12-25","nav":"3.1180","percentage":"0.61","value":"3.1180"},
+            {"date":"2026-12-24","nav":"3.0990","percentage":"-0.51","value":"3.0990"},
+            {"date":"2026-12-23","nav":"3.1150","percentage":"0.1","value":"3.1150"}],
+            "current_page":1,"size":5,"total_items":3952},"result_code":0});
+        let items = parse_danjuan_nav_items(&data);
+        assert_eq!(items.len(), 3);
+        let nav = nav_from_danjuan_items(&items).unwrap();
+        assert_eq!(nav.nav_date.as_deref(), Some("2026-12-25"));
+        assert_eq!(nav.dwjz, Some(3.1180));
+        assert_eq!(nav.jzzzl, Some(0.61)); // self-calc, matches EM JZZZL
+        assert_eq!(nav.prev_dwjz, Some(3.0990));
+        assert_eq!(nav.prev_jzzzl, Some(-0.51));
+        // tolerant: slash dates, numeric nav, dup date, bad rows skipped
+        let odd = serde_json::json!({"data":{"items":[
+            {"date":"2026/12/25","value":3.1180},
+            {"date":"2026-12-25","nav":"9.9"},
+            {"date":"bad","nav":"1.0"},
+            {"date":"2026-12-24","nav":""}]},"result_code":0});
+        let items = parse_danjuan_nav_items(&odd);
+        assert_eq!(items, vec![("2026-12-25".to_string(), 3.1180)]);
+        assert!(parse_danjuan_nav_items(&serde_json::json!({})).is_empty());
+    }
+    #[test]
+    fn xueqiu_seed_and_quote_mock() {
+        assert_eq!(xueqiu_symbol("sh600519").as_deref(), Some("SH600519"));
+        assert_eq!(xueqiu_symbol("hk00700").as_deref(), Some("HK00700"));
+        assert_eq!(xueqiu_symbol("gb_aapl").as_deref(), Some("AAPL"));
+        assert_eq!(xueqiu_symbol("176.7974"), None);
+        // WAF-only cookie does not count as seeded
+        assert_eq!(cookie_header_from_set_cookies(&[
+            ("set-cookie".into(), "acw_tc=aaa; Path=/".into())]), None);
+        assert_eq!(cookie_header_from_set_cookies(&[
+            ("set-cookie".into(), "acw_tc=aaa; Path=/".into()),
+            ("set-cookie".into(), "xq_a_token=bbb; Path=/; HttpOnly".into())])
+            .as_deref(), Some("acw_tc=aaa; xq_a_token=bbb"));
+        assert!(xueqiu_auth_failed(&serde_json::json!(
+            {"error_code":"400016"})));
+        assert!(!xueqiu_auth_failed(&serde_json::json!({"error_code":0})));
+        // full fetcher over fixture transport (no real xueqiu traffic)
+        let mut fx = crate::upstream::FixtureTransport::new(vec![
+            ("quote.json".into(), 200, br#"{"data":{"quote":{"symbol":"SH600519","current":1523.05,"last_close":1531.0,"percent":-0.52,"timestamp":1766976600000}},"error_code":0}"#.to_vec()),
+            ("xueqiu.com/".into(), 200, b"<html>seed</html>".to_vec()),
+        ]);
+        fx.header_routes = vec![("xueqiu.com/".into(), vec![
+            ("set-cookie".into(), "xq_a_token=testtoken; Path=/".into())])];
+        let client = UpstreamClient::new(Box::new(fx));
+        let q = fetch_quote_xueqiu(&client, "sh600519", 1766976600).unwrap();
+        assert_eq!(q.current, Some(1523.05));
+        assert_eq!(q.prev_close, Some(1531.0));
+        assert_eq!(q.change_pct, Some(-0.52));
     }
     #[test]
     fn bk_and_trends_parse() {

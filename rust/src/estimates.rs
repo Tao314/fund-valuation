@@ -34,6 +34,7 @@ pub fn market_session(market: &str, now_cn: DateTime) -> &'static str {
             if !weekday { return "closed"; }
             if mins < 570 { "preopen" }
             else if mins < 720 { "trading" }
+            else if is_hk_half_day(now_cn.date) { "closed" }
             else if mins < 780 { "lunch" }
             else if mins < 960 { "trading" }
             else { "closed" }
@@ -53,6 +54,28 @@ pub fn market_session(market: &str, now_cn: DateTime) -> &'static str {
             "postext"
         }
     }
+}
+/// _hk_dominant: HK weight over half of the known-market disclosed
+/// weight (count share when weights are all zero). Bonds/OTHER do
+/// not vote; an A-dominant fund with an HK sleeve is unaffected by
+/// the HK half-day afternoon closure.
+pub fn hk_dominant(holdings: &[Holding]) -> bool {
+    let (mut hk_w, mut total_w) = (0.0f64, 0.0f64);
+    let (mut hk_c, mut total_c) = (0usize, 0usize);
+    for h in holdings {
+        let m = h.market.as_deref().unwrap_or("").trim().to_ascii_uppercase();
+        let m = if ["A","HK","US","JP","KR","TW"].contains(&m.as_str()) {
+            m
+        } else {
+            market_of_holding(&h.code).to_string()
+        };
+        if !["A","HK","US","JP","KR","TW"].contains(&m.as_str()) { continue; }
+        total_w += h.weight;
+        total_c += 1;
+        if m == "HK" { hk_w += h.weight; hk_c += 1; }
+    }
+    if total_w > 0.0 { return hk_w * 2.0 > total_w; }
+    total_c > 0 && hk_c * 2 > total_c
 }
 pub fn fund_session(now_cn: DateTime, holdings: &[Holding],
                     us_holiday: bool, cn_closed: bool) -> &'static str {
@@ -560,6 +583,31 @@ mod tests {
     }
     fn epoch_cn(y: i64, mo: u32, d: u32, h: u32, mi: u32) -> i64 {
         epoch_at(DateTime { date: Date { y, m: mo, d }, hour: h, min: mi, sec: 0 }, 8)
+    }
+    #[test]
+    fn hk_half_day_session_and_dominant() {
+        let at = |y, mo, d, h, mi| cn(epoch_cn(y, mo, d, h, mi));
+        // Half day 2026-12-24: HK trading to 12:00, closed after
+        // (no lunch, no afternoon); A unaffected.
+        assert_eq!(market_session("hk", at(2026,12,24,11,59)), "trading");
+        assert_eq!(market_session("hk", at(2026,12,24,12,0)), "closed");
+        assert_eq!(market_session("hk", at(2026,12,24,13,0)), "closed");
+        assert_eq!(market_session("a", at(2026,12,24,12,0)), "lunch");
+        assert_eq!(market_session("a", at(2026,12,24,13,0)), "trading");
+        // Normal day: HK lunch then afternoon trading.
+        assert_eq!(market_session("hk", at(2026,12,23,12,30)), "lunch");
+        assert_eq!(market_session("hk", at(2026,12,23,13,0)), "trading");
+        // Other half days: 2026-12-31, 2027-02-05 (Lunar New Year eve).
+        assert_eq!(market_session("hk", at(2026,12,31,14,0)), "closed");
+        assert_eq!(market_session("hk", at(2027,2,5,14,0)), "closed");
+        // Dominant = HK over half the disclosed known-market weight.
+        assert!(hk_dominant(&[Holding::new("00700", "腾讯", 50.0)]));
+        assert!(hk_dominant(&[Holding::new("00700", "腾讯", 60.0),
+                              Holding::new("600519", "茅台", 40.0)]));
+        assert!(!hk_dominant(&[Holding::new("00700", "腾讯", 40.0),
+                               Holding::new("600519", "茅台", 60.0)]));
+        assert!(!hk_dominant(&[Holding::new("600519", "茅台", 50.0)]));
+        assert!(!hk_dominant(&[]));
     }
     #[test]
     fn qdii_anchor_and_ext() {

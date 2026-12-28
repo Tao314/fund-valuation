@@ -97,6 +97,9 @@ pub fn usable_trends_payload(secid: &str, date_str: &str,
             let mins = cn(ts).mins();
             if prefix == "116" {
                 if mins > 720 && mins < 780 { continue; }
+                // HK half day: no afternoon session, points after
+                // the 12:00 close are forward-fill -- drop them.
+                if mins > 720 && is_hk_half_day(cn(ts).date) { continue; }
             } else if prefix == "176" {
                 if mins > 630 && mins < 690 { continue; }
             } else if mins > 690 && mins < 780 { continue; }
@@ -327,12 +330,25 @@ pub fn compute_series(inputs: &[SeriesFundInput], ctx: &SeriesContext)
                     }
                 }
             }
-            let mut merged = core::merge_own_points(&pts, &own, Some(ctx.now_epoch));
+            // HK half day: HK-dominant fund (or HK-index feeder)
+            // has no afternoon session -- merge drops post-12:00
+            // base/own points and the final point clamps to the
+            // close instead of flat-extending to now (2026-12-24
+            // 006810). A-dominant funds keep afternoon points.
+            let feeder_hk = feeder_secid.as_deref()
+                .map(|s| s.split('.').next() == Some("116"))
+                .unwrap_or(false);
+            let cutoff = hk_half_close_epoch(now_cn)
+                .filter(|_| hk_dominant(holdings) || feeder_hk);
+            let mut merged = core::merge_own_points(
+                &pts, &own, Some(ctx.now_epoch), cutoff);
             let val = py_round(est_pct, 2);
+            let final_ts = cutoff.map(|c| ctx.now_epoch.min(c))
+                .unwrap_or(ctx.now_epoch);
             if merged.is_empty() {
-                merged.push((ctx.now_epoch, val));
-            } else if ctx.now_epoch > merged.last().unwrap().0 {
-                merged.push((ctx.now_epoch, val));
+                merged.push((final_ts, val));
+            } else if final_ts > merged.last().unwrap().0 {
+                merged.push((final_ts, val));
             } else {
                 let last = merged.last_mut().unwrap();
                 last.1 = val;
@@ -367,15 +383,28 @@ mod tests {
         // pre-open fetched A row rejected whole
         assert!(usable_trends_payload("1.600519", "2026-12-24", Some(payload),
             Some(epoch_cn(2026,12,24,4,50) as f64), now).is_none());
-        // HK lunch 12:01-12:59 only
+        // HK lunch 12:01-12:59 only (normal day 2026-12-23)
         let hk = Trends { pre_close: Some(100.0), points: vec![
-            (epoch_cn(2026,12,24,12,0), 101.0),
-            (epoch_cn(2026,12,24,12,30), 102.0),
-            (epoch_cn(2026,12,24,13,0), 103.0)] };
-        let cleaned = usable_trends_payload("116.00700", "2026-12-24",
-            Some(hk), Some(epoch_cn(2026,12,24,13,5) as f64),
-            epoch_cn(2026,12,24,13,5)).unwrap();
+            (epoch_cn(2026,12,23,12,0), 101.0),
+            (epoch_cn(2026,12,23,12,30), 102.0),
+            (epoch_cn(2026,12,23,13,0), 103.0)] };
+        let cleaned = usable_trends_payload("116.00700", "2026-12-23",
+            Some(hk), Some(epoch_cn(2026,12,23,13,5) as f64),
+            epoch_cn(2026,12,23,13,5)).unwrap();
         assert_eq!(cleaned.points.len(), 2);
+        // HK half day 2026-12-24: everything after 12:00 dropped,
+        // the 12:00 close point kept.
+        let hk_half = Trends { pre_close: Some(100.0), points: vec![
+            (epoch_cn(2026,12,24,11,59), 101.0),
+            (epoch_cn(2026,12,24,12,0), 101.5),
+            (epoch_cn(2026,12,24,13,0), 101.5),
+            (epoch_cn(2026,12,24,15,59), 101.5)] };
+        let cleaned = usable_trends_payload("116.00700", "2026-12-24",
+            Some(hk_half), Some(epoch_cn(2026,12,24,16,0) as f64),
+            epoch_cn(2026,12,24,16,0)).unwrap();
+        assert_eq!(cleaned.points, vec![
+            (epoch_cn(2026,12,24,11,59), 101.0),
+            (epoch_cn(2026,12,24,12,0), 101.5)]);
     }
     #[test]
     fn fund_curve_buckets_residual() {
@@ -425,5 +454,57 @@ mod tests {
         assert_eq!(pts[2][1], 1.4);
         assert_eq!(pts[3], json!([now, 1.5]));
         assert!(start <= epoch_cn(2026,12,24,9,30));
+    }
+    #[test]
+    fn hk_half_day_series_ends_at_noon_a_fund_unaffected() {
+        // 2026-12-24 14:00 CN: HK closed since 12:00 (half day),
+        // A still trading. HK fund base+own afternoon flat points
+        // must not paint; final point clamps to 12:00. A fund keeps
+        // its afternoon points and final point at now.
+        let now = epoch_cn(2026, 12, 24, 14, 0);
+        let noon = epoch_cn(2026, 12, 24, 12, 0);
+        let mut trends = HashMap::new();
+        trends.insert("00700".to_string(), Some(Trends {
+            pre_close: Some(100.0), points: vec![
+                (epoch_cn(2026,12,24,9,30), 100.5),
+                (epoch_cn(2026,12,24,11,55), 101.68),
+                (epoch_cn(2026,12,24,13,0), 101.68),
+                (epoch_cn(2026,12,24,13,55), 101.68)] }));
+        trends.insert("600519".to_string(), Some(Trends {
+            pre_close: Some(100.0), points: vec![
+                (epoch_cn(2026,12,24,9,30), 101.0),
+                (epoch_cn(2026,12,24,13,30), 102.0)] }));
+        let mut quotes = HashMap::new();
+        quotes.insert("hk00700".to_string(),
+            Quote::simple(1.68, Some("2026-12-24 12:00:00")));
+        quotes.insert("sh600519".to_string(),
+            Quote::simple(2.0, Some("2026-12-24 14:00:00")));
+        let hk_input = SeriesFundInput {
+            code: "006810".into(), name: "港股基金".into(),
+            holdings: vec![Holding::new("00700", "腾讯", 50.0)],
+            syms: vec![Some("hk00700".into())],
+            own_points: vec![(epoch_cn(2026,12,24,13,0), 0.84),
+                             (epoch_cn(2026,12,24,13,59), 0.84)],
+            ..Default::default()
+        };
+        let a_input = SeriesFundInput {
+            code: "000001".into(), name: "A基金".into(),
+            holdings: vec![Holding::new("600519", "茅台", 50.0)],
+            syms: vec![Some("sh600519".into())],
+            own_points: vec![(epoch_cn(2026,12,24,13,45), 0.9)],
+            ..Default::default()
+        };
+        let ctx = SeriesContext { trends_by_code: trends,
+            index_trends: HashMap::new(), quotes, bk_by_code: HashMap::new(),
+            now_epoch: now };
+        let out = compute_series(&[hk_input, a_input], &ctx);
+        let hk_pts = out["006810"].as_array().unwrap();
+        assert!(hk_pts.iter().all(|p| p[0].as_i64().unwrap() <= noon),
+            "HK half-day curve past noon: {hk_pts:?}");
+        assert_eq!(hk_pts.last().unwrap(), &json!([noon, 0.84]));
+        let a_pts = out["000001"].as_array().unwrap();
+        assert!(a_pts.iter().any(|p| p[0].as_i64().unwrap() > noon),
+            "A fund afternoon points must stay: {a_pts:?}");
+        assert_eq!(a_pts.last().unwrap(), &json!([now, 1.0]));
     }
 }

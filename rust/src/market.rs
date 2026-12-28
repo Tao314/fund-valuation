@@ -3,7 +3,6 @@
 //! (VolumeTide), etf-flow pipeline. Baostock has no Rust equivalent:
 //! CN refresh uses Eastmoney + Sina only (documented gap, no faked
 //! numbers); seed files still import.
-use crate::estimates::fund_theme_weights;
 use crate::fetchers::*;
 use crate::quotes::fnum;
 use crate::store::Store;
@@ -48,11 +47,11 @@ pub const THEME_SEED: &[ThemeSeed] = &[
     ThemeSeed{id:"broker",name:"证券",bk:"881157",kind:"industry",aliases:&[],sina_node:None,csrc:&["资本市场服务"],note:"证券行业指数"},
     ThemeSeed{id:"insurance",name:"保险",bk:"881156",kind:"industry",aliases:&[],sina_node:None,csrc:&["保险业"],note:"保险行业指数"},
     ThemeSeed{id:"realestate",name:"房地产",bk:"881153",kind:"industry",aliases:&[],sina_node:None,csrc:&["房地产业"],note:"房地产行业指数"},
-    ThemeSeed{id:"construction",name:"建筑装饰",bk:"881116",kind:"industry",aliases:&[],sina_node:None,csrc:&["土木工程建筑业"],note:"建筑装饰行业指数"},
+    ThemeSeed{id:"construction",name:"建筑装饰",bk:"881116",kind:"industry",aliases:&[],sina_node:None,csrc:&["土木工程建筑业","建筑装饰、装修和其他建筑业","建筑安装业","房屋建筑业"],note:"建筑装饰行业指数；映射取证监会建筑业"},
     ThemeSeed{id:"coal",name:"煤炭",bk:"881105",kind:"industry",aliases:&["885914"],sina_node:None,csrc:&["煤炭开采和洗选业"],note:"煤炭开采加工行业指数；映射取F10煤炭概念"},
     ThemeSeed{id:"power",name:"电力",bk:"881145",kind:"industry",aliases:&["885936"],sina_node:None,csrc:&["电力、热力生产和供应业"],note:"电力行业指数；映射取F10绿色电力概念"},
-    ThemeSeed{id:"grid",name:"电网设备",bk:"881278",kind:"industry",aliases:&[],sina_node:None,csrc:&[],note:"电网设备行业指数"},
-    ThemeSeed{id:"precious",name:"贵金属",bk:"881169",kind:"industry",aliases:&[],sina_node:None,csrc:&[],note:"贵金属行业指数"},
+    ThemeSeed{id:"grid",name:"电网设备",bk:"881278",kind:"industry",aliases:&[],sina_node:None,csrc:&["电气机械和器材制造业"],note:"电网设备行业指数；映射取证监会电气机械和器材制造业（双归属）"},
+    ThemeSeed{id:"precious",name:"贵金属",bk:"881169",kind:"industry",aliases:&[],sina_node:None,csrc:&["有色金属矿采选业"],note:"贵金属行业指数；映射取证监会有色金属矿采选业（双归属）"},
     ThemeSeed{id:"industrial_metal",name:"工业金属",bk:"881168",kind:"industry",aliases:&[],sina_node:None,csrc:&["有色金属冶炼和压延加工业"],note:"工业金属行业指数"},
     ThemeSeed{id:"rare_earth",name:"稀土永磁",bk:"885343",kind:"concept",aliases:&["885343"],sina_node:None,csrc:&[],note:"稀土永磁指数"},
     ThemeSeed{id:"chemical",name:"化工",bk:"881109",kind:"industry",aliases:&[],sina_node:None,csrc:&["化学原料和化学制品制造业"],note:"化学制品行业指数（化工替代口径）"},
@@ -151,19 +150,71 @@ pub fn stock_main_themes_all(store: &Store) -> HashMap<String, String> {
     }
     best.into_iter().map(|(c, (_, t))| (c, t)).collect()
 }
-/// _recompute_fund_themes: full local rebuild, returns fund count.
+/// _stock_industry_themes: {code: CSRC industry theme id}.
+pub fn stock_industry_themes_all(store: &Store) -> HashMap<String, String> {
+    store.query_map(
+        "SELECT code,theme_id FROM stock_theme WHERE source='industry'",
+        &[], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .into_iter()
+        .filter(|(_, tid)| THEME_SEED.iter().any(|t| t.id == tid))
+        .collect()
+}
+/// _fund_theme_weights_dual: sector-overview attribution weights.
+/// Each holding counts toward both its concept main theme and its
+/// CSRC industry theme, so industry themes (auto_parts/precious/...)
+/// are no longer fully suppressed by F10 concepts (008998: auto
+/// manufacturing 51.1% -> auto_parts rank1). Overview/fund_theme
+/// only; card display + TrueNAV/beta keep single-main weights.
+pub fn fund_theme_weights_dual(holdings: &[(String, f64)],
+                               main_map: &HashMap<String, String>,
+                               industry_map: &HashMap<String, String>)
+    -> Vec<(String, f64)> {
+    let mut totals: HashMap<String, f64> = HashMap::new();
+    for (code, w) in holdings {
+        if *w == 0.0 { continue; }
+        let mut tids: Vec<&String> = Vec::new();
+        if let Some(t) = main_map.get(code) { tids.push(t); }
+        if let Some(t) = industry_map.get(code) {
+            if !tids.contains(&t) { tids.push(t); }
+        }
+        for tid in tids {
+            *totals.entry(tid.clone()).or_insert(0.0) += w;
+        }
+    }
+    let mut out: Vec<(String, f64)> = totals.into_iter().collect();
+    out.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap()
+        .then(crate::fetchers::theme_order(&a.0)
+            .cmp(&crate::fetchers::theme_order(&b.0))));
+    out
+}
+/// _sector_mean_streak: trailing same-sign days of theme fund-mean
+/// series (history ascending + current); no sample/flat today = 0.
+pub fn sector_mean_streak(history_means: &[f64],
+                          current: Option<f64>) -> i64 {
+    let Some(cur) = current else { return 0 };
+    if cur == 0.0 { return 0; }
+    let sign: i64 = if cur > 0.0 { 1 } else { -1 };
+    let mut n: i64 = 1;
+    for v in history_means.iter().rev() {
+        if *v == 0.0 || (*v > 0.0) != (sign > 0) { break; }
+        n += 1;
+    }
+    sign * n
+}
+/// _recompute_fund_themes: full local rebuild (dual attribution),
+/// returns fund count.
 pub fn recompute_fund_themes(store: &Store, now: i64) -> usize {
     let main_map = stock_main_themes_all(store);
+    let industry_map = stock_industry_themes_all(store);
     let rows = store.query_map(
         "SELECT fund_code,holdings_json FROM holdings_cache", &[],
         |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)));
     let mut inserts: Vec<(String, String, f64, i64)> = Vec::new();
     let mut n = 0usize;
     for (fund_code, raw) in rows {
-        let holdings: Vec<crate::bond::Holding> = holdings_json_codes(&raw)
-            .into_iter()
-            .map(|(c, w)| crate::bond::Holding::new(&c, "", w)).collect();
-        let weights = fund_theme_weights(&holdings, &main_map);
+        let holdings = holdings_json_codes(&raw);
+        let weights = fund_theme_weights_dual(
+            &holdings, &main_map, &industry_map);
         if weights.is_empty() { continue; }
         n += 1;
         for (rank, (tid, w)) in weights.into_iter().take(3).enumerate() {
@@ -437,10 +488,19 @@ pub fn sector_bk_codes(store: &Store) -> Vec<String> {
 }
 pub fn sector_overview(store: &Store, uid: i64, sort: &str, now: i64,
                        now_iso: &str) -> Result<Value, (u16, String)> {
+    // Caliber (2026-12-24, mirrors app.py market_sector_overview):
+    // change_pct = equal-weight mean of rank-1 member funds' daily
+    // change; published NAV first (returns_all + nav_cache/history
+    // same-day rows), else today's self estimate (fund_minute_points
+    // latest point, tracked funds only), else excluded from sample.
+    // Streak = theme fund NAV-mean history series + current mean.
     if sort != "change" && sort != "streak" {
         return Err((400, "sort 不支持".into()));
     }
     ensure_sector_tables_readonly(store);
+    let now_cn = cn(now);
+    let target = cn_quote_ref_day(now_cn);
+    let target_s = target.iso();
     let themes = store.query_map(
         "SELECT id,name,kind,bk_code,index_note FROM sector_theme \
          WHERE enabled=1 ORDER BY sort_weight", &[],
@@ -452,49 +512,172 @@ pub fn sector_overview(store: &Store, uid: i64, sort: &str, now: i64,
             t.kind.to_string(), t.bk.to_string(),
             Some(t.note.to_string()))).collect()
     } else { themes };
-    let mut counts: HashMap<String, i64> = store.query_map(
-        "SELECT theme_id,COUNT(*) FROM fund_theme WHERE rank=1 \
-         GROUP BY theme_id", &[],
-        |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
-        .into_iter().collect();
     let watched: HashSet<String> = store.query_map(
         "SELECT theme_id FROM user_sector_watch WHERE user_id=?1", &[&uid],
         |r| r.get::<_, String>(0)).into_iter().collect();
+    let load_members = |store: &Store| -> HashMap<String, Vec<String>> {
+        let mut m: HashMap<String, Vec<String>> = HashMap::new();
+        for (tid, fc) in store.query_map(
+            "SELECT theme_id,fund_code FROM fund_theme WHERE rank=1",
+            &[], |r| Ok((r.get::<_, String>(0)?,
+                         r.get::<_, String>(1)?))) {
+            m.entry(tid).or_default().push(fc);
+        }
+        m
+    };
+    let mut members = load_members(store);
     let stale = store.query_one(
         "SELECT MAX(updated_at) FROM fund_theme", &[],
         |r| r.get::<_, Option<f64>>(0)).flatten();
-    if (counts.is_empty() || stale.is_none()
+    if (members.is_empty() || stale.is_none()
         || now as f64 - stale.unwrap() > 86400.0)
         && now as f64 - *store.bg.sector_recomputed_at.lock().unwrap() > 60.0
         && store.writer.enabled() {
         recompute_fund_themes(store, now);
-        counts = store.query_map(
-            "SELECT theme_id,COUNT(*) FROM fund_theme WHERE rank=1 \
-             GROUP BY theme_id", &[],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
-            .into_iter().collect();
+        members = load_members(store);
     }
-    // bk indexes: cache hits/stale return at once; cold misses
-    // fetch under a 12s total budget (workers keep filling the
-    // cache past the budget, next request is hot). The unbounded
-    // join here was the 23-80s sector-overview timeout.
-    let bk_codes: Vec<String> = themes.iter().map(|t| t.3.clone()).collect();
-    let indexes = store.bk_many(&bk_codes, 12.0);
-    let mut items = Vec::new();
-    let mut as_of: Option<String> = None;
-    for (id, name, kind, bk, note) in &themes {
-        let idx = indexes.get(bk).cloned().flatten();
-        if let Some(idx) = &idx {
-            if as_of.as_ref().map(|a| idx.date > *a).unwrap_or(true) {
-                as_of = Some(idx.date.clone());
+    // Published NAV daily changes: returns_all full-market dataset
+    // (rank_cache). After close / past target day, refresh in the
+    // background at 1h caliber so evening NAVs land; serve the
+    // current mean meanwhile (never block on upstream).
+    let mut published: HashMap<String, f64> = HashMap::new();
+    let mut modal_date: Option<String> = None;
+    let mut fetched_at: Option<String> = None;
+    if let Some((payload, fetched)) = store.query_one(
+        "SELECT payload,fetched_at FROM rank_cache \
+         WHERE key='returns_all'", &[],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
+        fetched_at = Some(fetched);
+        if let Ok(v) = serde_json::from_str::<Value>(&payload) {
+            let mut date_counts: HashMap<String, usize> = HashMap::new();
+            if let Some(rows) = v["rows"].as_array() {
+                for r in rows {
+                    if let Some(d) = r["date"].as_str() {
+                        if !d.is_empty() {
+                            *date_counts.entry(d.to_string())
+                                .or_insert(0) += 1;
+                        }
+                        if d == target_s {
+                            if let (Some(code), Some(daily)) =
+                                (r["code"].as_str(), r["daily"].as_f64()) {
+                                published.insert(
+                                    code.to_string(), daily);
+                            }
+                        }
+                    }
+                }
+            }
+            modal_date = date_counts.into_iter()
+                .max_by_key(|(_, n)| *n).map(|(d, _)| d);
+        }
+    }
+    let returns_fresh = fetched_at.as_deref()
+        .and_then(crate::auth::parse_iso)
+        .map(|t| now as f64 - t < 3600.0).unwrap_or(false);
+    if modal_date.as_deref().map(|d| d < target_s.as_str())
+            .unwrap_or(true)
+        && !returns_fresh
+        && (now_cn.mins() >= 900 || target < now_cn.date)
+        && store.writer.enabled() {
+        let store2 = store.clone();
+        std::thread::spawn(move || {
+            crate::rank::board_warm_one(
+                &store2, "returns_all", 3600, now);
+        });
+    }
+    let member_codes: Vec<String> = {
+        let mut v: Vec<String> = members.values().flatten().cloned()
+            .collect::<HashSet<_>>().into_iter().collect();
+        v.sort();
+        v
+    };
+    let mut estimates: HashMap<String, f64> = HashMap::new();
+    let mut history: HashMap<String, Vec<f64>> = HashMap::new();
+    if !member_codes.is_empty() {
+        let marks = member_codes.iter().map(|_| "?")
+            .collect::<Vec<_>>().join(",");
+        let mut params: Vec<&dyn rusqlite::ToSql> =
+            vec![&target_s as &dyn rusqlite::ToSql];
+        params.extend(member_codes.iter()
+            .map(|c| c as &dyn rusqlite::ToSql));
+        for (fc, v) in store.query_map(
+            &format!("SELECT fund_code,jzzzl FROM nav_cache \
+                      WHERE nav_date=? AND jzzzl IS NOT NULL \
+                      AND fund_code IN ({marks})"), &params,
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))) {
+            published.insert(fc, v);
+        }
+        for (fc, v) in store.query_map(
+            &format!("SELECT fund_code,change_pct FROM fund_nav_history \
+                      WHERE date=? AND change_pct IS NOT NULL \
+                      AND fund_code IN ({marks})"), &params,
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))) {
+            published.insert(fc, v);
+        }
+        if target == now_cn.date {
+            let day0 = epoch_at(DateTime {
+                date: target, hour: 0, min: 0, sec: 0 }, 8);
+            let day1 = day0 + 86400;
+            let mut eparams: Vec<&dyn rusqlite::ToSql> =
+                vec![&day0 as &dyn rusqlite::ToSql,
+                     &day1 as &dyn rusqlite::ToSql];
+            eparams.extend(member_codes.iter()
+                .map(|c| c as &dyn rusqlite::ToSql));
+            for (fc, v) in store.query_map(
+                &format!("SELECT fund_code,est_pct \
+                          FROM fund_minute_points \
+                          WHERE ts>=? AND ts<? \
+                          AND fund_code IN ({marks}) ORDER BY ts"),
+                &eparams,
+                |r| Ok((r.get::<_, String>(0)?,
+                        r.get::<_, f64>(1)?))) {
+                estimates.insert(fc, v); // latest point wins
             }
         }
+        let since = target.add(-45).iso();
+        for (tid, n, m) in store.query_map(
+            "SELECT f.theme_id,COUNT(*),AVG(h.change_pct) \
+             FROM fund_theme f JOIN fund_nav_history h \
+             ON h.fund_code=f.fund_code \
+             WHERE f.rank=1 AND h.date>=?1 AND h.date<?2 \
+             AND h.change_pct IS NOT NULL \
+             GROUP BY f.theme_id,h.date ORDER BY h.date",
+            &[&since, &target_s],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?,
+                    r.get::<_, f64>(2)?))) {
+            if n >= 2 {
+                history.entry(tid).or_default().push(m);
+            }
+        }
+    }
+    let mut items = Vec::new();
+    let (mut total_nav, mut total_est) = (0usize, 0usize);
+    for (id, name, kind, bk, note) in &themes {
+        let codes = members.get(id).cloned().unwrap_or_default();
+        let nav_vals: Vec<f64> = codes.iter()
+            .filter_map(|c| published.get(c).copied()).collect();
+        let est_vals: Vec<f64> = codes.iter()
+            .filter(|c| !published.contains_key(*c))
+            .filter_map(|c| estimates.get(c).copied()).collect();
+        total_nav += nav_vals.len();
+        total_est += est_vals.len();
+        let sample = nav_vals.len() + est_vals.len();
+        let mean = if sample > 0 {
+            Some(py_round(
+                (nav_vals.iter().sum::<f64>()
+                 + est_vals.iter().sum::<f64>()) / sample as f64, 2))
+        } else { None };
+        let hist = history.get(id).cloned().unwrap_or_default();
+        let hist_tail = &hist[hist.len().saturating_sub(25)..];
         items.push(json!({
             "theme_id": id, "name": name, "kind": kind, "bk_code": bk,
             "index_note": note,
-            "change_pct": idx.as_ref().and_then(|i| i.change_pct),
-            "streak": idx.as_ref().map(|i| i.streak),
-            "fund_count": counts.get(id).copied().unwrap_or(0),
+            "change_pct": mean,
+            "streak": sector_mean_streak(hist_tail, mean),
+            "fund_count": codes.len(),
+            "sample_count": sample,
+            "nav_count": nav_vals.len(),
+            "est_count": est_vals.len(),
             "watched": watched.contains(id),
         }));
     }
@@ -508,12 +691,19 @@ pub fn sector_overview(store: &Store, uid: i64, sort: &str, now: i64,
                   -b["fund_count"].as_i64().unwrap_or(0));
         ka.partial_cmp(&kb).unwrap_or(std::cmp::Ordering::Equal)
     });
+    let caliber = if total_est == 0 { "主题基金净值均值" }
+        else if total_nav == 0 { "主题基金估值均值" }
+        else { "主题基金净值/估值均值" };
     Ok(json!({
         "items": items, "total": items.len(), "sort": sort,
-        "as_of": as_of.map(|d| format!("{}-{}-{}", &d[0..4], &d[4..6],
-                                       &d[6..8])),
+        "as_of": target_s,
         "updated_at": now_iso,
-        "fund_count_note": "基金数为本站已收录持仓基金归属计数（同一基金只计第一主题，前十持仓口径）",
+        "caliber": caliber,
+        "fund_count_note": format!(
+            "涨跌为{caliber}（第一归属基金等权均值，当日已公布净值\
+             优先、无净值用自算估值，样本数见每行）；连涨按主题基金\
+             历史净值均值序列；基金数为本站已收录持仓基金双归属计数\
+             （概念主主题+证监会行业主题，前十持仓口径）"),
     }))
 }
 fn ensure_sector_tables_readonly(_store: &Store) {
@@ -2140,6 +2330,41 @@ mod tests {
         let p = market_cn_compute(&dates, &values).unwrap();
         assert_eq!(p["bands"]["M"]["mid"].as_array().unwrap().len(), 15);
         assert_eq!(p["future_dates"].as_array().unwrap().len(), 5);
+    }
+    #[test]
+    fn dual_attribution_and_mean_streak() {
+        // 008998 shape: auto-manufacturing holdings map to nev/robot
+        // concepts but auto_parts industry; dual weights rank
+        // auto_parts first (51.1 > nev 39.3 > robot 25.6).
+        let holdings: Vec<(String, f64)> = vec![
+            ("301550".into(), 10.33), ("000700".into(), 9.71),
+            ("603009".into(), 9.32), ("301225".into(), 9.23),
+            ("603926".into(), 7.04), ("301529".into(), 5.50),
+            ("688322".into(), 5.74)];
+        let main: HashMap<String, String> = [
+            ("301550", "robot"), ("000700", "nev"), ("603009", "nev"),
+            ("301225", "nev"), ("603926", "robot"), ("301529", "nev"),
+            ("688322", "semi"),
+        ].iter().map(|(c, t)| (c.to_string(), t.to_string())).collect();
+        let industry: HashMap<String, String> = [
+            "301550", "000700", "603009", "301225", "603926", "301529",
+        ].iter().map(|c| (c.to_string(), "auto_parts".to_string()))
+            .collect();
+        let w = fund_theme_weights_dual(&holdings, &main, &industry);
+        assert_eq!(w[0].0, "auto_parts");
+        assert!((w[0].1 - 51.13).abs() < 0.01);
+        assert_eq!(w[1].0, "nev");
+        // every seed theme has a mapping source (alias/sina/csrc):
+        // grid/precious/construction must not be source-less again
+        for t in THEME_SEED {
+            assert!(!t.aliases.is_empty() || t.sina_node.is_some()
+                    || !t.csrc.is_empty(), "{}", t.id);
+        }
+        assert_eq!(sector_mean_streak(&[1.0, 2.0, -1.0], Some(3.0)), 1);
+        assert_eq!(sector_mean_streak(&[1.0, 2.0], Some(3.0)), 3);
+        assert_eq!(sector_mean_streak(&[-1.0, -2.0], Some(-0.5)), -3);
+        assert_eq!(sector_mean_streak(&[1.0], None), 0);
+        assert_eq!(sector_mean_streak(&[1.0], Some(0.0)), 0);
     }
     #[test]
     fn holders_parse() {

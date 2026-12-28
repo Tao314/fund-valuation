@@ -1797,6 +1797,51 @@ impl Store {
             bk_by_code, now_epoch: now };
         crate::curve::compute_series(&inputs, &ctx)
     }
+    /// _hk_half_cutoffs: {code: 12:00 close epoch} for HK-dominant
+    /// (or HK-index feeder) funds on an HK half day, else empty.
+    /// DB caches only -- history_today merges/paints own points on
+    /// every poll, so pre-fix afternoon own points in the DB must
+    /// not resurrect the flat tail compute_series filtered.
+    pub fn hk_half_cutoffs(&self, codes: &[String], now: i64)
+        -> HashMap<String, i64> {
+        let Some(cutoff) = hk_half_close_epoch(cn(now)) else {
+            return HashMap::new();
+        };
+        if codes.is_empty() { return HashMap::new(); }
+        let marks = codes.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+        let params: Vec<&dyn rusqlite::ToSql> = codes.iter()
+            .map(|c| c as &dyn rusqlite::ToSql).collect();
+        let mut holdings_by: HashMap<String, Vec<Holding>> = HashMap::new();
+        for (code, json) in self.query_map(
+            &format!("SELECT fund_code,holdings_json FROM holdings_cache \
+                      WHERE fund_code IN ({marks})"), &params,
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
+            holdings_by.insert(code,
+                serde_json::from_str::<Vec<Holding>>(&json)
+                    .unwrap_or_default());
+        }
+        let mut index_by: HashMap<String, Option<String>> = HashMap::new();
+        for (code, secid) in self.query_map(
+            &format!("SELECT fund_code,secid FROM fund_index_map \
+                      WHERE fund_code IN ({marks})"), &params,
+            |r| Ok((r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?))) {
+            index_by.insert(code, secid);
+        }
+        let mut out = HashMap::new();
+        for code in codes {
+            let holdings = holdings_by.get(code)
+                .map(|v| &v[..]).unwrap_or(&[]);
+            let feeder_hk = holdings.is_empty() && index_by.get(code)
+                .and_then(|s| s.as_deref())
+                .map(|s| s.split('.').next() == Some("116"))
+                .unwrap_or(false);
+            if hk_dominant(holdings) || feeder_hk {
+                out.insert(code.clone(), cutoff);
+            }
+        }
+        out
+    }
     pub fn own_minute_points(&self, codes: &[String], start_ts: i64)
         -> HashMap<String, Vec<(i64, f64)>> {
         let mut out: HashMap<String, Vec<(i64, f64)>> =

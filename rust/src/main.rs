@@ -626,7 +626,11 @@ fn history_today_inner(st: AppState, headers: HeaderMap,
         if !nonempty.is_empty() {
             let start = curve::series_window_start(timeutil::cn(now));
             let own = st.store.own_minute_points(&nonempty, start);
-            if own.values().any(|v| !v.is_empty()) {
+            // HK half day: HK-dominant funds merge with the 12:00
+            // cutoff (also filters a cached afternoon tail); A
+            // funds merge uncut.
+            let cutoffs = st.store.hk_half_cutoffs(&nonempty, now);
+            if own.values().any(|v| !v.is_empty()) || !cutoffs.is_empty() {
                 for code in &nonempty {
                     let base: Vec<(i64, f64)> = series[code].as_array()
                         .map(|a| a.iter().filter_map(|p| {
@@ -634,7 +638,7 @@ fn history_today_inner(st: AppState, headers: HeaderMap,
                         }).collect()).unwrap_or_default();
                     let merged = core::merge_own_points(
                         &base, own.get(code).map(|v| &v[..]).unwrap_or(&[]),
-                        Some(now));
+                        Some(now), cutoffs.get(code).copied());
                     series.insert(code.clone(), json!(merged.iter()
                         .map(|(ts, v)| json!([ts, v])).collect::<Vec<_>>()));
                 }
@@ -660,9 +664,15 @@ fn history_today_inner(st: AppState, headers: HeaderMap,
         out
     };
     let own = st.store.own_minute_points(&codes, day_start);
+    // HK half day cold paint: drop HK-dominant funds' post-12:00
+    // own points here too.
+    let cutoffs = st.store.hk_half_cutoffs(&codes, now);
     let mut series = Map::new();
     for code in &codes {
-        let pts = own.get(code).cloned().unwrap_or_default();
+        let mut pts = own.get(code).cloned().unwrap_or_default();
+        if let Some(cut) = cutoffs.get(code) {
+            pts.retain(|(ts, _)| ts <= cut);
+        }
         series.insert(code.clone(), json!(pts.iter()
             .map(|(ts, v)| json!([ts, v])).collect::<Vec<_>>()));
     }

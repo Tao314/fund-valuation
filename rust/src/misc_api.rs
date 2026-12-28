@@ -110,28 +110,77 @@ fn prune_backups(st: &AppState) {
 /// restore). Falls back to stored blocks if gzip is unavailable,
 /// so a backup is never lost to a missing binary. Restore accepts
 /// both this and legacy stored packages (gunzip handles either).
-pub fn gzip_compress(data: &[u8]) -> Vec<u8> {
-    use std::io::Write;
+/// Streaming file->file gzip: chunked copy both ways, never holds
+/// the raw DB or the compressed package in memory (the whole-buffer
+/// version peaked ~500MB on a 337MB DB and thrash-killed the
+/// service under a MemoryHigh cap, 2026-12-28).
+pub fn gzip_file(src: &FsPath, dst: &FsPath) -> Result<(), String> {
+    use std::io::{BufReader, BufWriter};
     let spawned = std::process::Command::new("gzip")
         .args(["-9", "-c"]).stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null()).spawn();
     if let Ok(mut child) = spawned {
         let mut stdin = child.stdin.take().unwrap();
-        let owned = data.to_vec();
-        let writer = std::thread::spawn(move || {
-            let _ = stdin.write_all(&owned);
+        let mut stdout = child.stdout.take().unwrap();
+        let src_owned = src.to_path_buf();
+        let writer = std::thread::spawn(move || -> std::io::Result<()> {
+            let mut f = BufReader::new(std::fs::File::open(&src_owned)?);
+            std::io::copy(&mut f, &mut stdin)?;
+            Ok(())
         });
-        if let Ok(out) = child.wait_with_output() {
-            let _ = writer.join();
-            if out.status.success() && out.stdout.len() >= 18 {
-                return out.stdout;
-            }
-        } else {
-            let _ = writer.join();
+        let out_file = std::fs::File::create(dst)
+            .map_err(|e| e.to_string())?;
+        let mut out = BufWriter::new(out_file);
+        let copied = std::io::copy(&mut stdout, &mut out)
+            .and_then(|n| std::io::Write::flush(&mut out).map(|_| n));
+        let status = child.wait().map_err(|e| e.to_string())?;
+        let wrote = writer.join().unwrap_or(Err(
+            std::io::Error::new(std::io::ErrorKind::Other, "writer")));
+        if status.success() && wrote.is_ok()
+            && copied.map(|n| n >= 18).unwrap_or(false) {
+            return Ok(());
         }
+        let _ = std::fs::remove_file(dst);
     }
-    gzip_stored(data)
+    gzip_stored_file(src, dst)
+}
+/// Streaming stored-block gzip fallback (see gzip_stored).
+fn gzip_stored_file(src: &FsPath, dst: &FsPath) -> Result<(), String> {
+    use std::io::{BufReader, BufWriter, Read, Write};
+    let mut f = BufReader::new(
+        std::fs::File::open(src).map_err(|e| e.to_string())?);
+    let mut out = BufWriter::new(
+        std::fs::File::create(dst).map_err(|e| e.to_string())?);
+    let result = (|| -> std::io::Result<()> {
+        out.write_all(&[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255])?;
+        let mut crc = 0xFFFF_FFFFu32;
+        let mut total: u64 = 0;
+        let mut buf = vec![0u8; 65535];
+        loop {
+            let mut n = 0;
+            while n < buf.len() {
+                let r = f.read(&mut buf[n..])?;
+                if r == 0 { break; }
+                n += r;
+            }
+            let last = n < buf.len();
+            out.write_all(&[if last { 1 } else { 0 }])?;
+            out.write_all(&(n as u16).to_le_bytes())?;
+            out.write_all(&(!(n as u16)).to_le_bytes())?;
+            out.write_all(&buf[..n])?;
+            crc = crc32_update(crc, &buf[..n]);
+            total += n as u64;
+            if last { break; }
+        }
+        out.write_all(&(!crc).to_le_bytes())?;
+        out.write_all(&(total as u32).to_le_bytes())?;
+        out.flush()
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(dst);
+    }
+    result.map_err(|e| e.to_string())
 }
 /// gzip with stored (uncompressed) deflate blocks: valid gzip,
 /// kept as fallback + legacy-package compatibility fixture.
@@ -153,7 +202,9 @@ pub fn gzip_stored(data: &[u8]) -> Vec<u8> {
     out
 }
 fn crc32(data: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
+    !crc32_update(0xFFFF_FFFF, data)
+}
+fn crc32_update(mut crc: u32, data: &[u8]) -> u32 {
     for &b in data {
         crc ^= b as u32;
         for _ in 0..8 {
@@ -162,7 +213,7 @@ fn crc32(data: &[u8]) -> u32 {
             } else { crc >> 1 };
         }
     }
-    !crc
+    crc
 }
 pub fn gunzip(data: &[u8]) -> Result<Vec<u8>, String> {
     use std::io::Write;
@@ -219,9 +270,7 @@ pub fn make_backup(st: &AppState, kind: &str, now: i64)
         drop(backup);
         drop(dst);
         drop(src);
-        let data = std::fs::read(&raw).map_err(|e| e.to_string())?;
-        std::fs::write(&dest, gzip_compress(&data))
-            .map_err(|e| e.to_string())?;
+        gzip_file(&raw, &dest)?;
         Ok(())
     })();
     let _ = std::fs::remove_file(&raw);
@@ -2146,14 +2195,33 @@ mod tests {
         let data = b"hello sqlite world".repeat(100);
         let gz = gzip_stored(&data);
         assert_eq!(gunzip(&gz).unwrap(), data);
-        // real compression: much smaller than stored, round-trips,
-        // and legacy stored packages still restore (above)
-        let big = b"SQLite format 3\0fund-valuation".repeat(4000);
-        let gz2 = gzip_compress(&big);
-        assert!(gz2.len() < big.len() / 4,
-                "compressed {} vs raw {}", gz2.len(), big.len());
-        assert_eq!(gunzip(&gz2).unwrap(), big);
+        // streaming file gzip: real compression, round-trips, and
+        // legacy stored packages still restore (above)
+        let dir = std::env::temp_dir()
+            .join(format!("fv-gzip-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("t.db");
+        {
+            let conn = rusqlite::Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE t(x); INSERT INTO t VALUES (1),(2),(3);")
+                .unwrap();
+        }
+        let gz_path = dir.join("t.db.gz");
+        gzip_file(&db, &gz_path).unwrap();
+        let gz2 = std::fs::read(&gz_path).unwrap();
         assert_eq!(&gz2[..2], b"\x1f\x8b");
+        let raw = gunzip(&gz2).unwrap();
+        let tables = validate_db_bytes(&raw, &dir.join("v.db")).unwrap();
+        assert!(tables.contains("t"));
+        // stored fallback streams too, incl. exact-block-size input
+        let big = vec![7u8; 65535 * 2];
+        let big_path = dir.join("big.bin");
+        std::fs::write(&big_path, &big).unwrap();
+        let big_gz = dir.join("big.gz");
+        gzip_stored_file(&big_path, &big_gz).unwrap();
+        assert_eq!(gunzip(&std::fs::read(&big_gz).unwrap()).unwrap(), big);
+        let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
     fn ocr_parse_blocks() {

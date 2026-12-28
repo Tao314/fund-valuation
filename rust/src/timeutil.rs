@@ -105,6 +105,15 @@ pub const US_HOLIDAYS: &[(i64, u32, u32)] = &[
     (2027,7,5),(2027,9,6),(2027,11,25),(2027,12,24),
 ];
 pub const US_EARLY_CLOSE: &[(i64, u32, u32)] = &[(2026,11,27),(2026,12,24),(2027,11,26)];
+/// HKEX half-day trading (morning only, close 12:00 HKT): Eve of
+/// Lunar New Year, Christmas Eve, New Year's Eve. 2026 per HKEX
+/// CT/075/25; 2027 same three eves -- extend yearly. Mirrors
+/// app.py HK_HALF_DAYS (2026-02-16 is also a CN holiday;
+/// 2026-09-25 is a full HK session, not a half day).
+pub const HK_HALF_DAYS: &[(i64, u32, u32)] = &[
+    (2026,2,16),(2026,12,24),(2026,12,31),
+    (2027,2,5),(2027,12,24),(2027,12,31),
+];
 pub const CN_HOLIDAYS: &[(i64, u32, u32)] = &[
     (2026,1,1),
     (2026,2,16),(2026,2,17),(2026,2,18),(2026,2,19),(2026,2,20),(2026,2,23),
@@ -117,6 +126,13 @@ fn in_set(set: &[(i64, u32, u32)], d: Date) -> bool {
 pub fn is_us_holiday(d: Date) -> bool { in_set(US_HOLIDAYS, d) }
 pub fn is_us_early_close(d: Date) -> bool { in_set(US_EARLY_CLOSE, d) }
 pub fn is_cn_holiday(d: Date) -> bool { in_set(CN_HOLIDAYS, d) }
+pub fn is_hk_half_day(d: Date) -> bool { in_set(HK_HALF_DAYS, d) }
+/// Epoch of the 12:00 HK half-day close on now_cn's date, or None.
+/// Points strictly after it are not HK session data.
+pub fn hk_half_close_epoch(now_cn: DateTime) -> Option<i64> {
+    if !is_hk_half_day(now_cn.date) { return None; }
+    Some(epoch_at(DateTime { date: now_cn.date, hour: 12, min: 0, sec: 0 }, 8))
+}
 pub fn is_us_trading_day(d: Date) -> bool { d.weekday() < 5 && !is_us_holiday(d) }
 pub fn is_cn_trading_day(d: Date) -> bool { d.weekday() < 5 && !is_cn_holiday(d) }
 pub fn us_close_mins(d: Date) -> u32 { if is_us_early_close(d) { 780 } else { 960 } }
@@ -178,6 +194,24 @@ mod tests {
         assert_eq!(et(noon).hour, 23); // previous day 23:00 EST
         assert_eq!(et(noon).date.iso(), "2026-12-23");
         assert_eq!(epoch_et(et(noon)), noon);
+    }
+    #[test]
+    fn hk_half_days() {
+        for (y, m, d) in [(2026,2,16),(2026,12,24),(2026,12,31),
+                          (2027,2,5),(2027,12,24),(2027,12,31)] {
+            assert!(is_hk_half_day(Date { y, m, d }), "{y}-{m}-{d}");
+        }
+        // 2026-09-25: CN holiday, full HK session -- not a half day
+        assert!(!is_hk_half_day(Date { y: 2026, m: 9, d: 25 }));
+        assert!(!is_hk_half_day(Date { y: 2026, m: 12, d: 23 }));
+        let noon = hk_half_close_epoch(DateTime {
+            date: Date { y: 2026, m: 12, d: 24 }, hour: 14, min: 0, sec: 0 })
+            .unwrap();
+        assert_eq!(cn(noon).hour, 12);
+        assert_eq!(cn(noon).date.iso(), "2026-12-24");
+        assert!(hk_half_close_epoch(DateTime {
+            date: Date { y: 2026, m: 12, d: 23 }, hour: 14, min: 0, sec: 0 })
+            .is_none());
     }
     #[test]
     fn bankers_round() {

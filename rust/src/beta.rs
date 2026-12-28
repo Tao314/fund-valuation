@@ -65,11 +65,16 @@ pub fn fetch_nav_history(store: &Store, code: &str, days: usize, now: i64)
         }
         page += 1;
     }
-    if failed && rows.is_empty() {
+    if rows.is_empty() {
+        // EM lsjz total failure/empty -> danjuan -> fuyao.
+        let dj = fetch_nav_history_danjuan(&store.client, code, days, now);
+        if !dj.is_empty() { return Ok(dj); }
         if fuyao_enabled() {
             return Ok(fetch_nav_history_fuyao(store, code, days, now));
         }
-        return Err("nav history unavailable".into());
+        if failed {
+            return Err("nav history unavailable".into());
+        }
     }
     rows.truncate(days);
     Ok(rows)

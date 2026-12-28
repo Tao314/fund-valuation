@@ -1,4 +1,4 @@
-//! Upstream adapter layer: port of upstream_registry.py (43 sources) +
+//! Upstream adapter layer: port of upstream_registry.py (46 sources) +
 //! app.py upstream_get / _validate_upstream_payload.
 //! Shadow default: transport disabled => zero real upstream calls.
 //! Enable explicitly with FUND_UPSTREAM_ENABLE=1 (curl transport).
@@ -47,10 +47,13 @@ pub const SPECS: &[SourceSpec] = &[
     spec("cifm_isin","中基协/基金公司页 ISIN","cifm.com","互认基金 ISIN 兜底查询","兜底","其他",12,2,3,60,10.0,0.0,None,None),
     spec("sina","新浪行情","新浪","A/港/美股持仓实时行情（港股 rt_hk 实时前缀，含盘前盘后，估值核心）","主源","股票行情",120,6,3,60,10.0,0.0,None,None),
     spec("yahoo_nav","Yahoo 净值","Yahoo Finance","香港互认基金净值（东财无此数据）","主源","基金净值",30,3,3,300,15.0,0.0,Some("yahoo"),None),
-    spec("yahoo_trends","Yahoo 分时","Yahoo Finance","股票 1 分钟分时（最后兜底；A/港股延迟约 15 分钟）","兜底","分时曲线",60,4,3,120,15.0,0.0,Some("yahoo"),None),
+        spec("yahoo_index","Yahoo 指数日线","Yahoo Finance","美股指数日线（^VXN/^NDX 等，美股页；与互认基金净值分开熔断，MRF 常年 404 不再拖停指数）","主源","股票日线",6,2,3,300,15.0,0.0,Some("yahoo"),None),
+spec("yahoo_trends","Yahoo 分时","Yahoo Finance","股票 1 分钟分时（最后兜底；A/港股延迟约 15 分钟）","兜底","分时曲线",60,4,3,120,15.0,0.0,Some("yahoo"),None),
     spec("tencent","腾讯分时/日线","腾讯","A/港股分钟分时实时主源（估值曲线）+ ifzq 日线兜底","主源","分时曲线",120,4,12,15,10.0,0.0,None,None),
     spec("ipapi","IP 归属地","ip-api.com","登录 IP 省市（管理页用户列表）","主源","其他",30,2,3,60,5.0,0.0,None,None),
-    spec("fuyao_nav","同花顺净值","同花顺","基金官方净值（东财 lsjz 失败时兜底，涨跌幅按相邻净值自算）","兜底","基金净值",60,4,3,60,15.0,0.0,Some("fuyao"),None),
+    spec("danjuan_nav","蛋卷净值","蛋卷基金","基金官方净值第二源（东财 lsjz 失败/缺失时兜底，涨跌幅按相邻净值自算；免费免登录低频）","兜底","基金净值",30,2,3,60,10.0,0.5,None,None),
+    spec("xueqiu","雪球行情","雪球","A/港/美股实时报价备胎（匿名 cookie 播种，风控强只低频兜底，不进分钟轮转）","兜底","股票行情",12,1,3,300,10.0,1.0,None,None),
+    spec("fuyao_nav","同花顺净值","同花顺","基金官方净值（东财 lsjz 与蛋卷均失败时兜底，涨跌幅按相邻净值自算）","兜底","基金净值",60,4,3,60,15.0,0.0,Some("fuyao"),None),
     spec("fuyao_holdings","同花顺持仓","同花顺","基金前十大持仓（东财 jjcc 失败时兜底）","兜底","基金持仓",60,4,3,60,15.0,0.0,Some("fuyao"),None),
     spec("overseas_holdings","天天基金海外档案","天天基金","QDII 海外持仓（东财 jjcc 与同花顺均为空时兜底，仅试点基金）","兜底","基金持仓",30,3,3,60,15.0,0.0,None,None),
     spec("fuyao_asset","同花顺资产配置","同花顺","股票仓位（东财 pingzhongdata 失败时兜底）","兜底","股票仓位",60,4,3,60,15.0,0.0,Some("fuyao"),None),
@@ -120,6 +123,11 @@ pub fn classify(url: &str) -> &'static str {
     if has("cifm.com") { return "cifm_isin"; }
     if has("hq.sinajs.cn") { return "sina"; }
     if has("finance.yahoo.com") {
+        // Index symbols (^VXN/^NDX, raw or %5E-encoded) get their own
+        // breaker: MRF NAV 404s must not silence the US market page.
+        if has("chart/%5E") || has("chart/%5e") || has("chart/^") {
+            return "yahoo_index";
+        }
         let path = url_path(u);
         if has("interval=1d") && (path.ends_with(".T") || path.ends_with(".KS")) {
             return "yahoo_quotes";
@@ -137,6 +145,8 @@ pub fn classify(url: &str) -> &'static str {
         if has("portfolio/industry-allocation") { return "fuyao_industry"; }
         return "other";
     }
+    if has("danjuanfunds.com") { return "danjuan_nav"; }
+    if has("xueqiu.com") { return "xueqiu"; }
     if has("overseas.1234567.com.cn") { return "overseas_holdings"; }
     if has("openapi.twse.com.tw") || has("www.tpex.org.tw/openapi") { return "twse"; }
     if has("query.sse.com.cn") { return "sse_shares"; }
@@ -592,8 +602,36 @@ impl Manager {
 }
 
 // ---------------- transport + upstream_get ----------------
-#[derive(Clone, Debug)]
-pub struct Response { pub status: u16, pub body: Vec<u8> }
+#[derive(Clone, Debug, Default)]
+pub struct Response {
+    pub status: u16, pub body: Vec<u8>,
+    /// Response headers (lowercased names); only populated when the
+    /// caller opted in via the X-Fund-Dump-Headers pseudo-header
+    /// (xueqiu cookie seeding needs Set-Cookie). Empty otherwise.
+    pub headers: Vec<(String, String)>,
+}
+pub const DUMP_HEADERS_PSEUDO: &str = "X-Fund-Dump-Headers";
+/// Split curl dump-header output (one or more HTTP header blocks,
+/// redirects included) from the body. Returns (headers, body).
+pub fn split_dumped_headers(raw: &[u8]) -> (Vec<(String, String)>, Vec<u8>) {
+    let mut headers = Vec::new();
+    let mut rest = raw;
+    while rest.starts_with(b"HTTP/") {
+        let Some(pos) = rest.windows(4).position(|w| w == b"\r\n\r\n")
+            .map(|p| (p, 4))
+            .or_else(|| rest.windows(2).position(|w| w == b"\n\n")
+                .map(|p| (p, 2))) else { break };
+        let (block, sep) = pos;
+        for line in String::from_utf8_lossy(&rest[..block]).lines().skip(1) {
+            if let Some((k, v)) = line.split_once(':') {
+                headers.push((k.trim().to_ascii_lowercase(),
+                              v.trim().to_string()));
+            }
+        }
+        rest = &rest[block + sep..];
+    }
+    (headers, rest.to_vec())
+}
 impl Response {
     pub fn text(&self) -> String { String::from_utf8_lossy(&self.body).into_owned() }
     /// Python resp.content.decode("gbk", errors="replace") (Sina).
@@ -629,11 +667,20 @@ impl Transport for DisabledTransport {
 /// Fixture transport for tests/golden: exact-URL or substring -> response.
 pub struct FixtureTransport {
     pub routes: Vec<(String, u16, Vec<u8>)>,
+    /// substring -> response headers (e.g. Set-Cookie for seeding tests)
+    pub header_routes: Vec<(String, Vec<(String, String)>)>,
     pub calls: Mutex<Vec<String>>,
 }
 impl FixtureTransport {
     pub fn new(routes: Vec<(String, u16, Vec<u8>)>) -> Self {
-        FixtureTransport { routes, calls: Mutex::new(Vec::new()) }
+        FixtureTransport { routes, header_routes: Vec::new(),
+                           calls: Mutex::new(Vec::new()) }
+    }
+    fn headers_for(&self, url: &str) -> Vec<(String, String)> {
+        for (pat, hs) in &self.header_routes {
+            if url == pat || url.contains(pat.as_str()) { return hs.clone(); }
+        }
+        Vec::new()
     }
 }
 impl Transport for FixtureTransport {
@@ -643,7 +690,8 @@ impl Transport for FixtureTransport {
         self.calls.lock().unwrap().push(url.to_string());
         for (pat, status, body) in &self.routes {
             if url == pat || url.contains(pat.as_str()) {
-                return Ok(Response { status: *status, body: body.clone() });
+                return Ok(Response { status: *status, body: body.clone(),
+                    headers: self.headers_for(url) });
             }
         }
         Err(TransportError { message: format!("fixture: no route for {url}"), connect: false })
@@ -653,7 +701,8 @@ impl Transport for FixtureTransport {
         self.calls.lock().unwrap().push(url.to_string());
         for (pat, status, body) in &self.routes {
             if url == pat || url.contains(pat.as_str()) {
-                return Ok(Response { status: *status, body: body.clone() });
+                return Ok(Response { status: *status, body: body.clone(),
+                    headers: self.headers_for(url) });
             }
         }
         Err(TransportError { message: format!("fixture: no route for {url}"), connect: false })
@@ -683,9 +732,13 @@ impl Transport for CurlTransport {
         use std::io::Write;
         use std::process::{Command, Stdio};
         let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+        let dump_headers = headers.iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case(DUMP_HEADERS_PSEUDO));
         let mut cfg = format!("url = \"{}\"\nmax-time = {}\nconnect-timeout = {}\nsilent\nshow-error\nlocation\nmax-redirs = 5\n",
             esc(url), timeout, timeout.min(10.0));
+        if dump_headers { cfg += "dump-header = \"-\"\n"; }
         for (k, v) in headers {
+            if k.eq_ignore_ascii_case(DUMP_HEADERS_PSEUDO) { continue; }
             cfg += &format!("header = \"{}: {}\"\n", esc(k), esc(v));
         }
         cfg += "write-out = \"\\n__HTTP_STATUS__%{http_code}\"\n";
@@ -712,7 +765,11 @@ impl Transport for CurlTransport {
             .ok_or_else(|| TransportError { message: "curl: no status".into(), connect: false })?;
         let status: u16 = String::from_utf8_lossy(&out.stdout[pos + marker.len()..])
             .trim().parse().unwrap_or(0);
-        Ok(Response { status, body: out.stdout[..pos].to_vec() })
+        let raw = &out.stdout[..pos];
+        let (resp_headers, body) = if dump_headers {
+            split_dumped_headers(raw)
+        } else { (Vec::new(), raw.to_vec()) };
+        Ok(Response { status, body, headers: resp_headers })
     }
 
     fn post_multipart(&self, url: &str, fields: &[(String, String)],
@@ -770,7 +827,7 @@ impl Transport for CurlTransport {
                     message: "curl: no status".into(), connect: false })?;
             let status: u16 = String::from_utf8_lossy(
                 &out.stdout[pos + marker.len()..]).trim().parse().unwrap_or(0);
-            Ok(Response { status, body: out.stdout[..pos].to_vec() })
+            Ok(Response { status, body: out.stdout[..pos].to_vec(), headers: Vec::new() })
         })();
         let _ = std::fs::remove_file(&tmp);
         run
@@ -1092,7 +1149,7 @@ pub fn validate_payload(url: &str, resp: &Response, now_epoch: i64)
                     .unwrap_or(false) { ok() } else { empty() }
             }
         },
-        "yahoo_quotes" => match &data {
+        "yahoo_quotes" | "yahoo_index" => match &data {
             None => bad_json(),
             Some(d) => {
                 let result = d.get("chart").and_then(|v| v.get("result"));
@@ -1155,6 +1212,40 @@ pub fn validate_payload(url: &str, resp: &Response, now_epoch: i64)
             }
             _ => bad_json(),
         },
+        "danjuan_nav" => match &data {
+            Some(d) if d.is_object() => {
+                if d.get("result_code").and_then(|v| v.as_i64()) != Some(0) {
+                    return (false, Some(format!("danjuan result_code={}",
+                        d.get("result_code").map(|v| v.to_string())
+                            .unwrap_or_default())));
+                }
+                let items = d.get("data").and_then(|v| v.get("items"));
+                if items.map(|t| t.as_array().map(|a| !a.is_empty())
+                    .unwrap_or(false)).unwrap_or(false) { ok() } else { empty() }
+            }
+            _ => bad_json(),
+        },
+        "xueqiu" => {
+            if url.contains("quote.json") {
+                match &data {
+                    Some(d) if d.is_object() => {
+                        let code = d.get("error_code")
+                            .map(|v| v.as_str().map(|s| s.to_string())
+                                .unwrap_or_else(|| v.to_string()))
+                            .unwrap_or_else(|| "0".into());
+                        if code != "0" {
+                            return (false, Some(format!(
+                                "xueqiu error_code={code}")));
+                        }
+                        let q = d.get("data").and_then(|v| v.get("quote"));
+                        if q.map(|v| v.is_object()).unwrap_or(false) {
+                            ok()
+                        } else { empty() }
+                    }
+                    _ => bad_json(),
+                }
+            } else { ok() } // cookie-seed homepage: non-empty checked above
+        }
         "overseas_holdings" => {
             let parsed = crate::fetchers::parse_jsonp(&text);
             match parsed {
@@ -1194,13 +1285,25 @@ pub fn validate_payload(url: &str, resp: &Response, now_epoch: i64)
 mod tests {
     use super::*;
     #[test]
-    fn registry_43_and_classify() {
-        assert_eq!(SPECS.len(), 43);
+    fn registry_46_and_classify() {
+        assert_eq!(SPECS.len(), 46);
+        assert_eq!(classify("https://danjuanfunds.com/djapi/fund/nav/history/110022?page=1&size=5"), "danjuan_nav");
+        assert_eq!(classify("https://stock.xueqiu.com/v5/stock/quote.json?symbol=SH600519"), "xueqiu");
+        assert_eq!(classify("https://xueqiu.com/"), "xueqiu");
+        let dj = spec_by_key("danjuan_nav").unwrap();
+        assert_eq!((dj.per_min, dj.concurrency), (30, 2));
+        let xq = spec_by_key("xueqiu").unwrap();
+        assert_eq!((xq.per_min, xq.concurrency), (12, 1));
         assert_eq!(classify("https://hq.sinajs.cn/list=sh600519"), "sina");
         assert_eq!(classify("https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=1.600519"), "em_kline_his");
         assert_eq!(classify("https://ifzq.gtimg.cn/appstock/app/minute/query?code=sh600519"), "tencent");
         assert_eq!(classify("https://query1.finance.yahoo.com/v8/finance/chart/7974.T?range=1d&interval=1d"), "yahoo_quotes");
         assert_eq!(classify("https://query1.finance.yahoo.com/v8/finance/chart/NVDA?interval=1m&range=1d"), "yahoo_trends");
+        assert_eq!(classify("https://query1.finance.yahoo.com/v8/finance/chart/%5EVXN?range=1y&interval=1d"), "yahoo_index");
+        assert_eq!(classify("https://query2.finance.yahoo.com/v8/finance/chart/^NDX?range=1y&interval=1d"), "yahoo_index");
+        assert_eq!(classify("https://query1.finance.yahoo.com/v8/finance/chart/0P0001ABCD.HK?range=1y&interval=1d"), "yahoo_nav");
+        let yi = spec_by_key("yahoo_index").unwrap();
+        assert_eq!((yi.per_min, yi.concurrency), (6, 2));
         assert_eq!(classify("https://example.com/x"), "other");
         // tencent breaker special case preserved
         let t = spec_by_key("tencent").unwrap();
@@ -1290,8 +1393,8 @@ mod tests {
         let mut m2 = Manager::new();
         m2.import_silence_state(&state);
         assert!(m2.is_silenced_url(url, until + 20.0));
-        // snapshot has all 43 rows
-        assert_eq!(m.snapshot(until + 20.0).len(), 43);
+        // snapshot has all 46 rows
+        assert_eq!(m.snapshot(until + 20.0).len(), 46);
     }
     #[test]
     fn data_flow_and_validate() {
@@ -1301,14 +1404,40 @@ mod tests {
         assert!(!m.data_flow_ok(1010.0));
         m.record("em_nav", true, None, None, 1011.0);
         assert!(m.data_flow_ok(1012.0));
-        let empty = Response { status: 200, body: b"  ".to_vec() };
+        let empty = Response { status: 200, body: b"  ".to_vec(), headers: vec![] };
         assert!(!validate_payload("https://hq.sinajs.cn/list=sh1", &empty, 0).0);
         let sina = Response { status: 200,
-            body: b"var hq_str_sh600519=\"a,1,2\";".to_vec() };
+            body: b"var hq_str_sh600519=\"a,1,2\";".to_vec(), headers: vec![] };
         assert!(validate_payload("https://hq.sinajs.cn/list=sh600519", &sina, 0).0);
         let sina_empty = Response { status: 200,
-            body: b"var hq_str_sh600519=\"\";".to_vec() };
+            body: b"var hq_str_sh600519=\"\";".to_vec(), headers: vec![] };
         assert!(!validate_payload("https://hq.sinajs.cn/list=sh600519", &sina_empty, 0).0);
+    }
+    #[test]
+    fn dumped_headers_and_new_source_validate() {
+        let raw = b"HTTP/1.1 301 Moved\r\nLocation: https://www.xueqiu.com/\r\nSet-Cookie: acw_tc=aaa; Path=/\r\n\r\nHTTP/2 200\r\ncontent-type: text/html\r\nset-cookie: xq_a_token=bbb; Path=/; HttpOnly\r\n\r\n<html>hi</html>";
+        let (hs, body) = split_dumped_headers(raw);
+        assert_eq!(body, b"<html>hi</html>");
+        assert!(hs.iter().any(|(k, v)| k == "set-cookie" && v.starts_with("xq_a_token=")));
+        assert!(hs.iter().any(|(k, v)| k == "set-cookie" && v.starts_with("acw_tc=")));
+        let dj = Response { status: 200, headers: vec![], body:
+            br#"{"data":{"items":[{"date":"2026-12-25","nav":"3.1180"}]},"result_code":0}"#.to_vec() };
+        assert!(validate_payload(
+            "https://danjuanfunds.com/djapi/fund/nav/history/110022", &dj, 0).0);
+        let dj_bad = Response { status: 200, headers: vec![], body:
+            br#"{"data":null,"result_code":400}"#.to_vec() };
+        assert!(!validate_payload(
+            "https://danjuanfunds.com/djapi/fund/nav/history/110022", &dj_bad, 0).0);
+        let xq_bad = Response { status: 200, headers: vec![], body:
+            br#"{"error_code":"400016","error_description":"x"}"#.to_vec() };
+        assert!(!validate_payload(
+            "https://stock.xueqiu.com/v5/stock/quote.json?symbol=SH600519",
+            &xq_bad, 0).0);
+        let xq = Response { status: 200, headers: vec![], body:
+            br#"{"data":{"quote":{"symbol":"SH600519","current":1500.0}},"error_code":0}"#.to_vec() };
+        assert!(validate_payload(
+            "https://stock.xueqiu.com/v5/stock/quote.json?symbol=SH600519",
+            &xq, 0).0);
     }
     #[test]
     fn disabled_transport_zero_calls() {

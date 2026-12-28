@@ -149,25 +149,32 @@ pub fn bond_beta_matches(stored: Option<&str>, current: &str) -> bool {
 }
 
 /// _merge_own_points: base authoritative; append own points strictly after
-/// base tail; drop base future tail beyond now+120s.
+/// base tail; drop base future tail beyond now+120s. cutoff_ts (HK
+/// half-day 12:00 close for an HK-dominant fund) drops base and own
+/// points strictly after it, so pre-fix afternoon points never paint.
 pub fn merge_own_points(
     base: &[(i64, f64)],
     own: &[(i64, f64)],
     now_ts: Option<i64>,
+    cutoff_ts: Option<i64>,
 ) -> Vec<(i64, f64)> {
-    let base: Vec<(i64, f64)> = match now_ts {
-        Some(now) => base.iter().cloned().filter(|(ts, _)| *ts <= now + 120).collect(),
-        None => base.to_vec(),
+    let keep = |ts: i64| {
+        now_ts.map(|now| ts <= now + 120).unwrap_or(true)
+            && cutoff_ts.map(|cut| ts <= cut).unwrap_or(true)
     };
+    let base: Vec<(i64, f64)> = base.iter().cloned()
+        .filter(|(ts, _)| keep(*ts)).collect();
+    let own: Vec<(i64, f64)> = own.iter().cloned()
+        .filter(|(ts, _)| keep(*ts)).collect();
     if own.is_empty() {
         return base;
     }
     if base.is_empty() {
-        return own.to_vec();
+        return own;
     }
     let tail = base[base.len() - 1].0;
     let mut out = base;
-    out.extend(own.iter().cloned().filter(|(ts, _)| *ts > tail));
+    out.extend(own.into_iter().filter(|(ts, _)| *ts > tail));
     out
 }
 
@@ -225,8 +232,12 @@ mod tests {
         let base = [(100, 1.0), (200, 2.0), (10_000, 9.9)];
         let own = [(200, 2.1), (300, 3.0)];
         // future base tail dropped (now=250), equal-ts own dropped
-        assert_eq!(merge_own_points(&base, &own, Some(250)),
+        assert_eq!(merge_own_points(&base, &own, Some(250), None),
                    vec![(100, 1.0), (200, 2.0), (300, 3.0)]);
-        assert_eq!(merge_own_points(&[], &own, None), own.to_vec());
+        assert_eq!(merge_own_points(&[], &own, None, None), own.to_vec());
+        // HK half-day cutoff: points strictly after it dropped from
+        // both base and own; the cutoff point itself is kept.
+        assert_eq!(merge_own_points(&base, &own, None, Some(200)),
+                   vec![(100, 1.0), (200, 2.0)]);
     }
 }

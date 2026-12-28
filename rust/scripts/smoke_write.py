@@ -165,7 +165,7 @@ try:
     s, d, _ = req("GET", 18002, "/api/admin/system-status", cookie=alice)
     assert s == 200 and d["stats"]["users"] == 2 and "boards" in d, (s, str(d)[:300])
     s, d, _ = req("GET", 18002, "/api/admin/data-sources", cookie=alice)
-    assert s == 200 and len(d["sources"]) == 43 and d["groups"], (s, str(d)[:200])
+    assert s == 200 and len(d["sources"]) == 46 and d["groups"], (s, str(d)[:200])
     s, d, _ = req("GET", 18002, "/api/admin/prewarm", cookie=alice)
     assert s == 200 and d["total"] >= 1, (s, d)
     # delete watchlist item, change password, logout

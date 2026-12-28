@@ -542,6 +542,13 @@ pub fn record_minute_points(store: &Store, per_fund: &[PerFund],
                 || us_holiday_fund(et(now), &f.holdings) {
                 continue;
             }
+            if is_hk_half_day(now_cn.date) && now_cn.mins() >= 720
+                && hk_dominant(&f.holdings) {
+                // HK half day: no afternoon session. HK-dominant
+                // funds record nothing after 12:00 (2026-12-24
+                // 006810 flat tail); A-dominant funds fall through.
+                continue;
+            }
             if !holding_markets(&f.holdings).iter()
                 .any(|m| market_trading_now(m, now)) {
                 let ftype = ftypes.get(&f.code).cloned().flatten();
@@ -729,7 +736,9 @@ pub fn rotation_market_active(market: Option<&str>, now: i64) -> bool {
     let mins = now_cn.mins();
     match market {
         "A" => is_cn_trading_day(now_cn.date) && (570..=990).contains(&mins),
-        "HK" => now_cn.date.weekday() < 5 && (570..=990).contains(&mins),
+        "HK" => now_cn.date.weekday() < 5
+            && (570..=if is_hk_half_day(now_cn.date) { 750 } else { 990 })
+                .contains(&mins),
         "US" => {
             let now_et = et(now);
             if !is_us_trading_day(now_et.date) { return false; }
@@ -1373,6 +1382,16 @@ mod tests {
         let t3 = epoch_cn(2026, 12, 24, 23, 0);
         assert!(rotation_market_active(Some("US"), t3));
         assert!(!rotation_market_active(Some("A"), t3));
+        // HK half day 2026-12-24: HK rotation stops after the
+        // 12:00 close + 30min grace; A rotation unaffected.
+        assert!(rotation_market_active(
+            Some("HK"), epoch_cn(2026, 12, 24, 12, 20)));
+        assert!(!rotation_market_active(
+            Some("HK"), epoch_cn(2026, 12, 24, 13, 0)));
+        assert!(rotation_market_active(
+            Some("A"), epoch_cn(2026, 12, 24, 13, 0)));
+        assert!(rotation_market_active(
+            Some("HK"), epoch_cn(2026, 12, 23, 13, 0)));
         // weekend: all closed except unknown
         let sat = epoch_cn(2026, 12, 26, 10, 0);
         assert!(!rotation_market_active(Some("A"), sat));
@@ -1433,6 +1452,61 @@ mod tests {
         // pre-open: no candidate, bucket still advances, nothing written
         let pre = epoch_cn(2026, 12, 25, 8, 0);
         assert_eq!(record_minute_points(&store, &per_fund, &quotes, pre), 0);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn hk_half_day_recorder() {
+        // 2026-12-24 HK half day: HK-dominant fund records in the
+        // morning, nothing at/after 12:00; A fund records all day.
+        let path = std::env::temp_dir().join(format!(
+            "fund-workers-hkhalf-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let path = path.to_string_lossy().to_string();
+        let store = Store {
+            db_path: Arc::new(path.clone()),
+            client: Arc::new(crate::upstream::UpstreamClient::from_env()),
+            caches: Arc::new(crate::store::Caches::default()),
+            writer: Arc::new(crate::writeback::DbWriter::new(&path, true)),
+            bg: Arc::new(BgState::new(true)),
+        };
+        if store.client.enabled() { return; }
+        let mut quotes = HashMap::new();
+        quotes.insert("hk00700".to_string(),
+                      Quote::simple(1.68, Some("2026-12-24 11:59:00")));
+        quotes.insert("sh600519".to_string(),
+                      Quote::simple(2.0, Some("2026-12-24 13:00:00")));
+        let hk_fund = PerFund {
+            code: "006810".into(), name: "港股基金".into(),
+            holdings: vec![Holding::new("00700", "腾讯", 50.0)],
+            syms: vec![Some("hk00700".into())],
+            source: Some("jjcc".into()),
+            report_date: Some("2026-09-30".into()),
+            index_secid: None,
+        };
+        let a_fund = PerFund {
+            code: "000001".into(), name: "A基金".into(),
+            holdings: vec![Holding::new("600519", "茅台", 50.0)],
+            syms: vec![Some("sh600519".into())],
+            source: Some("jjcc".into()),
+            report_date: Some("2026-09-30".into()),
+            index_secid: None,
+        };
+        let per_fund = vec![hk_fund, a_fund];
+        // 11:59 morning: HK trading, A at lunch -> 1 (HK).
+        assert_eq!(record_minute_points(
+            &store, &per_fund, &quotes,
+            epoch_cn(2026, 12, 24, 11, 59)), 1);
+        // 13:00 half-day afternoon: HK closed, A trading -> 1 (A).
+        assert_eq!(record_minute_points(
+            &store, &per_fund, &quotes,
+            epoch_cn(2026, 12, 24, 13, 0)), 1);
+        let own = store.own_minute_points(
+            &["006810".to_string(), "000001".to_string()], 0);
+        assert_eq!(own["006810"].len(), 1);
+        assert_eq!(own["006810"][0].0, epoch_cn(2026, 12, 24, 11, 59));
+        assert_eq!(own["000001"].len(), 1);
+        assert_eq!(own["000001"][0].0, epoch_cn(2026, 12, 24, 13, 0));
         let _ = std::fs::remove_file(&path);
     }
 
